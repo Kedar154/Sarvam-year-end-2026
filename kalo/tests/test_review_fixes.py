@@ -410,4 +410,33 @@ def test_fix8_public_rate_limits_security_headers_secure_cookie_and_nan_deadline
     assert r_tts_blocked.json()["code"] == "rate_limited"
 
 
+def test_step2_typed_assist_answer_matching_option_adds_no_evidence(tmp_path: Path) -> None:
+    client, fastapi_app = _client(tmp_path)
+    assert client.post("/profile", json={"id": "beginner"}).status_code == 200
+    store = fastapi_app.state.store
+
+    t = client.post(
+        "/tasks",
+        json={"text": "Add input validation to the REST API endpoint", "hours_left": 144},
+    ).json()
+    assert t["mode"] == "assist"
+    uid = client.cookies.get("kalo_uid")
+    before_rows = len(store.get_evidence_rows(uid, "rest_api"))
+    started = client.post(f"/tasks/{t['id']}/start").json()
+    assert started["state"] == "collecting"
+    suggested = started["prompt"]["options"][0]
+
+    score_spy = AsyncMock(return_value=0.9)
+    with patch("sarvam.prism.score_answer", new=score_spy):
+        resp = client.post(
+            f"/tasks/{t['id']}/answer",
+            json={"text": f"  {suggested.upper()}  ", "skip": False},
+        )
+    assert resp.status_code == 200
+    assert resp.json()["state"] == "explain"
+    assert score_spy.call_count == 0
+    assert len(store.get_evidence_rows(uid, "rest_api")) == before_rows
+
+
+
 

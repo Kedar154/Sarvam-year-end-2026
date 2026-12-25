@@ -1198,6 +1198,12 @@ class FlowService:
             clean_option = (selected_option or "").strip()
             clean_reason = (reason or "").strip()
 
+            if not clean_option and clean_text:
+                suggested_options = prompt.get("options") or []
+                if any(clean_text.casefold() == str(opt).strip().casefold() for opt in suggested_options):
+                    clean_option = clean_text
+                    clean_reason = ""
+
             if clean_option:
                 decision_text = clean_option if not clean_reason else f"{clean_option}\nReason: {clean_reason}"
                 score = None
