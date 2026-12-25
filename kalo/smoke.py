@@ -13,6 +13,7 @@ import zlib
 
 from config import get_settings
 from sarvam.chat import generate_code_preview, generate_level_question
+from sarvam.dictate import dictate_task
 from sarvam.docs import parse_document
 from sarvam.prism import tag_and_risk
 from sarvam.speech import speak_text, transcribe_audio
@@ -207,6 +208,29 @@ async def _run_smoke() -> int:
     ms = int((time.monotonic() - t0) * 1000)
     tr_ok = tr_res.ok and tr_res.fallback_reason is None and tr_res.text != "Why should a cache expire old product entries?"
     record("mayura", tr_ok, ms, f"chars={len(tr_res.text)}" if tr_ok else (tr_res.fallback_reason or "unchanged"))
+
+    # 8. Dictate v2 (clip -> task + deadline_phrase using Bulbul output)
+    if tts_res.ok and tts_res.audio_bytes:
+        t0 = time.monotonic()
+        dc_res = await dictate_task(
+            tts_res.audio_bytes,
+            "smoke_dictate.mp3",
+            content_type="audio/mpeg",
+            tz_name="Asia/Kolkata",
+            settings=cfg,
+        )
+        ms = int((time.monotonic() - t0) * 1000)
+        dc_ok = dc_res.ok and bool(dc_res.task_text)
+        record(
+            "dictate",
+            dc_ok,
+            ms,
+            f"lang={dc_res.language_code}, degraded={dc_res.degraded}, chars={len(dc_res.task_text)}"
+            if dc_ok
+            else (dc_res.error or "empty_output"),
+        )
+    else:
+        record("dictate", False, 0, "skipped_no_tts_audio")
 
     return 1 if failures else 0
 

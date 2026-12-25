@@ -2458,9 +2458,142 @@
     }
   }
 
+  function startDictateTaskRecording(button, statusNode, ta) {
+    if (appState.recorder && appState.recorderTarget === "dictate_task") {
+      stopRecording(false);
+      return;
+    }
+    if (appState.recorder) {
+      stopRecording(true);
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      if (statusNode) {
+        statusNode.textContent = "Microphone is unavailable in this browser. Type your task instead.";
+      }
+      return;
+    }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      var chunks = [];
+      var mimeType = "";
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+        mimeType = "audio/webm;codecs=opus";
+      } else if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("audio/webm")) {
+        mimeType = "audio/webm";
+      }
+      var rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
+      var discarded = false;
+      appState.recorder = rec;
+      appState.recorderStream = stream;
+      appState.recorderTarget = "dictate_task";
+      appState.recorderSecondsLeft = MAX_RECORD_SECONDS;
+      if (button) {
+        button.textContent = "Stop speaking (" + MAX_RECORD_SECONDS + "s)";
+        button.setAttribute("aria-pressed", "true");
+      }
+      if (statusNode) {
+        statusNode.textContent = "Listening... speak your task and deadline.";
+      }
+      rec.addEventListener("dataavailable", function (ev) {
+        if (ev.data && ev.data.size > 0) {
+          chunks.push(ev.data);
+        }
+      });
+      rec.addEventListener("stop", async function () {
+        clearInterval(appState.recorderTimer);
+        appState.recorderTimer = null;
+        if (appState.recorderStream) {
+          appState.recorderStream.getTracks().forEach(function (t) { t.stop(); });
+          appState.recorderStream = null;
+        }
+        appState.recorder = null;
+        appState.recorderTarget = null;
+        if (button) {
+          button.textContent = "Speak a task (max 25s)";
+          button.setAttribute("aria-pressed", "false");
+        }
+        if (discarded || !chunks.length) {
+          return;
+        }
+        var blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+        var fd = new FormData();
+        fd.append("file", blob, "task.webm");
+        var tzName = "";
+        try {
+          tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+        } catch (_e) {
+          tzName = "";
+        }
+        fd.append("tz", tzName);
+        fd.append("tz_offset_minutes", String(-new Date().getTimezoneOffset()));
+        if (statusNode) {
+          statusNode.textContent = "Extracting task and deadline...";
+        }
+        try {
+          var res = await apiJson("/tasks/dictate", { method: "POST", body: fd });
+          updateMockBanner(Boolean(res && res.mock));
+          if (!res.ok) {
+            if (statusNode) {
+              statusNode.textContent = res.error || "Could not transcribe task.";
+            }
+            return;
+          }
+          if (res.no_speech) {
+            if (statusNode) {
+              statusNode.textContent = res.notice || "No speech detected.";
+            }
+            return;
+          }
+          if (ta) {
+            ta.value = String(res.task_text || res.transcript || "");
+            ta.focus();
+          }
+          if (res.hours_left !== null && res.hours_left !== undefined && !Number.isNaN(Number(res.hours_left))) {
+            appState.deadlineHours = Number(res.hours_left);
+            document.querySelectorAll(".deadline-pills .pill-btn").forEach(function (pBtn) {
+              pBtn.setAttribute("aria-pressed", "false");
+            });
+            if (statusNode) {
+              statusNode.textContent =
+                "Filled task and deadline (" + formatHours(res.hours_left) +
+                (res.deadline_phrase ? " from \"" + res.deadline_phrase + "\"" : "") +
+                "). Edit if needed and press Decide mode.";
+            }
+          } else {
+            appState.deadlineHours = null;
+            document.querySelectorAll(".deadline-pills .pill-btn").forEach(function (pBtn) {
+              pBtn.setAttribute("aria-pressed", "false");
+            });
+            if (statusNode) {
+              statusNode.textContent = res.notice || "Task filled. Please pick a deadline before pressing Decide mode.";
+            }
+          }
+        } catch (err) {
+          if (statusNode) {
+            statusNode.textContent = err.message || "Dictation failed. Type your task instead.";
+          }
+        }
+      });
+      rec.start();
+      appState.recorderTimer = setInterval(function () {
+        appState.recorderSecondsLeft -= 1;
+        if (appState.recorderSecondsLeft <= 0) {
+          stopRecording(false);
+        } else if (button) {
+          button.textContent = "Stop speaking (" + appState.recorderSecondsLeft + "s)";
+        }
+      }, 1000);
+    }).catch(function () {
+      if (statusNode) {
+        statusNode.textContent = "Microphone permission denied. Type your task instead.";
+      }
+    });
+  }
+
   function setupNewTaskForm() {
     var form = byId("new-task-form");
     var ta = byId("task-text");
+    var dictateBtn = byId("dictate-task-btn");
+    var dictateStatus = byId("dictate-task-status");
     var micBtn = byId("new-mic-btn");
     var micStatus = byId("new-mic-status");
     var docInput = byId("new-doc-input");
@@ -2483,6 +2616,12 @@
         setDeadlinePreset(btn.getAttribute("data-hours"));
       });
     });
+
+    if (dictateBtn) {
+      dictateBtn.addEventListener("click", function () {
+        startDictateTaskRecording(dictateBtn, dictateStatus, ta);
+      });
+    }
 
     if (micBtn) {
       micBtn.addEventListener("click", function () {

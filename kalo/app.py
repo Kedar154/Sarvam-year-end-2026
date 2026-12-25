@@ -27,6 +27,8 @@ PUBLIC_DOCS_USER_LIMIT = 15
 PUBLIC_DOCS_TOTAL_LIMIT = 150
 PUBLIC_TRANSLATE_USER_LIMIT = 100
 PUBLIC_TRANSLATE_TOTAL_LIMIT = 1000
+PUBLIC_DICTATE_USER_LIMIT = 20
+PUBLIC_DICTATE_TOTAL_LIMIT = 200
 WEB_DIR = KALO_DIR / "web"
 
 MIME_TYPES = {
@@ -286,6 +288,74 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             high_risk=body.high_risk,
         )
         return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
+
+    @app.post("/tasks/dictate")
+    async def dictate_task_route(
+        request: Request,
+        file: UploadFile = File(...),
+        tz: str = Form(""),
+        tz_offset_minutes: int | None = Form(None),
+    ) -> Response:
+        limited = _check_public_limit(_uid(request), "dictate", PUBLIC_DICTATE_USER_LIMIT, PUBLIC_DICTATE_TOTAL_LIMIT)
+        if limited is not None:
+            return limited
+        data = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            return _error("Audio file exceeds the 10 MB limit.", "payload_too_large", 413)
+        if not data:
+            return _error("Audio file is empty.", "bad_request", 400)
+        try:
+            from sarvam import dictate as sarvam_dictate
+
+            res = await sarvam_dictate.dictate_task(
+                data,
+                file.filename or "task.webm",
+                content_type=file.content_type or "audio/webm",
+                tz_name=tz.strip() or None,
+                tz_offset_minutes=tz_offset_minutes,
+                settings=cfg,
+                usage_hook=_usage_hook,
+            )
+            notice: str | None = None
+            if res.no_speech:
+                notice = "No speech detected in the recording. Please try again or type your task."
+            elif res.degraded:
+                notice = "Used raw transcript because structured extraction was unavailable. Please pick a deadline."
+            elif res.ok and res.deadline_unclear:
+                notice = "Deadline was unclear or missing. Please pick a deadline below."
+            return JSONResponse(
+                {
+                    "ok": bool(res.ok),
+                    "task_text": res.task_text,
+                    "transcript": res.transcript,
+                    "deadline_phrase": res.deadline_phrase,
+                    "hours_left": res.hours_left,
+                    "deadline_unclear": bool(res.deadline_unclear),
+                    "degraded": bool(res.degraded),
+                    "no_speech": bool(res.no_speech),
+                    "language_code": res.language_code,
+                    "notice": notice,
+                    "error": res.error,
+                    "mock": bool(res.mock),
+                }
+            )
+        except Exception:
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "task_text": "",
+                    "transcript": "",
+                    "deadline_phrase": None,
+                    "hours_left": None,
+                    "deadline_unclear": True,
+                    "degraded": False,
+                    "no_speech": False,
+                    "language_code": None,
+                    "notice": None,
+                    "error": "Dictation is unavailable right now. Please type your task.",
+                    "mock": cfg.kalo_mock,
+                }
+            )
 
     @app.get("/tasks/{task_id}")
     async def get_task(task_id: str, request: Request) -> dict[str, Any]:

@@ -43,8 +43,9 @@ An AI model never picks the mode. `engine.rules.decide` evaluates these rules in
 | Bulbul v4 Flash (`/text-to-speech`) | Optional MP3 readout of coach prompts (never autoplayed) | [sarvam/speech.py](sarvam/speech.py) |
 | Document AI (`/doc-ai/v1/job/parse`) | Parse uploaded design sketches/photos (10 MB limit, safe ZIP extraction) | [sarvam/docs.py](sarvam/docs.py) |
 | Mayura v1 (`/translate`) | Coach questions, options, hints, and reasons in 10 Indian languages with identifier preservation and English-only scoring | [sarvam/translate.py](sarvam/translate.py) |
+| Dictate v2 (`/v2/dictate`) | Spoken task capture with `output_rules` JSON extraction and local-timezone deadline parsing | [sarvam/dictate.py](sarvam/dictate.py) |
 
-Live Sarvam API calls status: **ALL 6 products verified live on 25 Dec 2026** via `smoke.py` (`prism`, `sarvam-105b`, `deepseekv4.1-flash-1017`, `bulbul:v4-flash`, `saaras:v4`, `doc-ai`). See Verification status below.
+Live Sarvam API calls status: **ALL 8 products verified live on 25 Dec 2026** via `smoke.py` (`prism` 1250 ms, `sarvam-105b` 2546 ms, `deepseekv4.1-flash-1017` 2922 ms, `bulbul:v4-flash` 1202 ms, `saaras:v4` 828 ms, `doc-ai` 3640 ms, `mayura:v1` 2171 ms, `dictate` 1390 ms). See Verification status below.
 
 ## Verification status
 

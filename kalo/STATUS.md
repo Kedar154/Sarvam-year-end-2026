@@ -3,6 +3,16 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
+## Checkpoint: 2026-12-25 23:12 IST (Part G Dictate pushed; 8/8 live smoke)
+
+### Done (Part G)
+- **Part G (Dictate v2):** added `kalo/sarvam/dictate.py` (`POST /v2/dictate` exact path, `language_code=auto`, `output_rules` JSON extraction, pure-Python timezone-aware deadline parser covering English/Hindi/Hinglish and `"tomorrow evening"` near midnight, no-speech/degraded/invalid-JSON fallback to raw transcript, mock mode, usage logging).
+- Added `POST /tasks/dictate` in `kalo/app.py` (public-mode limits, 10 MB cap, never creates/starts a task) and `"Speak a task (max 25s)"` button on the New task screen in `kalo/web/index.html` and `kalo/web/app.js` (keeping Saaras for spoken answers).
+- Added `dictate` to `kalo/smoke.py` and added Dictate v2 to `kalo/README.md` product table after live pass.
+- **Live `smoke.py` (8/8 OK, 19s):** `prism` 1250 ms, `sarvam-105b` 2546 ms, `coding-model` 2922 ms, `bulbul-tts` 1202 ms, `saaras-stt` 828 ms, `doc-ai` 3640 ms, `mayura` 2171 ms, `dictate` 1390 ms.
+- Live Dictate Hindi test: `'कल शाम तक'` -> `18.87 hours`, `lang=hi-IN`, `degraded=False` (1359 ms).
+- Full test suite: `127 passed, 1 warning in 40.22s`. `node --check web/app.js`: OK.
+
 ## Checkpoint: 2026-12-25 23:10 IST (Part F Mayura pushed)
 
 ### Done (Part F)
