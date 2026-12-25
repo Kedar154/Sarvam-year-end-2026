@@ -2,9 +2,17 @@
 from dataclasses import dataclass
 
 HALF_LIFE_DAYS = 45
-WEIGHTS = {"tests_passed": 1.5, "design": 1.0, "explain": 1.0, "self_rating": 1.0, "ai_wrote": 0.0}
+WEIGHTS = {
+    "tests_passed": 1.5,
+    "design": 1.0,
+    "explain": 1.0,
+    "self_rating": 1.0,
+    "past_work": 0.5,
+    "ai_wrote": 0.0,
+}
 SELF_RATING = {1: 0.2, 2: 0.5, 3: 0.8}
 MAX_TASK_WEIGHT = 1.0
+PAST_WORK_MAX_RESULT = 0.65
 
 
 @dataclass(frozen=True)
@@ -17,18 +25,21 @@ class Evidence:
 
     @property
     def value(self) -> float:
-        return max(0.0, min(1.0, self.result)) * max(0.0, 1 - 0.25 * self.hints)
+        clamped = max(0.0, min(1.0, self.result))
+        if self.kind == "past_work":
+            clamped = min(PAST_WORK_MAX_RESULT, clamped)
+        return clamped * max(0.0, 1 - 0.25 * self.hints)
 
 
 def _effective_weights(evidence):
     task_raw = {}
     for e in evidence:
-        if e.task_id is not None and e.kind != "self_rating" and WEIGHTS[e.kind] > 0:
+        if e.task_id is not None and e.kind not in {"self_rating", "past_work"} and WEIGHTS[e.kind] > 0:
             task_raw[e.task_id] = task_raw.get(e.task_id, 0.0) + WEIGHTS[e.kind]
     weights = []
     for e in evidence:
         raw = WEIGHTS[e.kind]
-        if e.task_id is not None and e.kind != "self_rating" and raw > 0:
+        if e.task_id is not None and e.kind not in {"self_rating", "past_work"} and raw > 0:
             total_raw = task_raw[e.task_id]
             if total_raw > MAX_TASK_WEIGHT:
                 raw *= MAX_TASK_WEIGHT / total_raw
@@ -56,7 +67,7 @@ def assess(evidence):
         misses.append(abs(ev[i].value - pt / pn))
     recent = misses[-5:]
     agreement = 1 - sum(recent) / len(recent) if recent else 1.0
-    done = [e for e in ev if e.kind != "self_rating"]
+    done = [e for e in ev if e.kind not in {"self_rating", "past_work"}]
     distinct_tasks = {e.task_id for e in done if e.task_id is not None}
     unlinked_done = sum(1 for e in done if e.task_id is None)
     return {

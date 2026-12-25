@@ -49,7 +49,7 @@ Live Sarvam API calls status: **ALL 8 products verified live on 25 Dec 2026** vi
 
 ## Verification status
 
-- Automated tests (`kalo/.venv/Scripts/python.exe -m pytest -q`): **88 passed, 1 warning (Starlette httpx deprecation)**.
+- Automated tests (`kalo/.venv/Scripts/python.exe -m pytest -q`): **146 passed, 1 warning (Starlette httpx deprecation)**.
 - Eval safety check (`kalo/.venv/Scripts/python.exe evals/run.py`): **40 tasks, 16 skills, 14 Hindi/Hinglish, `unsafe_handbacks`: `engine.rules.decide = 0`, `always_assist = 11`**.
 - Browser QA (`http://127.0.0.1:8090` with `KALO_MOCK=1`): **all checks passed** with 0 console/CSP errors.
 - Live `smoke.py` (`KALO_MOCK=0`): **6/6 PASS** (`prism` 3733 ms, `sarvam-105b` 7688 ms, `coding-model` 5734 ms, `bulbul-tts` 1625 ms, `saaras-stt` 1265 ms, `doc-ai` 5030 ms).

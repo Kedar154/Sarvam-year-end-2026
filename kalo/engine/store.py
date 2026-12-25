@@ -565,6 +565,30 @@ class Store:
         finally:
             conn.close()
 
+    def replace_past_work_evidence(
+        self,
+        user_id: str,
+        skill: str,
+        result: float,
+        note: str = "past_work_estimate",
+    ) -> int:
+        ts = format_utc()
+        conn = self._connect()
+        try:
+            conn.execute(
+                "DELETE FROM evidence WHERE user_id = ? AND skill = ? AND kind = 'past_work'",
+                (user_id, skill),
+            )
+            cur = conn.execute(
+                "INSERT INTO evidence (user_id, skill, kind, result, hints, task_id, note, created_at) "
+                "VALUES (?, ?, 'past_work', ?, 0, NULL, ?, ?)",
+                (user_id, skill, float(result), note, ts),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+        finally:
+            conn.close()
+
     def has_self_rating(self, user_id: str, skill: str) -> bool:
         conn = self._connect()
         try:

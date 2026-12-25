@@ -2746,6 +2746,132 @@
     });
   }
 
+  function setupPastWork() {
+    var input = byId("past-work-input");
+    var estBtn = byId("past-work-estimate-btn");
+    var statusNode = byId("past-work-status");
+    var reviewNode = byId("past-work-review");
+    if (!input || !estBtn || !reviewNode) {
+      return;
+    }
+    var currentEstimates = [];
+
+    function renderReview() {
+      clearNode(reviewNode);
+      if (!currentEstimates.length) {
+        reviewNode.hidden = true;
+        return;
+      }
+      reviewNode.hidden = false;
+      currentEstimates.forEach(function (item, idx) {
+        var sel = el("select", {
+          className: "select-sm",
+          "aria-label": "Level for " + (item.label || item.skill),
+          onChange: function () {
+            currentEstimates[idx].level = sel.value;
+          }
+        }, [
+          el("option", { value: "basic", text: "Basic (25)" }),
+          el("option", { value: "working", text: "Working (45)" }),
+          el("option", { value: "experienced", text: "Experienced (62)" })
+        ]);
+        sel.value = item.level || "basic";
+        reviewNode.appendChild(el("div", { className: "action-bar" }, [
+          el("strong", { text: item.label || item.skill }),
+          el("div", { className: "action-group" }, [
+            sel,
+            el("button", {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              text: "Remove",
+              onClick: function () {
+                currentEstimates.splice(idx, 1);
+                renderReview();
+              }
+            })
+          ])
+        ]));
+      });
+      reviewNode.appendChild(el("div", { className: "action-group" }, [
+        el("button", {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          text: "Save estimates",
+          onClick: async function () {
+            setInlineError("past-work-error", "");
+            try {
+              var saved = await apiJson("/profile/past-work/save", {
+                method: "POST",
+                json: {
+                  estimates: currentEstimates.map(function (it) {
+                    return { skill: it.skill, level: it.level };
+                  })
+                }
+              });
+              appState.skills = saved.skills || appState.skills;
+              renderSkills();
+              currentEstimates = [];
+              renderReview();
+              if (statusNode) {
+                statusNode.textContent = "Saved " + (saved.saved ? saved.saved.length : 0) + " starting skill estimate(s).";
+              }
+              showToast("Past-work estimates saved (confidence stays below 0.40).", false);
+            } catch (err) {
+              setInlineError("past-work-error", err.message || "Could not save estimates.");
+            }
+          }
+        })
+      ]));
+    }
+
+    estBtn.addEventListener("click", async function () {
+      var summary = input.value.trim();
+      setInlineError("past-work-error", "");
+      if (!summary) {
+        setInlineError("past-work-error", "Describe your past work first.");
+        input.focus();
+        return;
+      }
+      if (summary.length > 2000) {
+        setInlineError("past-work-error", "Please keep your summary to 2,000 characters or fewer.");
+        input.focus();
+        return;
+      }
+      estBtn.disabled = true;
+      if (statusNode) {
+        statusNode.textContent = "Estimating skills with Prism...";
+      }
+      try {
+        var res = await apiJson("/profile/past-work/estimate", {
+          method: "POST",
+          json: { summary: summary }
+        });
+        updateMockBanner(Boolean(res && res.mock));
+        currentEstimates = Array.isArray(res.estimates) ? res.estimates.slice() : [];
+        if (!currentEstimates.length) {
+          renderReview();
+          if (statusNode) {
+            statusNode.textContent = "No specific skills were clearly mentioned. Nothing was saved.";
+          }
+        } else {
+          renderReview();
+          if (statusNode) {
+            statusNode.textContent = "Review, edit, or remove estimates below before saving.";
+          }
+        }
+      } catch (err) {
+        currentEstimates = [];
+        renderReview();
+        if (statusNode) {
+          statusNode.textContent = "";
+        }
+        setInlineError("past-work-error", err.message || "Prism is unavailable. Nothing was saved.");
+      } finally {
+        estBtn.disabled = false;
+      }
+    });
+  }
+
   function setupProfileBar() {
     document.querySelectorAll("[data-profile]").forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -2753,6 +2879,7 @@
       });
     });
     setupLanguagePicker();
+    setupPastWork();
     var refreshBtn = byId("refresh-skills-btn");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", function () {

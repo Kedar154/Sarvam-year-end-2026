@@ -500,6 +500,59 @@ class FlowService:
         self.store.set_skill_keep(user_id, skill_id, keep)
         return self.get_skill_object(user_id, skill_id)
 
+    async def estimate_past_work(self, user_id: str, summary: str) -> dict[str, Any]:
+        from sarvam import past_work as sarvam_past_work
+
+        res = await sarvam_past_work.estimate_past_work(
+            summary,
+            settings=self.settings,
+            usage_hook=self._usage_hook,
+        )
+        if not res.ok:
+            status = 400 if "empty" in (res.error or "").lower() or "characters" in (res.error or "").lower() else 503
+            raise FlowError(res.error or "Prism is unavailable. Nothing was saved.", "past_work_failed", status)
+        return {
+            "ok": True,
+            "estimates": [
+                {
+                    "skill": e.skill,
+                    "label": skill_label(e.skill),
+                    "level": e.level,
+                    "confidence_prob": e.confidence_prob,
+                }
+                for e in res.estimates
+            ],
+            "mock": bool(res.mock),
+        }
+
+    def save_past_work(self, user_id: str, estimates: list[dict[str, Any]]) -> dict[str, Any]:
+        from sarvam.past_work import PAST_WORK_LEVEL_SCORES, PAST_WORK_SKILLS
+
+        saved: list[str] = []
+        for item in estimates:
+            skill_id = str(item.get("skill") or "").strip()
+            level = str(item.get("level") or "").strip().lower()
+            if skill_id not in PAST_WORK_SKILLS:
+                raise FlowError(f"Unknown skill '{skill_id}'.", "bad_request", 400)
+            if level not in PAST_WORK_LEVEL_SCORES:
+                raise FlowError(
+                    f"Level for '{skill_id}' must be one of: {', '.join(PAST_WORK_LEVEL_SCORES.keys())}.",
+                    "bad_request",
+                    400,
+                )
+            self.store.replace_past_work_evidence(
+                user_id,
+                skill_id,
+                PAST_WORK_LEVEL_SCORES[level],
+                note=f"past_work_{level}",
+            )
+            saved.append(skill_id)
+        return {
+            "ok": True,
+            "saved": saved,
+            "skills": [self.get_skill_object(user_id, sid) for sid in SKILL_ORDER],
+        }
+
     def load_profile(self, user_id: str, profile_id: str) -> dict[str, Any]:
         if profile_id not in PROFILE_SEEDS:
             raise FlowError(

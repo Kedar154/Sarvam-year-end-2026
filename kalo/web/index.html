@@ -160,6 +160,26 @@
       </section>
 
       <section id="panel-skills" class="tab-panel" role="tabpanel" aria-labelledby="tab-skills" hidden>
+        <div class="card stack-md">
+          <div class="card-header">
+            <h2 class="card-title">Describe your past work (optional)</h2>
+            <p class="card-subtitle">Prism estimates only the skills clearly mentioned (max 2,000 chars). Edit or remove any row before saving. Past-work estimates keep confidence below 0.40, never count as completed tasks, and never reach 70 on their own.</p>
+          </div>
+          <textarea
+            id="past-work-input"
+            class="textarea"
+            rows="3"
+            maxlength="2000"
+            placeholder="Example: Built REST API endpoints in FastAPI and tuned PostgreSQL queries for reporting."
+            aria-label="Describe your past work"
+          ></textarea>
+          <div class="action-group">
+            <button type="button" id="past-work-estimate-btn" class="btn btn-secondary btn-sm">Estimate skills</button>
+            <span id="past-work-status" class="hint-text" role="status" aria-live="polite"></span>
+          </div>
+          <div id="past-work-error" class="notice notice-danger" role="alert" hidden></div>
+          <div id="past-work-review" class="stack-sm" hidden></div>
+        </div>
         <div class="card">
           <div class="card-header skills-header">
             <div>

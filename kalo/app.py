@@ -123,6 +123,19 @@ class ProfileRequest(BaseModel):
     id: str
 
 
+class PastWorkEstimateRequest(BaseModel):
+    summary: str
+
+
+class PastWorkEstimateItem(BaseModel):
+    skill: str
+    level: str
+
+
+class PastWorkSaveRequest(BaseModel):
+    estimates: list[PastWorkEstimateItem]
+
+
 class SpeakRequest(BaseModel):
     text: str
     language_code: str = "en-IN"
@@ -464,6 +477,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/profile")
     async def set_profile(body: ProfileRequest, request: Request) -> dict[str, Any]:
         return flow.load_profile(_uid(request), body.id)
+
+    @app.post("/profile/past-work/estimate")
+    async def estimate_past_work_route(body: PastWorkEstimateRequest, request: Request) -> dict[str, Any]:
+        return await flow.estimate_past_work(_uid(request), body.summary)
+
+    @app.post("/profile/past-work/save")
+    async def save_past_work_route(body: PastWorkSaveRequest, request: Request) -> dict[str, Any]:
+        return flow.save_past_work(
+            _uid(request),
+            [{"skill": item.skill, "level": item.level} for item in body.estimates],
+        )
 
     def _check_public_limit(user_id: str, bucket: str, user_limit: int, total_limit: int) -> JSONResponse | None:
         if not cfg.kalo_public:

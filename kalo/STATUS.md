@@ -3,6 +3,15 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
+## Checkpoint: 2026-12-25 23:19 IST (ALL PARTS A, B, F, G, C, D, E pushed!)
+
+### Done (Part E)
+- **Part E (Starting skills from past work):** added `past_work` evidence kind (`WEIGHTS["past_work"] = 0.5`, capped `<= 0.65`, excluded from `times_done`/`days_since`) in `kalo/engine/skills.py`; added `replace_past_work_evidence` in `kalo/engine/store.py` so re-saving cannot stack confidence `>= 0.40`.
+- Added `kalo/sarvam/past_work.py` (`estimate_past_work` single Prism `/v2/systemone` call over 16 non-`other` skills, `not_mentioned <= 0.40`, no keyword/length fallback, fails soft saving nothing).
+- Added `POST /profile/past-work/estimate` (max 2,000 chars) and `POST /profile/past-work/save` in `kalo/app.py` / `kalo/flow.py`, plus `"Describe your past work (optional)"` UI with editable levels and Remove button in `kalo/web/index.html` and `kalo/web/app.js`.
+- Live 1-credit Prism check: exact 3/3 precision (`sql: working 0.45`, `testing: working 0.45`, `rest_api: experienced 0.62`, 2047 ms).
+- Full test suite: **`146 passed, 1 warning in 42.93s`**. `node --check web/app.js`: OK.
+
 ## Checkpoint: 2026-12-25 23:18 IST (Part D Ask Kalo pushed; Next.js build green)
 
 ### Done (Part D)
