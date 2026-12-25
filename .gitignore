@@ -10,3 +10,13 @@ __pycache__/
 .pytest_cache/
 **/.pytest_cache/
 *.log
+
+workspace/target/
+workspace/frontend/node_modules/
+workspace/frontend/.next/
+workspace/frontend/.next-*/
+workspace/desktop/node_modules/
+workspace/desktop/src-tauri/target/
+workspace/**/.env
+workspace/**/.env.local
+workspace/**/signing/
