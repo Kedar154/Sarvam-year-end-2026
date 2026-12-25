@@ -25,6 +25,8 @@ PUBLIC_SPEECH_USER_LIMIT = 30
 PUBLIC_SPEECH_TOTAL_LIMIT = 300
 PUBLIC_DOCS_USER_LIMIT = 15
 PUBLIC_DOCS_TOTAL_LIMIT = 150
+PUBLIC_TRANSLATE_USER_LIMIT = 100
+PUBLIC_TRANSLATE_TOTAL_LIMIT = 1000
 WEB_DIR = KALO_DIR / "web"
 
 MIME_TYPES = {
@@ -71,7 +73,12 @@ class AnswerRequest(BaseModel):
     skip: bool = False
     fill_gaps: bool = False
     selected_option: str | None = None
+    option_id: str | None = None
     reason: str | None = None
+
+
+class LanguageRequest(BaseModel):
+    language: str
 
 
 class ModeRequest(BaseModel):
@@ -256,71 +263,122 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "mock": cfg.kalo_mock,
         }
 
+    def _allow_translate(user_id: str) -> bool:
+        if not cfg.kalo_public:
+            return True
+        if store.count_rate_limit_today(user_id, "translate") >= PUBLIC_TRANSLATE_USER_LIMIT:
+            return False
+        if store.count_rate_limit_today_total("translate") >= PUBLIC_TRANSLATE_TOTAL_LIMIT:
+            return False
+        store.record_rate_limit(user_id, "translate")
+        return True
+
     # ------------------------------------------------------------------
     # Tasks
     # ------------------------------------------------------------------
     @app.post("/tasks", status_code=201)
     async def create_task(body: CreateTaskRequest, request: Request) -> dict[str, Any]:
-        return await flow.create_task(
-            _uid(request),
+        uid = _uid(request)
+        task = await flow.create_task(
+            uid,
             body.text,
             hours_left=body.hours_left,
             high_risk=body.high_risk,
         )
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.get("/tasks/{task_id}")
     async def get_task(task_id: str, request: Request) -> dict[str, Any]:
-        return await flow.poll_task(_uid(request), task_id)
+        uid = _uid(request)
+        task = await flow.poll_task(uid, task_id)
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/skill")
     async def select_skill(task_id: str, body: SelectSkillRequest, request: Request) -> dict[str, Any]:
-        return await flow.select_skill(_uid(request), task_id, body.skill)
+        uid = _uid(request)
+        task = await flow.select_skill(uid, task_id, body.skill)
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/rating")
     async def set_rating(task_id: str, body: SelfRatingRequest, request: Request) -> dict[str, Any]:
-        return await flow.set_self_rating(_uid(request), task_id, body.level)
+        uid = _uid(request)
+        task = await flow.set_self_rating(uid, task_id, body.level)
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/answer")
     async def submit_answer(task_id: str, body: AnswerRequest, request: Request) -> dict[str, Any]:
-        return await flow.submit_answer(
-            _uid(request),
+        uid = _uid(request)
+        task = await flow.submit_answer(
+            uid,
             task_id,
             body.text,
             skip=body.skip,
             fill_gaps=body.fill_gaps,
             selected_option=body.selected_option,
+            option_id=body.option_id,
             reason=body.reason,
         )
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/mode")
     async def set_mode(task_id: str, body: ModeRequest, request: Request) -> dict[str, Any]:
-        return flow.set_mode(
-            _uid(request),
+        uid = _uid(request)
+        task = flow.set_mode(
+            uid,
             task_id,
             body.mode,
             just_do_it=body.just_do_it,
             confirm_high_risk=body.confirm_high_risk,
         )
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/deadline")
     async def set_deadline(task_id: str, body: DeadlineRequest, request: Request) -> dict[str, Any]:
-        return flow.set_deadline(_uid(request), task_id, body.hours_left)
+        uid = _uid(request)
+        task = flow.set_deadline(uid, task_id, body.hours_left)
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/approve")
     async def approve_task(task_id: str, body: ApproveRequest, request: Request) -> dict[str, Any]:
-        return await flow.approve_task(_uid(request), task_id, body.approved)
+        uid = _uid(request)
+        task = await flow.approve_task(uid, task_id, body.approved)
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/risk")
     async def set_risk(task_id: str, body: RiskRequest, request: Request) -> dict[str, Any]:
-        return await flow.set_risk(_uid(request), task_id, body.high_risk)
+        uid = _uid(request)
+        task = await flow.set_risk(uid, task_id, body.high_risk)
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/preview")
     async def preview_deadline(task_id: str, body: PreviewRequest, request: Request) -> dict[str, Any]:
-        return flow.preview_deadline(_uid(request), task_id, body.hours_left)
+        uid = _uid(request)
+        preview = flow.preview_deadline(uid, task_id, body.hours_left)
+        return await flow.localize_preview(uid, preview, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/start")
     async def start_task(task_id: str, request: Request) -> dict[str, Any]:
-        return await flow.start_task(_uid(request), task_id)
+        uid = _uid(request)
+        task = await flow.start_task(uid, task_id)
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
+
+    # ------------------------------------------------------------------
+    # Language preference (Mayura)
+    # ------------------------------------------------------------------
+    @app.get("/language")
+    async def get_language(request: Request) -> dict[str, Any]:
+        from sarvam.translate import SUPPORTED_LANGUAGES
+
+        lang = flow.get_user_language(_uid(request))
+        return {
+            "language": lang,
+            "label": SUPPORTED_LANGUAGES.get(lang, "English"),
+            "languages": [{"code": k, "label": v} for k, v in SUPPORTED_LANGUAGES.items()],
+        }
+
+    @app.post("/language")
+    async def set_language(body: LanguageRequest, request: Request) -> dict[str, Any]:
+        return flow.set_user_language(_uid(request), body.language)
 
     # ------------------------------------------------------------------
     # Skills & Profiles

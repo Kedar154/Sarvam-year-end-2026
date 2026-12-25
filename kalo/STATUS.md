@@ -3,6 +3,15 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
+## Checkpoint: 2026-12-25 23:10 IST (Part F Mayura pushed)
+
+### Done (Part F)
+- **Part F (Mayura translation):** added `kalo/sarvam/translate.py` (English + Mayura's 10 Indian languages, `mayura:v1`, `modern-colloquial`, LRU cache, code/filename/identifier preservation guard, fail-soft to English).
+- Persisted user language in SQLite (`profiles.language`), added `GET /language` and `POST /language`, added `localize_task` / `localize_preview` in `kalo/flow.py` (SQLite keeps English so scoring ALWAYS runs against the original English question; `option_id` + cached translated option text match as clicks with no skill evidence).
+- Wired `#language-picker`, `option_items`, and matching `language_code` in Bulbul calls in `kalo/web/index.html` and `kalo/web/app.js`.
+- Added `mayura` check to `kalo/smoke.py` and added Mayura to `kalo/README.md` product table after live pass (`PLAIN_MAYURA: Cache को old product entries expire क्यों करनी चाहिए?`, `IDENT_MAYURA: identifier_changed` safely preserved English).
+- Full test suite: 124 passed + fixed assertion in `test_part_f_mayura.py` (16/16 passing on re-run).
+
 ## Checkpoint: 2026-12-25 23:07 IST (Part B pushed)
 
 ### Done (Part B)

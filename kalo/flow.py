@@ -332,6 +332,160 @@ class FlowService:
             "has_evidence": bool(metrics.get("has_evidence", False)),
         }
 
+    def get_user_language(self, user_id: str) -> str:
+        from sarvam.translate import SUPPORTED_LANGUAGES
+
+        lang = self.store.get_user_language(user_id)
+        return lang if lang in SUPPORTED_LANGUAGES else "en-IN"
+
+    def set_user_language(self, user_id: str, language: str) -> dict[str, Any]:
+        from sarvam.translate import SUPPORTED_LANGUAGES
+
+        clean = (language or "").strip()
+        if clean not in SUPPORTED_LANGUAGES:
+            raise FlowError(
+                f"Unsupported language '{clean}'. Choose one of: {', '.join(SUPPORTED_LANGUAGES.keys())}.",
+                "bad_request",
+                400,
+            )
+        self.store.set_user_language(user_id, clean)
+        return {
+            "language": clean,
+            "label": SUPPORTED_LANGUAGES[clean],
+            "languages": [{"code": k, "label": v} for k, v in SUPPORTED_LANGUAGES.items()],
+        }
+
+    async def localize_task(
+        self,
+        user_id: str,
+        task: dict[str, Any],
+        *,
+        allow_translate: bool = True,
+    ) -> dict[str, Any]:
+        lang = self.get_user_language(user_id)
+        localized = dict(task)
+        localized["language"] = lang
+        if lang == "en-IN" or not allow_translate:
+            return localized
+
+        from sarvam.translate import translate_many, translate_text
+
+        reason = localized.get("reason")
+        has_reason = isinstance(reason, str) and bool(reason.strip())
+        prompt = localized.get("prompt")
+        has_prompt_q = isinstance(prompt, dict) and isinstance(prompt.get("question"), str) and bool(prompt["question"].strip())
+        raw_options = prompt.get("options") if isinstance(prompt, dict) and isinstance(prompt.get("options"), list) else []
+        string_options = [opt for opt in raw_options if isinstance(opt, str)]
+        translate_opts = bool(string_options) and isinstance(prompt, dict) and prompt.get("kind") == "assist"
+
+        dialogue = localized.get("dialogue") if isinstance(localized.get("dialogue"), list) else []
+        hint_indices = [
+            i
+            for i, entry in enumerate(dialogue)
+            if isinstance(entry, dict) and entry.get("role") == "coach" and isinstance(entry.get("text"), str) and entry["text"].strip()
+        ]
+
+        async def _tr_one(text: str):
+            return await translate_text(
+                text,
+                lang,
+                settings=self.settings,
+                usage_hook=self._usage_hook,
+            )
+
+        coros = []
+        labels = []
+        if has_reason:
+            coros.append(_tr_one(reason))
+            labels.append("reason")
+        if has_prompt_q:
+            coros.append(_tr_one(prompt["question"]))
+            labels.append("question")
+        if translate_opts:
+            coros.append(
+                translate_many(
+                    string_options,
+                    lang,
+                    settings=self.settings,
+                    usage_hook=self._usage_hook,
+                )
+            )
+            labels.append("options")
+        if hint_indices:
+            coros.append(
+                translate_many(
+                    [dialogue[i]["text"] for i in hint_indices],
+                    lang,
+                    settings=self.settings,
+                    usage_hook=self._usage_hook,
+                )
+            )
+            labels.append("hints")
+
+        if not coros:
+            return localized
+
+        results = await asyncio.gather(*coros, return_exceptions=True)
+        by_label = dict(zip(labels, results))
+
+        if "reason" in by_label and not isinstance(by_label["reason"], Exception):
+            localized["reason_en"] = reason
+            localized["reason"] = by_label["reason"].text
+
+        if isinstance(prompt, dict):
+            new_prompt = dict(prompt)
+            if "question" in by_label and not isinstance(by_label["question"], Exception):
+                new_prompt["question_en"] = prompt["question"]
+                new_prompt["question"] = by_label["question"].text
+            if "options" in by_label and not isinstance(by_label["options"], Exception):
+                tr_opts = by_label["options"]
+                option_items = []
+                display_options = []
+                for idx, eng in enumerate(string_options):
+                    tr_label = tr_opts[idx].text if idx < len(tr_opts) else eng
+                    option_items.append({"id": f"opt_{idx}", "value": eng, "label": tr_label})
+                    display_options.append(tr_label)
+                new_prompt["option_items"] = option_items
+                new_prompt["display_options"] = display_options
+            localized["prompt"] = new_prompt
+
+        if "hints" in by_label and not isinstance(by_label["hints"], Exception):
+            tr_hints = by_label["hints"]
+            new_dialogue = [dict(e) if isinstance(e, dict) else e for e in dialogue]
+            for pos, d_idx in enumerate(hint_indices):
+                if pos < len(tr_hints):
+                    new_dialogue[d_idx]["text_en"] = new_dialogue[d_idx]["text"]
+                    new_dialogue[d_idx]["text"] = tr_hints[pos].text
+            localized["dialogue"] = new_dialogue
+
+        return localized
+
+    async def localize_preview(
+        self,
+        user_id: str,
+        preview: dict[str, Any],
+        *,
+        allow_translate: bool = True,
+    ) -> dict[str, Any]:
+        lang = self.get_user_language(user_id)
+        out = dict(preview)
+        out["language"] = lang
+        if lang == "en-IN" or not allow_translate:
+            return out
+        reason = out.get("reason")
+        if isinstance(reason, str) and reason.strip():
+            from sarvam.translate import translate_text
+
+            tr = await translate_text(
+                reason,
+                lang,
+                settings=self.settings,
+                usage_hook=self._usage_hook,
+            )
+            out["reason_en"] = reason
+            out["reason"] = tr.text
+        return out
+
     def list_skills(self, user_id: str) -> dict[str, Any]:
         skills = [self.get_skill_object(user_id, sid) for sid in SKILL_ORDER]
         return {
@@ -1375,6 +1529,7 @@ class FlowService:
         skip: bool = False,
         fill_gaps: bool = False,
         selected_option: str | None = None,
+        option_id: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
         row = self._require_task(user_id, task_id)
@@ -1453,13 +1608,46 @@ class FlowService:
                 return await self._execute_runner(user_id, row, brief, extra_updates={"dialogue": dialogue})
 
             clean_option = (selected_option or "").strip()
+            clean_option_id = (option_id or "").strip()
             clean_reason = (reason or "").strip()
+            suggested_options = prompt.get("options") or []
+
+            if not clean_option and clean_option_id.startswith("opt_"):
+                try:
+                    idx = int(clean_option_id.split("_", 1)[1])
+                    if 0 <= idx < len(suggested_options):
+                        clean_option = str(suggested_options[idx]).strip()
+                except ValueError:
+                    pass
+
+            if clean_option and suggested_options:
+                user_lang = self.get_user_language(user_id)
+                if user_lang != "en-IN":
+                    from sarvam.translate import get_cached_translation
+
+                    for opt in suggested_options:
+                        eng_opt = str(opt).strip()
+                        cached_tr = get_cached_translation(eng_opt, user_lang)
+                        if cached_tr and clean_option.casefold() == cached_tr.strip().casefold():
+                            clean_option = eng_opt
+                            break
 
             if not clean_option and clean_text:
-                suggested_options = prompt.get("options") or []
-                if any(clean_text.casefold() == str(opt).strip().casefold() for opt in suggested_options):
-                    clean_option = clean_text
-                    clean_reason = ""
+                user_lang = self.get_user_language(user_id)
+                from sarvam.translate import get_cached_translation
+
+                for opt in suggested_options:
+                    eng_opt = str(opt).strip()
+                    if clean_text.casefold() == eng_opt.casefold():
+                        clean_option = eng_opt
+                        clean_reason = ""
+                        break
+                    if user_lang != "en-IN":
+                        cached_tr = get_cached_translation(eng_opt, user_lang)
+                        if cached_tr and clean_text.casefold() == cached_tr.strip().casefold():
+                            clean_option = eng_opt
+                            clean_reason = ""
+                            break
 
             if clean_option:
                 decision_text = clean_option if not clean_reason else f"{clean_option}\nReason: {clean_reason}"

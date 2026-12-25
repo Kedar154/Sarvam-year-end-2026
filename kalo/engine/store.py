@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE TABLE IF NOT EXISTS profiles (
     user_id TEXT PRIMARY KEY,
     profile TEXT,
+    language TEXT DEFAULT 'en-IN',
     updated_at TEXT
 );
 
@@ -248,6 +249,11 @@ class Store:
             for col_name, col_def in EXTRA_TASK_COLUMNS.items():
                 if col_name not in existing:
                     conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
+            profile_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(profiles)").fetchall()
+            }
+            if "language" not in profile_cols:
+                conn.execute("ALTER TABLE profiles ADD COLUMN language TEXT DEFAULT 'en-IN'")
             conn.commit()
         finally:
             conn.close()
@@ -702,6 +708,32 @@ class Store:
                 (user_id,),
             ).fetchone()
             return str(row["profile"]) if row and row["profile"] else "default"
+        finally:
+            conn.close()
+
+    def get_user_language(self, user_id: str) -> str:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT language FROM profiles WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+            val = str(row["language"]).strip() if row and row["language"] else "en-IN"
+            return val or "en-IN"
+        finally:
+            conn.close()
+
+    def set_user_language(self, user_id: str, language: str) -> str:
+        now_iso = format_utc()
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO profiles (user_id, profile, language, updated_at) VALUES (?, 'default', ?, ?) "
+                "ON CONFLICT(user_id) DO UPDATE SET language = excluded.language, updated_at = excluded.updated_at",
+                (user_id, language, now_iso),
+            )
+            conn.commit()
+            return language
         finally:
             conn.close()
 

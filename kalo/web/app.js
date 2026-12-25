@@ -44,6 +44,7 @@
     health: null,
     profile: "default",
     profileLabel: "default",
+    language: "en-IN",
     skills: [],
     task: null,
     preview: null,
@@ -943,7 +944,7 @@
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: text, language_code: "en-IN" })
+        body: JSON.stringify({ text: text, language_code: appState.language || "en-IN" })
       });
       if (!resp.ok) {
         var msg = "AI voice is unavailable right now.";
@@ -1857,21 +1858,33 @@
     });
 
     var optBlock = null;
-    if (Array.isArray(prompt.options) && prompt.options.length) {
+    var selectedOptionId = "";
+    var rawOptionItems = Array.isArray(prompt.option_items) && prompt.option_items.length
+      ? prompt.option_items
+      : (Array.isArray(prompt.options) ? prompt.options.map(function (optText, idx) {
+          var s = String(optText);
+          return { id: "opt_" + idx, value: s, label: s };
+        }) : []);
+    if (rawOptionItems.length) {
       var grid = el("div", { className: "option-grid" });
-      prompt.options.forEach(function (optText) {
-        var optValue = String(optText);
+      rawOptionItems.forEach(function (item) {
+        var optId = String(item.id || "");
+        var optValue = String(item.value || item.label || "");
+        var optLabel = String(item.label || item.value || "");
         var btn = el("button", {
           type: "button",
           className: "option-btn",
+          "data-option-id": optId,
           "aria-pressed": "false",
-          text: optValue,
+          text: optLabel,
           onClick: function () {
-            selectedOption = selectedOption === optValue ? "" : optValue;
+            var deselect = selectedOptionId === optId;
+            selectedOptionId = deselect ? "" : optId;
+            selectedOption = deselect ? "" : optValue;
             for (var i = 0; i < optionBtns.length; i++) {
               optionBtns[i].setAttribute(
                 "aria-pressed",
-                optionBtns[i].textContent === selectedOption ? "true" : "false"
+                optionBtns[i].getAttribute("data-option-id") === selectedOptionId ? "true" : "false"
               );
             }
             reasonBox.hidden = !selectedOption;
@@ -1917,6 +1930,7 @@
                   ? {
                       text: selectedOption,
                       selected_option: selectedOption,
+                      option_id: selectedOptionId || null,
                       reason: reasonArea.value.trim(),
                       skip: false
                     }
@@ -2553,12 +2567,53 @@
     }
   }
 
+  async function loadLanguage() {
+    var picker = byId("language-picker");
+    try {
+      var data = await apiJson("/language");
+      if (data && data.language) {
+        appState.language = data.language;
+        if (picker) {
+          picker.value = data.language;
+        }
+      }
+    } catch (_err) {
+      /* default en-IN */
+    }
+  }
+
+  function setupLanguagePicker() {
+    var picker = byId("language-picker");
+    if (!picker) {
+      return;
+    }
+    picker.addEventListener("change", async function () {
+      var chosen = picker.value || "en-IN";
+      try {
+        var data = await apiJson("/language", {
+          method: "POST",
+          json: { language: chosen }
+        });
+        appState.language = data.language || chosen;
+        if (appState.task && appState.task.id) {
+          var refreshed = await apiJson("/tasks/" + encodeURIComponent(appState.task.id));
+          setTask(refreshed, { preservePreview: false, silentDraftReset: true });
+        }
+        showToast("Coach language set to " + (data.label || chosen) + ".", false);
+      } catch (err) {
+        picker.value = appState.language || "en-IN";
+        showToast(err.message || "Could not change language.", true);
+      }
+    });
+  }
+
   function setupProfileBar() {
     document.querySelectorAll("[data-profile]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         switchProfile(btn.getAttribute("data-profile"));
       });
     });
+    setupLanguagePicker();
     var refreshBtn = byId("refresh-skills-btn");
     if (refreshBtn) {
       refreshBtn.addEventListener("click", function () {
@@ -2590,6 +2645,7 @@
     renderCurrentTask();
     await Promise.all([
       loadHealth(),
+      loadLanguage(),
       loadSkills({ silent: true }),
       restoreSavedTask()
     ]);

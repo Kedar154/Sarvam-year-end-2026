@@ -16,6 +16,7 @@ from sarvam.chat import generate_code_preview, generate_level_question
 from sarvam.docs import parse_document
 from sarvam.prism import tag_and_risk
 from sarvam.speech import speak_text, transcribe_audio
+from sarvam.translate import translate_text
 
 _FONT_5X7: dict[str, tuple[str, ...]] = {
     "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
@@ -195,6 +196,17 @@ async def _run_smoke() -> int:
         snippet = " ".join((doc_res.text or "").split())[:60]
         detail = f"missing_expected_text chars={len(doc_res.text)} matched={','.join(matched) or 'none'} text={snippet!r}"
     record("doc-ai", doc_ok, ms, detail)
+
+    # 7. Mayura translation (English -> Hindi)
+    t0 = time.monotonic()
+    tr_res = await translate_text(
+        "Why should a cache expire old product entries?",
+        "hi-IN",
+        settings=cfg,
+    )
+    ms = int((time.monotonic() - t0) * 1000)
+    tr_ok = tr_res.ok and tr_res.fallback_reason is None and tr_res.text != "Why should a cache expire old product entries?"
+    record("mayura", tr_ok, ms, f"chars={len(tr_res.text)}" if tr_ok else (tr_res.fallback_reason or "unchanged"))
 
     return 1 if failures else 0
 
