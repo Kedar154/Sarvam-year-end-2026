@@ -598,22 +598,54 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
     # ------------------------------------------------------------------
-    # Loka dictation proxy compatibility
+    # Loka dictation proxy compatibility (matches workspace/api/src/routes/voice.rs)
     # ------------------------------------------------------------------
+    _DICTATION_LANG_MAP = {
+        "en": "en-IN",
+        "hi": "hi-IN",
+        "bn": "bn-IN",
+        "gu": "gu-IN",
+        "kn": "kn-IN",
+        "ml": "ml-IN",
+        "mr": "mr-IN",
+        "od": "od-IN",
+        "or": "od-IN",
+        "pa": "pa-IN",
+        "ta": "ta-IN",
+        "te": "te-IN",
+    }
+
+    def _normalize_dictation_lang(raw: str | None) -> str | None:
+        val = (raw or "").strip()
+        if not val:
+            return None
+        low = val.lower()
+        if low in _DICTATION_LANG_MAP:
+            return _DICTATION_LANG_MAP[low]
+        if re.match(r"^[a-z]{2}-[A-Z]{2}$", val):
+            return val
+        return None
+
     @app.get("/dictation")
     async def dictation_info() -> dict[str, bool]:
-        return {"wispr": True}
+        return {"wispr": bool(cfg.has_sarvam_key or cfg.kalo_mock)}
 
     @app.post("/dictation/transcribe")
     async def dictation_transcribe(body: DictationRequest, request: Request) -> Response:
         limited = _check_public_limit(_uid(request), "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
         if limited is not None:
             return limited
+        if not (cfg.has_sarvam_key or cfg.kalo_mock):
+            return JSONResponse(
+                status_code=412,
+                content={"error": "Add SARVAM_API_KEY in kalo/.env to dictate with Sarvam Saaras"},
+            )
         audio_bytes = _decode_base64_audio(body.audio)
         if audio_bytes is None:
-            return _error("Invalid or missing base64 WAV audio.", "bad_request", 400)
+            return JSONResponse(status_code=400, content={"error": "The recording could not be read"})
         if len(audio_bytes) > MAX_UPLOAD_BYTES:
-            return _error("Audio payload exceeds the 10 MB limit.", "payload_too_large", 413)
+            return JSONResponse(status_code=413, content={"error": "That recording was too long"})
+        lang_code = _normalize_dictation_lang(body.language)
         try:
             from sarvam import speech as sarvam_speech
 
@@ -622,15 +654,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "dictation.wav",
                 content_type="audio/wav",
                 mode="transcribe",
+                language_code=lang_code,
                 settings=cfg,
                 usage_hook=_usage_hook,
             )
         except Exception:
-            return _error("Speech transcription is unavailable right now.", "speech_unavailable", 503)
+            return JSONResponse(status_code=502, content={"error": "Could not reach Sarvam Saaras"})
 
         if not res.ok:
-            return _error(res.error or "Speech transcription failed.", "speech_unavailable", 503)
-        return JSONResponse({"text": res.text, "mock": bool(res.mock)})
+            return JSONResponse(status_code=502, content={"error": "Could not reach Sarvam Saaras"})
+        return JSONResponse({"text": res.text})
 
     return app
 

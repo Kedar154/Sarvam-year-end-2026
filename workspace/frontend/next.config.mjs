@@ -58,7 +58,10 @@ const nextConfig = {
 
   async rewrites() {
     const apiUrl = process.env.API_URL || 'http://localhost:8081';
+    const kaloUrl = process.env.KALO_URL || "http://127.0.0.1:8090";
     return [
+      { source: "/api/world/dictation", destination: `${kaloUrl}/dictation` },
+      { source: "/api/world/dictation/transcribe", destination: `${kaloUrl}/dictation/transcribe` },
       {
         source: '/api/:path*',
         destination: `${apiUrl}/api/:path*`,

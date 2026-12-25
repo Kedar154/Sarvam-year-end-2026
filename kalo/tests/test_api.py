@@ -111,7 +111,7 @@ def test_dictation_speech_docs_and_upload_limits(tmp_path):
     with patch("sarvam.speech.transcribe_audio", new=AsyncMock(return_value=fake_stt)):
         ok = client.post("/dictation/transcribe", json={"audio": wav_b64})
     assert ok.status_code == 200
-    assert ok.json() == {"text": "hello world", "mock": True}
+    assert ok.json() == {"text": "hello world"}
 
     with patch("sarvam.speech.transcribe_audio", new=AsyncMock(return_value=fake_stt)):
         stt = client.post("/speech/transcribe", files={"file": ("a.webm", b"audio", "audio/webm")})

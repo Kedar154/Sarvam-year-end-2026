@@ -3,6 +3,14 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
+## Checkpoint: 2026-12-25 23:15 IST (Part C Loka mic pushed)
+
+### Done (Part C)
+- **Part C (Loka mic uses Saaras):** added `/api/world/dictation` and `/api/world/dictation/transcribe` rewrites BEFORE `/api/:path*` in `workspace/frontend/next.config.mjs` (zero comments, `KALO_URL` default `http://127.0.0.1:8090`).
+- Updated `kalo/sarvam/speech.py` (`language_code` pass-through) and `kalo/app.py` (`/dictation` returns `wispr: true` only when `SARVAM_API_KEY` is set or mock is on; `/dictation/transcribe` normalizes `language`, returns exact `workspace/api/src/routes/voice.rs` shapes: `412`, `400`, `413`, `502`, `200 {"text": ...}`).
+- Updated `kalo/tests/test_api.py` and added Part C tests in `kalo/tests/test_parts_ae.py` (no key, language pass-through, timeout, rewrite order).
+- Full test suite: `128 passed, 1 warning in 100.47s`.
+
 ## Checkpoint: 2026-12-25 23:12 IST (Part G Dictate pushed; 8/8 live smoke)
 
 ### Done (Part G)

@@ -68,6 +68,7 @@ async def transcribe_audio(
     *,
     content_type: str = "audio/webm",
     mode: str = "transcribe",
+    language_code: str | None = None,
     keyterms: list[str] | None = None,
     settings: Settings | None = None,
     client: httpx.AsyncClient | None = None,
@@ -91,6 +92,8 @@ async def transcribe_audio(
         "model": STT_MODEL,
         "mode": stt_mode,
     }
+    if language_code and language_code.strip():
+        form_data["language_code"] = language_code.strip()
     cleaned_terms = _clean_keyterms(keyterms)
     if cleaned_terms:
         form_data["keyterms"] = json.dumps(cleaned_terms)

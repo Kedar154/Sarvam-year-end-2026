@@ -280,3 +280,55 @@ def test_part_b_two_fast_clicks_create_only_one_generation(
     assert r2["state"] == "running"
     assert done["state"] == "explain"
 
+
+
+def test_part_c_dictation_no_key_language_timeout_and_rewrites(tmp_path: Path, monkeypatch) -> None:
+    import base64
+    from sarvam import speech as sarvam_speech
+
+    wav_b64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode("ascii")
+
+    # No key + mock off -> wispr: false and 412 error shape matching voice.rs
+    cfg_nokey = _make_settings(tmp_path, sarvam_api_key="", kalo_mock=False)
+    app_nokey = app_module.create_app(cfg_nokey)
+    with TestClient(app_nokey) as client:
+        assert client.get("/dictation").json() == {"wispr": False}
+        refused = client.post("/dictation/transcribe", json={"audio": wav_b64, "language": "hi"})
+        assert refused.status_code == 412
+        assert list(refused.json().keys()) == ["error"]
+
+    # Success passes normalized language_code="hi-IN" and returns {"text": ...}
+    captured: dict[str, Any] = {}
+
+    async def _fake_stt(*args: Any, **kwargs: Any):
+        captured.update(kwargs)
+        return sarvam_speech.TranscribeResult(text="कैश जोड़ो", language_code="hi-IN", ok=True, mock=False)
+
+    monkeypatch.setattr(sarvam_speech, "transcribe_audio", _fake_stt)
+    cfg_key = _make_settings(tmp_path, sarvam_api_key="test-placeholder", kalo_mock=False)
+    app_key = app_module.create_app(cfg_key)
+    with TestClient(app_key) as client:
+        assert client.get("/dictation").json() == {"wispr": True}
+        ok = client.post("/dictation/transcribe", json={"audio": wav_b64, "language": "hi"})
+        assert ok.status_code == 200
+        assert ok.json() == {"text": "कैश जोड़ो"}
+        assert captured.get("language_code") == "hi-IN"
+
+    # Timeout / upstream failure -> 502 {"error": "Could not reach Sarvam Saaras"}
+    async def _timeout_stt(*_args: Any, **_kwargs: Any):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(sarvam_speech, "transcribe_audio", _timeout_stt)
+    with TestClient(app_key) as client:
+        err = client.post("/dictation/transcribe", json={"audio": wav_b64, "language": "en"})
+        assert err.status_code == 502
+        assert list(err.json().keys()) == ["error"]
+
+    # Verify next.config.mjs places dictation rewrites BEFORE /api/:path* with no added comments
+    next_cfg = (
+        Path(__file__).resolve().parents[2] / "workspace" / "frontend" / "next.config.mjs"
+    ).read_text(encoding="utf-8")
+    idx_dict = next_cfg.index("/api/world/dictation")
+    idx_trans = next_cfg.index("/api/world/dictation/transcribe")
+    idx_api = next_cfg.index("/api/:path*")
+    assert idx_dict < idx_api and idx_trans < idx_api
