@@ -83,6 +83,7 @@ const CHANNEL_EVENT_SETTLE_MS = 50;
 const CHANNEL_PAGE_SIZE = 200;
 const CHANNEL_CACHE_SIZE = 6;
 const CHANNEL_CACHE_MESSAGES = 300;
+const KALO_WEB_URL = (process.env.NEXT_PUBLIC_KALO_URL || "http://127.0.0.1:8090").replace(/\/+$/, "");
 
 type ChannelReadMode = "append" | "full";
 
@@ -1853,7 +1854,25 @@ export function ChatPanel({
                         composer
                         tools={{
                           start: <AttachButton onFiles={files.add} />,
-                          end: <SendButton disabled={files.uploading || (!draft.trim() && !files.ready.length)} />,
+                          end: (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!draft.trim()}
+                                title="Open in Kalo"
+                                aria-label="Ask Kalo"
+                                onClick={() => {
+                                  const trimmed = draft.trim();
+                                  if (!trimmed) return;
+                                  window.open(`${KALO_WEB_URL}/#task=${encodeURIComponent(trimmed)}`, "_blank", "noopener,noreferrer");
+                                }}
+                                className={cn(CHUNKY, "inline-flex h-7 shrink-0 items-center justify-center rounded-md border border-w-line2 bg-w-paper px-2 text-w-xs font-semibold text-w-ink hover:bg-w-sand disabled:opacity-50 touch:h-9")}
+                              >
+                                Ask Kalo
+                              </button>
+                              <SendButton disabled={files.uploading || (!draft.trim() && !files.ready.length)} />
+                            </div>
+                          ),
                         }}
                         inputRef={inputRef}
                         mention={picker}

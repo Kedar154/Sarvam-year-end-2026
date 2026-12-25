@@ -332,3 +332,93 @@ def test_part_c_dictation_no_key_language_timeout_and_rewrites(tmp_path: Path, m
     idx_trans = next_cfg.index("/api/world/dictation/transcribe")
     idx_api = next_cfg.index("/api/:path*")
     assert idx_dict < idx_api and idx_trans < idx_api
+
+
+def test_part_d_ask_kalo_button_and_hash_fragment_handling() -> None:
+    import json
+    import subprocess
+
+    chat_path = (
+        Path(__file__).resolve().parents[2]
+        / "workspace"
+        / "frontend"
+        / "components"
+        / "world"
+        / "chat.tsx"
+    )
+    chat_src = chat_path.read_text(encoding="utf-8")
+    assert "Ask Kalo" in chat_src
+    assert "/#task=${encodeURIComponent(" in chat_src
+    assert "?task=" not in chat_src
+    assert "\u2014" not in chat_src
+
+    app_js_path = Path(__file__).resolve().parents[1] / "web" / "app.js"
+    app_js = app_js_path.read_text(encoding="utf-8")
+    assert "function consumeTaskFragment()" in app_js
+    assert "ta.value = decoded;" in app_js
+    assert "window.history.replaceState" in app_js
+    assert "innerHTML" not in app_js
+
+    # Execute the actual consumeTaskFragment function body inside Node with a minimal DOM shim.
+    start = app_js.index("function consumeTaskFragment()")
+    end = app_js.index("async function init()", start)
+    fn_src = app_js[start:end]
+
+    script = f"""
+function runCase(rawHash) {{
+  const ta = {{ value: "", innerHTML: "" }};
+  const pill = {{ pressed: "true", setAttribute(k, v) {{ if (k === "aria-pressed") this.pressed = v; }} }};
+  let replaced = null;
+  let switchedTab = null;
+  let fetchCalled = false;
+  const appState = {{ deadlineHours: 144 }};
+  const window = {{
+    location: {{ hash: rawHash, pathname: "/", search: "" }},
+    history: {{ replaceState(_a, _b, u) {{ replaced = u; window.location.hash = ""; }} }},
+  }};
+  const document = {{ querySelectorAll() {{ return [pill]; }} }};
+  function byId(id) {{ return id === "task-text" ? ta : null; }}
+  function switchTab(t) {{ switchedTab = t; }}
+  function fetch() {{ fetchCalled = true; throw new Error("fetch must not be called"); }}
+  {fn_src}
+  const consumed = consumeTaskFragment();
+  return {{
+    consumed,
+    value: ta.value,
+    innerHTML: ta.innerHTML,
+    replaced,
+    hashAfter: window.location.hash,
+    deadlineHours: appState.deadlineHours,
+    pillPressed: pill.pressed,
+    switchedTab,
+    fetchCalled,
+  }};
+}}
+const hindi = "कैश जोड़ें & test ?#";
+const xss = '<img src=x onerror=alert(1)><script>alert(1)</script>';
+console.log(JSON.stringify({{
+  hindi: runCase("#task=" + encodeURIComponent(hindi)),
+  xss: runCase("#task=" + encodeURIComponent(xss)),
+  none: runCase(""),
+}}));
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    res = json.loads(proc.stdout)
+
+    assert res["hindi"]["consumed"] is True
+    assert res["hindi"]["value"] == "कैश जोड़ें & test ?#"
+    assert res["hindi"]["replaced"] == "/"
+    assert res["hindi"]["hashAfter"] == ""
+    assert res["hindi"]["deadlineHours"] is None
+    assert res["hindi"]["pillPressed"] == "false"
+    assert res["hindi"]["switchedTab"] == "new"
+    assert res["hindi"]["fetchCalled"] is False
+
+    assert res["xss"]["consumed"] is True
+    assert res["xss"]["value"] == "<img src=x onerror=alert(1)><script>alert(1)</script>"
+    assert res["xss"]["innerHTML"] == ""
+    assert res["xss"]["deadlineHours"] is None
+    assert res["xss"]["fetchCalled"] is False
+
+    assert res["none"]["consumed"] is False
+    assert res["none"]["deadlineHours"] == 144

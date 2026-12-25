@@ -2776,18 +2776,51 @@
     }
   }
 
+  function consumeTaskFragment() {
+    var rawHash = window.location.hash || "";
+    if (!rawHash || rawHash.indexOf("#task=") !== 0) {
+      return false;
+    }
+    var encoded = rawHash.slice("#task=".length);
+    var decoded = "";
+    try {
+      decoded = decodeURIComponent(encoded);
+    } catch (_err) {
+      decoded = encoded;
+    }
+    try {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    } catch (_err) {
+      /* ignore history errors */
+    }
+    var ta = byId("task-text");
+    if (ta) {
+      ta.value = decoded;
+    }
+    appState.deadlineHours = null;
+    document.querySelectorAll(".deadline-pills .pill-btn").forEach(function (btn) {
+      btn.setAttribute("aria-pressed", "false");
+    });
+    switchTab("new", false);
+    return true;
+  }
+
   async function init() {
     setupTabs();
     setupProfileBar();
     setupNewTaskForm();
     setDeadlinePreset("144");
+    var hasFragment = consumeTaskFragment();
     renderCurrentTask();
-    await Promise.all([
+    var bootTasks = [
       loadHealth(),
       loadLanguage(),
-      loadSkills({ silent: true }),
-      restoreSavedTask()
-    ]);
+      loadSkills({ silent: true })
+    ];
+    if (!hasFragment) {
+      bootTasks.push(restoreSavedTask());
+    }
+    await Promise.all(bootTasks);
   }
 
   window.addEventListener("beforeunload", function () {

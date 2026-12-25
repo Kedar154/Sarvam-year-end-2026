@@ -3,6 +3,14 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
+## Checkpoint: 2026-12-25 23:18 IST (Part D Ask Kalo pushed; Next.js build green)
+
+### Done (Part D)
+- **Part D ("Ask Kalo" in Loka chat):** added `"Ask Kalo"` button beside `SendButton` in `workspace/frontend/components/world/chat.tsx` (zero comments, zero em dashes, existing `CHUNKY`/`w-*` tokens). Opens `${NEXT_PUBLIC_KALO_URL}/#task=${encodeURIComponent(trimmed)}` in a new tab (`noopener,noreferrer`). Normal chat send unchanged; never guesses a deadline or auto-starts.
+- Added `consumeTaskFragment()` in `kalo/web/app.js` reading `#task=` as plain text (`ta.value`), clearing the fragment with `history.replaceState`, clearing deadline pills (`deadlineHours = null`), switching to New task, and skipping saved-task restore.
+- Verified with Node execution test in `kalo/tests/test_parts_ae.py` (Hindi + special chars, XSS HTML payload, cleared hash, null deadline, zero `fetch`/auto-start).
+- Verified `workspace/frontend` production build: **`next build` (Next.js 16.4.6 Turbopack) `Compiled successfully in 39.8s`, exit code 0**.
+
 ## Checkpoint: 2026-12-25 23:15 IST (Part C Loka mic pushed)
 
 ### Done (Part C)
