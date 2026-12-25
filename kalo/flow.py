@@ -163,6 +163,7 @@ def format_reason(
     hours_left: float | None,
     risk_reason: str | None,
     days_since: float | None,
+    score: float | None = None,
 ) -> str:
     label = skill_label(skill)
     rusty = days_since is not None and days_since > RUSTY_AFTER_DAYS
@@ -185,6 +186,11 @@ def format_reason(
         if rusty and days_since is not None:
             days = int(round(days_since))
             return f"You haven't done {label} yourself in {days} days."
+        if score is not None and score < 40:
+            return (
+                f"{label} is new to you, but you only have {format_time(hours_left)}. "
+                "You make the key decision and I'll do the rest."
+            )
         return f"You know some {label}. You make the key decision and I'll do the rest."
     if rule == "skipped_question":
         return "You skipped the check, so I'll do it."
@@ -380,6 +386,12 @@ class FlowService:
 
     def format_task(self, user_id: str, row: dict[str, Any]) -> dict[str, Any]:
         sid = row.get("skill") or "other"
+        raw_prompt = row.get("prompt")
+        public_prompt = (
+            {k: v for k, v in raw_prompt.items() if k != "expected_key_point"}
+            if isinstance(raw_prompt, dict)
+            else raw_prompt
+        )
         return {
             "id": row["id"],
             "text": row["text"],
@@ -398,7 +410,7 @@ class FlowService:
             "reason": row.get("reason"),
             "suggested_mode": row.get("suggested_mode"),
             "inputs": self._build_inputs(user_id, row),
-            "prompt": row.get("prompt"),
+            "prompt": public_prompt,
             "hints_used": int(row.get("hints_used") or 0),
             "dialogue": row.get("dialogue") or [],
             "brief": row.get("brief"),
@@ -623,6 +635,7 @@ class FlowService:
             hours_left=hours_left,
             risk_reason=row.get("risk_reason"),
             days_since=days_since,
+            score=score,
         )
         inputs = {
             "skill": sid,

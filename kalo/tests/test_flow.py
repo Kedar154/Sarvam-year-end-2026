@@ -386,3 +386,37 @@ async def test_loka_runner_stub_and_demo_runner_label(tmp_path):
         dres = await demo.start({"text": "test"}, "brief")
     assert dres.ok is True
     assert dres.result["label"] == "code preview, not executed"
+
+
+def test_practise_reason_distinguishes_low_medium_and_rusty():
+    from flow import format_reason
+
+    low_reason = format_reason(
+        "practise",
+        skill="caching",
+        hours_left=24.0,
+        risk_reason=None,
+        days_since=1.0,
+        score=25.0,
+    )
+    assert low_reason == "Caching is new to you, but you only have 24 hours. You make the key decision and I'll do the rest."
+
+    mid_reason = format_reason(
+        "practise",
+        skill="caching",
+        hours_left=24.0,
+        risk_reason=None,
+        days_since=1.0,
+        score=55.0,
+    )
+    assert mid_reason == "You know some Caching. You make the key decision and I'll do the rest."
+
+    rusty_reason = format_reason(
+        "practise",
+        skill="caching",
+        hours_left=144.0,
+        risk_reason=None,
+        days_since=40.0,
+        score=85.0,
+    )
+    assert rusty_reason == "You haven't done Caching yourself in 40 days."

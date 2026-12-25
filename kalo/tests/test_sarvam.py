@@ -628,3 +628,21 @@ async def test_docs_mock_mode(monkeypatch: pytest.MonkeyPatch):
     assert res.mock is True
     assert res.thin is False
     assert "[MOCK]" in res.text
+
+
+@pytest.mark.asyncio
+async def test_prism_mock_whole_word_matching_and_demo_task(monkeypatch: pytest.MonkeyPatch):
+    from engine.risk import detect_risk_signal
+
+    monkeypatch.setenv("KALO_MOCK", "1")
+
+    assert (await tag_and_risk("Update pricing page copy")).skill != "deployment_ci"
+    assert (await tag_and_risk("Show latest updates on homepage")).skill != "testing"
+    assert (await tag_and_risk("Update platform overview copy")).skill != "frontend_state"
+
+    assert detect_risk_signal("Add a cache to the product list endpoint") is None
+    demo = await tag_and_risk("Add a cache to the product list endpoint")
+    assert demo.ok is True
+    assert demo.skill == "caching"
+    assert demo.prism_high_risk is False
+    assert demo.harm_probability < 0.6

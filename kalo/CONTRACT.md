@@ -36,7 +36,7 @@ All visible text, READMEs, and UI labels must avoid em dashes. Never log, return
 
 `sarvam.prism.tag_and_risk(task_text)` checks lowercased text in order:
 1. `"force_prism_fail"` in text or `KALO_MOCK_PRISM_FAIL=1` -> `ok=False, skill="other", tag_probability=0.0, top_skills=[], harm_probability=None, prism_high_risk=False, error="mock_prism_down"`
-2. Keyword map (first match wins; all return `ok=True`, `harm_probability=0.12` unless a risk word matches in which case `harm_probability=0.78, prism_high_risk=True`):
+2. Keyword map (first match wins, **whole-word matches only** so `pricing` does not match `ci`, `latest` does not match `test`, `platform` does not match `form`, and `product` does not match `prod`; all return `ok=True`, `harm_probability=0.12` unless a risk word matches in which case `harm_probability=0.78, prism_high_risk=True`):
    - `cache`, `caching`, `redis`, `ttl` -> `("caching", 0.91)`
    - `migration`, `alter table`, `schema` -> `("db_migrations", 0.90)`
    - `auth`, `oauth`, `jwt`, `login`, `password`, `permission` -> `("auth_security", 0.90)` (whole word match for `auth`, so `author` does NOT match)
@@ -233,13 +233,15 @@ States: `"new"`, `"needs_skill"`, `"needs_level"`, `"decided"`, `"collecting"`, 
 ```
 
 #### `prompt` Object Shapes by State
+
+Rule: `expected_key_point` is stored server-side ONLY for Prism scoring and MUST NEVER appear in any API response.
+
 - When `state == "needs_skill"`:
   ```json
   {
     "kind": "skill",
     "question": "Which skill matters most for this task?",
     "options": [{"skill": "caching", "label": "Caching", "probability": 0.35}],
-    "expected_key_point": null,
     "missing_items": [],
     "checklist": null,
     "can_fill_gaps": false,
@@ -253,7 +255,6 @@ States: `"new"`, `"needs_skill"`, `"needs_level"`, `"decided"`, `"collecting"`, 
     "kind": "self_rating",
     "question": "How familiar are you with SQL right now?",
     "options": ["New", "Some", "Confident"],
-    "expected_key_point": null,
     "missing_items": [],
     "checklist": null,
     "can_fill_gaps": false,
@@ -267,7 +268,6 @@ States: `"new"`, `"needs_skill"`, `"needs_level"`, `"decided"`, `"collecting"`, 
     "kind": "level",
     "question": "When would you invalidate a cache entry after a product price update?",
     "options": [],
-    "expected_key_point": "Invalidate or update the cache on write so reads do not stay stale.",
     "missing_items": [],
     "checklist": null,
     "can_fill_gaps": false,
@@ -285,7 +285,6 @@ States: `"new"`, `"needs_skill"`, `"needs_level"`, `"decided"`, `"collecting"`, 
       "Invalidate on write (fresher, slightly more code)",
       "No cache yet, add DB index first"
     ],
-    "expected_key_point": "Trade-off between freshness and simplicity.",
     "missing_items": [],
     "checklist": null,
     "can_fill_gaps": false,
@@ -299,7 +298,6 @@ States: `"new"`, `"needs_skill"`, `"needs_level"`, `"decided"`, `"collecting"`, 
     "kind": "lead",
     "question": "Describe your design: main parts, data flow, one edge case, and how you will know it is done.",
     "options": [],
-    "expected_key_point": "main_parts, data_flow, edge_case, done_criteria",
     "missing_items": ["edge_case", "done_criteria"],
     "checklist": {
       "main_parts": true,
@@ -319,7 +317,6 @@ States: `"new"`, `"needs_skill"`, `"needs_level"`, `"decided"`, `"collecting"`, 
     "kind": "explain",
     "question": "In your own words, why did this design handle stale data that way?",
     "options": [],
-    "expected_key_point": "Clear causal explanation of the trade-off.",
     "missing_items": [],
     "checklist": null,
     "can_fill_gaps": false,
@@ -491,7 +488,8 @@ async def parse_document(file_bytes: bytes, filename: str, *, content_type: str 
 | `not_kept` | `You're not trying to keep {skill_label}.` |
 | `strong` | `You're already strong at {skill_label}.` |
 | `learn` | `{skill_label} is new to you, the risk is low and you have {time}.` |
-| `practise` (not rusty) | `You know some {skill_label}. You make the key decision and I'll do the rest.` |
+| `practise` (score < 40, not rusty) | `{skill_label} is new to you, but you only have {time}. You make the key decision and I'll do the rest.` |
+| `practise` (score >= 40, not rusty) | `You know some {skill_label}. You make the key decision and I'll do the rest.` |
 | `practise` (rusty) | `You haven't done {skill_label} yourself in {days} days.` |
 | `skipped_question` | `You skipped the check, so I'll do it.` |
 | `unsure_skill` | `I'm not sure which skill this task tests. Pick one to continue.` |

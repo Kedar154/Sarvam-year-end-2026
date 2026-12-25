@@ -162,3 +162,74 @@ def test_public_mode_limits(tmp_path):
         r21 = client.post("/tasks", json={"text": "Task 21", "hours_left": 10})
     assert r21.status_code == 429
     assert r21.json()["code"] == "rate_limited"
+
+
+def test_demo_beginner_cache_deadlines_and_no_answer_leak(tmp_path, monkeypatch):
+    monkeypatch.setenv("KALO_MOCK", "1")
+    app = _make_app(tmp_path, runner="demo")
+    client = TestClient(app)
+
+    prof = client.post("/profile", json={"id": "beginner"})
+    assert prof.status_code == 200
+
+    # 1h -> direct, 24h -> assist (new skill + short time reason), 144h -> lead
+    r_1h = client.post("/tasks", json={"text": "Add a cache to the product list endpoint", "hours_left": 1})
+    assert r_1h.status_code == 201
+    t_1h = r_1h.json()
+    assert t_1h["skill"] == "caching"
+    assert t_1h["high_risk"] is False
+    assert t_1h["mode"] == "direct"
+    assert t_1h["rule"] == "urgent"
+    assert "expected_key_point" not in r_1h.text
+
+    r_24h = client.post("/tasks", json={"text": "Add a cache to the product list endpoint", "hours_left": 24})
+    assert r_24h.status_code == 201
+    t_24h = r_24h.json()
+    assert t_24h["skill"] == "caching"
+    assert t_24h["high_risk"] is False
+    assert t_24h["mode"] == "assist"
+    assert t_24h["rule"] == "practise"
+    assert t_24h["reason"] == "Caching is new to you, but you only have 24 hours. You make the key decision and I'll do the rest."
+    assert "expected_key_point" not in r_24h.text
+
+    r_144h = client.post("/tasks", json={"text": "Add a cache to the product list endpoint", "hours_left": 144})
+    assert r_144h.status_code == 201
+    t_144h = r_144h.json()
+    assert t_144h["skill"] == "caching"
+    assert t_144h["high_risk"] is False
+    assert t_144h["mode"] == "lead"
+    assert t_144h["rule"] == "learn"
+    assert "expected_key_point" not in r_144h.text
+
+    # Preview matches 1h, 24h, and 144h without persisting
+    p_1h = client.post(f"/tasks/{t_144h['id']}/preview", json={"hours_left": 1}).json()
+    p_24h = client.post(f"/tasks/{t_144h['id']}/preview", json={"hours_left": 24}).json()
+    p_144h = client.post(f"/tasks/{t_144h['id']}/preview", json={"hours_left": 144}).json()
+    assert p_1h["mode"] == "direct"
+    assert p_24h["mode"] == "assist"
+    assert "Caching is new to you, but you only have 24 hours." in p_24h["reason"]
+    assert p_144h["mode"] == "lead"
+
+    # Never leak expected_key_point across needs_level, collecting (assist/lead), or explain
+    r_sql = client.post("/tasks", json={"text": "Optimize this SQL query", "hours_left": 144})
+    t_sql = r_sql.json()
+    assert t_sql["state"] == "needs_level"
+    assert "expected_key_point" not in r_sql.text
+    r_rated = client.post(f"/tasks/{t_sql['id']}/rating", json={"level": 1})
+    assert "expected_key_point" not in r_rated.text
+    assert r_rated.json()["prompt"]["kind"] == "level"
+
+    r_assist_start = client.post(f"/tasks/{t_24h['id']}/start")
+    assert r_assist_start.json()["state"] == "collecting"
+    assert "expected_key_point" not in r_assist_start.text
+
+    r_lead_start = client.post(f"/tasks/{t_144h['id']}/start")
+    assert r_lead_start.json()["state"] == "collecting"
+    assert "expected_key_point" not in r_lead_start.text
+
+    r_explain = client.post(
+        f"/tasks/{t_1h['id']}/start",
+    )
+    assert r_explain.json()["state"] == "explain"
+    assert "expected_key_point" not in r_explain.text
+    assert "expected_key_point" not in client.get(f"/tasks/{t_1h['id']}").text

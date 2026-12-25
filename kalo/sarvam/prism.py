@@ -308,7 +308,7 @@ _MOCK_SKILL_RULES: tuple[tuple[str, float, tuple[re.Pattern[str], ...], tuple[st
             re.compile(r"\bthreads?\b"),
             re.compile(r"\blocks?\b"),
             re.compile(r"\brace\s+condition\b"),
-            re.compile(r"concurren"),
+            re.compile(r"\bconcurren(?:t|cy)\b"),
         ),
         ("queues", "error_handling"),
     ),
