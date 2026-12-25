@@ -159,6 +159,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     store = Store(_resolve_db_path(cfg.kalo_db))
     store.fail_stale_running_demo_tasks()
     flow = FlowService(store=store, settings=cfg)
+    store.fail_orphaned_demo_tasks(flow.boot_id)
 
     app = FastAPI(title="Kalo", version="0.1.0")
     app.state.settings = cfg

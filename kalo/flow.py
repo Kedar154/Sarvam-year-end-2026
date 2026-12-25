@@ -294,6 +294,14 @@ class FlowService:
         self.store = store
         self.settings = settings or get_settings()
         self._runner = runner
+        self.boot_id = uuid.uuid4().hex
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    async def drain_background(self) -> None:
+        """Await any currently running background demo tasks (for tests/shutdown)."""
+        while self._bg_tasks:
+            pending = list(self._bg_tasks)
+            await asyncio.gather(*pending, return_exceptions=True)
 
     def _usage_hook(self, product: str, model: str, ms: int, ok: bool, detail: str) -> None:
         self.store.log_usage(product, model, ms, ok, detail)
@@ -432,13 +440,13 @@ class FlowService:
         }
 
     def get_task(self, user_id: str, task_id: str) -> dict[str, Any] | None:
-        row = self.store.fail_task_if_stale_running(user_id, task_id)
+        row = self.store.fail_task_if_stale_running(user_id, task_id, current_boot_id=self.boot_id)
         if row is None:
             raise FlowError("Task not found.", "not_found", 404)
         return self.format_task(user_id, row)
 
     async def poll_task(self, user_id: str, task_id: str) -> dict[str, Any]:
-        row = self.store.fail_task_if_stale_running(user_id, task_id)
+        row = self.store.fail_task_if_stale_running(user_id, task_id, current_boot_id=self.boot_id)
         if row is None:
             raise FlowError("Task not found.", "not_found", 404)
 
@@ -995,8 +1003,8 @@ class FlowService:
         row = self._require_task(user_id, task_id)
         state = row["state"]
 
-        # Idempotent guard: never double-run when already running, explain, or done.
-        if state in {"running", "explain", "done"}:
+        # Idempotent guard: never double-run when already running, awaiting approval, explain, or done.
+        if state in {"running", "awaiting_approval", "explain", "done"}:
             return self.format_task(user_id, row)
 
         if state == "collecting":
@@ -1071,14 +1079,30 @@ class FlowService:
         )
 
         runner = self._get_runner()
-        precomputed_explain: dict[str, Any] | None = None
-        if getattr(runner, "name", "") == "demo" and not bool(current.get("high_risk")):
-            run_res, precomputed_explain = await asyncio.gather(
-                runner.start(current, brief),
-                self._explain_prompt(sid, current["text"], brief[:400]),
+        if getattr(runner, "name", "") == "demo":
+            run_ref = f"demo_{uuid.uuid4().hex[:12]}"
+            updated = self.store.update_task(
+                user_id,
+                task_id,
+                {
+                    "brief": brief,
+                    "skill_before": skill_before,
+                    "runner": "demo",
+                    "runner_ref": run_ref,
+                    "runner_status": "working",
+                    "boot_id": self.boot_id,
+                    "error": None,
+                    "prompt": None,
+                },
             )
-        else:
-            run_res = await runner.start(current, brief)
+            bg = asyncio.create_task(
+                self._run_demo_background(user_id, task_id, run_ref, current, brief, runner)
+            )
+            self._bg_tasks.add(bg)
+            bg.add_done_callback(self._bg_tasks.discard)
+            return self.format_task(user_id, updated)
+
+        run_res = await runner.start(current, brief)
 
         if not run_res.ok:
             if run_res.runner_status == "not_connected":
@@ -1152,9 +1176,7 @@ class FlowService:
         if isinstance(run_res.result, dict):
             result_summary = str(run_res.result.get("explanation") or run_res.result.get("filename") or "")
 
-        explain_prompt = precomputed_explain if precomputed_explain is not None else await self._explain_prompt(
-            sid, current["text"], result_summary
-        )
+        explain_prompt = await self._explain_prompt(sid, current["text"], result_summary)
         updated = self.store.update_task(
             user_id,
             task_id,
@@ -1170,6 +1192,117 @@ class FlowService:
             },
         )
         return self.format_task(user_id, updated)
+
+    async def _run_demo_background(
+        self,
+        user_id: str,
+        task_id: str,
+        run_ref: str,
+        current: dict[str, Any],
+        brief: str,
+        runner: Runner,
+    ) -> None:
+        sid = current.get("skill") or "other"
+        is_high_risk = bool(current.get("high_risk"))
+
+        async def _safe_start() -> Any:
+            try:
+                return await runner.start(current, brief)
+            except Exception as exc:
+                return exc
+
+        try:
+            if is_high_risk:
+                run_res = await _safe_start()
+                precomputed_explain: dict[str, Any] | None = None
+            else:
+                run_res, precomputed_explain = await asyncio.gather(
+                    _safe_start(),
+                    self._explain_prompt(sid, current["text"], brief[:400]),
+                )
+
+            if isinstance(run_res, Exception):
+                self.store.complete_demo_run(
+                    user_id,
+                    task_id,
+                    run_ref,
+                    {
+                        "state": "failed",
+                        "runner": "demo",
+                        "runner_status": "failed",
+                        "error": str(run_res) or "Runner failed.",
+                        "prompt": None,
+                        "boot_id": None,
+                    },
+                )
+                return
+
+            if not run_res.ok:
+                self.store.complete_demo_run(
+                    user_id,
+                    task_id,
+                    run_ref,
+                    {
+                        "state": "failed",
+                        "runner": run_res.runner,
+                        "runner_status": run_res.runner_status or "failed",
+                        "runner_url": run_res.runner_url,
+                        "error": run_res.error or "Runner failed.",
+                        "prompt": None,
+                        "boot_id": None,
+                    },
+                )
+                return
+
+            if is_high_risk:
+                self.store.complete_demo_run(
+                    user_id,
+                    task_id,
+                    run_ref,
+                    {
+                        "state": "awaiting_approval",
+                        "approval_status": "pending",
+                        "runner": run_res.runner,
+                        "runner_status": run_res.runner_status,
+                        "runner_url": run_res.runner_url,
+                        "result": run_res.result,
+                        "error": None,
+                        "notice": "Waiting for your approval before finishing.",
+                        "prompt": None,
+                        "boot_id": None,
+                    },
+                )
+                return
+
+            self.store.complete_demo_run(
+                user_id,
+                task_id,
+                run_ref,
+                {
+                    "state": "explain",
+                    "runner": run_res.runner,
+                    "runner_status": run_res.runner_status,
+                    "runner_url": run_res.runner_url,
+                    "result": run_res.result,
+                    "error": None,
+                    "prompt": precomputed_explain,
+                    "boot_id": None,
+                },
+            )
+        except Exception as exc:
+            self.store.complete_demo_run(
+                user_id,
+                task_id,
+                run_ref,
+                {
+                    "state": "failed",
+                    "runner": "demo",
+                    "runner_status": "failed",
+                    "error": str(exc) or "Runner failed.",
+                    "prompt": None,
+                    "boot_id": None,
+                },
+            )
 
     async def approve_task(self, user_id: str, task_id: str, approved: bool) -> dict[str, Any]:
         row = self._require_task(user_id, task_id)

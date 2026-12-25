@@ -37,7 +37,7 @@
 
   var MAX_RECORD_SECONDS = 25;
   var MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-  var POLL_INTERVAL_MS = 3000;
+  var POLL_INTERVAL_MS = 1500;
   var STORAGE_TASK_KEY = "kalo_active_task_id";
 
   var appState = {
@@ -2078,8 +2078,8 @@
       el("div", { className: "running-box", role: "status", "aria-live": "polite" }, [
         el("div", { className: "spinner", "aria-hidden": "true" }),
         el("div", { className: "stack-sm" }, [
-          el("strong", { text: "Generating result..." }),
-          el("span", { className: "hint-text", text: "Polling status every 3 seconds." })
+          el("strong", { text: task.runner === "demo" ? "Generating code preview..." : "Generating result..." }),
+          el("span", { className: "hint-text", text: "Checking status every 1.5 seconds." })
         ])
       ]),
       el("div", { className: "action-bar" }, [

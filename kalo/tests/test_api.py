@@ -230,6 +230,12 @@ def test_demo_beginner_cache_deadlines_and_no_answer_leak(tmp_path, monkeypatch)
     r_explain = client.post(
         f"/tasks/{t_1h['id']}/start",
     )
+    import time
+    for _ in range(100):
+        if r_explain.json()["state"] != "running":
+            break
+        time.sleep(0.02)
+        r_explain = client.get(f"/tasks/{t_1h['id']}")
     assert r_explain.json()["state"] == "explain"
     assert "expected_key_point" not in r_explain.text
     assert "expected_key_point" not in client.get(f"/tasks/{t_1h['id']}").text

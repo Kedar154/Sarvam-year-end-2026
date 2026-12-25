@@ -233,6 +233,9 @@ async def test_lead_two_hints_fill_gaps_and_explain(tmp_path):
 
     # User chooses fill_gaps
     t3 = await flow.submit_answer("u1", task["id"], "", fill_gaps=True)
+    if t3["state"] == "running":
+        await flow.drain_background()
+        t3 = flow.get_task("u1", task["id"])
     assert t3["state"] == "explain"
     assert t3["result"]["label"] == PREVIEW_LABEL
     assert "[KALO MODE: YOU LEAD]" in runner.briefs[0]
@@ -302,8 +305,9 @@ async def test_double_start_idempotent_and_restart_persists(tmp_path):
         flow.start_task("u1", task["id"]),
         flow.start_task("u1", task["id"]),
     )
+    await flow.drain_background()
     assert runner.calls == 1
-    assert res_a["state"] == "explain"
+    assert res_a["state"] in {"running", "explain"}
     assert res_b["state"] in {"running", "explain"}
 
     # Restart simulation: brand-new Store & FlowService pointing at same SQLite file

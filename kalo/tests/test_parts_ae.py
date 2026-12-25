@@ -35,6 +35,17 @@ def _make_settings(tmp_path: Path, **overrides: Any) -> Settings:
     return Settings(**defaults)
 
 
+def _poll_until_settled(client: TestClient, task: dict[str, Any], timeout_s: float = 5.0) -> dict[str, Any]:
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    data = task
+    while data.get("state") == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+        data = client.get(f"/tasks/{task['id']}").json()
+    return data
+
+
 def _create_assist_task(
     client: TestClient,
     *,
@@ -111,10 +122,7 @@ def test_part_a_assist_reason_preserves_high_risk_approval_notice(tmp_path: Path
             },
         )
         assert r_ans.status_code == 200
-        data = r_ans.json()
-        if data["state"] == "running":
-            asyncio.run(app.state.flow.drain_background())
-            data = client.get(f"/tasks/{task['id']}").json()
+        data = _poll_until_settled(client, r_ans.json())
         assert data["state"] == "awaiting_approval"
         assert data["notice"] == "Waiting for your approval before finishing."
 
@@ -140,9 +148,135 @@ def test_part_a_assist_reason_sets_unscored_notice_when_runner_leaves_no_notice(
             },
         )
         assert r_ans.status_code == 200
-        data = r_ans.json()
-        if data["state"] == "running":
-            asyncio.run(app.state.flow.drain_background())
-            data = client.get(f"/tasks/{task['id']}").json()
+        data = _poll_until_settled(client, r_ans.json())
         assert data["state"] == "explain"
         assert data["notice"] == UNSCORED_NOTICE
+
+
+def test_part_b_demo_runner_returns_running_immediately_and_completes_via_poll(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import time
+    from runners.demo import DemoRunner
+
+    orig_start = DemoRunner.start
+
+    async def _slow_start(self, task: dict[str, Any], brief: str):
+        await asyncio.sleep(0.3)
+        return await orig_start(self, task, brief)
+
+    monkeypatch.setattr(DemoRunner, "start", _slow_start)
+    cfg = _make_settings(tmp_path, runner="demo")
+    app = app_module.create_app(cfg)
+    with TestClient(app) as client:
+        r_create = client.post(
+            "/tasks",
+            json={"text": "Add a cache to the product list endpoint", "hours_left": 1, "high_risk": False},
+        )
+        assert r_create.status_code == 201
+        task = r_create.json()
+        t0 = time.monotonic()
+        r_start = client.post(f"/tasks/{task['id']}/start")
+        elapsed = time.monotonic() - t0
+        assert r_start.status_code == 200
+        started = r_start.json()
+        assert started["state"] == "running"
+        assert elapsed < 0.25, f"Expected immediate running response, took {elapsed:.3f}s"
+
+        final = started
+        for _ in range(30):
+            final = client.get(f"/tasks/{task['id']}").json()
+            if final["state"] != "running":
+                break
+            time.sleep(0.05)
+        assert final["state"] == "explain"
+        assert final["result"] is not None
+
+
+def test_part_b_restart_makes_inflight_demo_task_retryable(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from runners.demo import DemoRunner
+
+    db_file = str(tmp_path / "restart_b.db")
+    cfg = _make_settings(tmp_path, runner="demo", kalo_db=db_file)
+    app1 = app_module.create_app(cfg)
+    uid = ""
+    task_id = ""
+    with TestClient(app1) as client1:
+        r_create = client1.post(
+            "/tasks",
+            json={"text": "Add a cache to the product list endpoint", "hours_left": 1, "high_risk": False},
+        )
+        assert r_create.status_code == 201
+        uid = client1.cookies.get("kalo_uid") or ""
+        task_id = r_create.json()["id"]
+        # Simulate an in-flight demo task written by app1's boot before process crashed
+        app1.state.store.update_task(
+            uid,
+            task_id,
+            {
+                "state": "running",
+                "runner": "demo",
+                "runner_ref": "demo_orphan01",
+                "runner_status": "working",
+                "boot_id": app1.state.flow.boot_id,
+            },
+        )
+
+    # New process boot -> immediately marks orphaned demo task failed and retryable
+    app2 = app_module.create_app(cfg)
+    with TestClient(app2) as client2:
+        client2.cookies.set("kalo_uid", uid)
+        reloaded = client2.get(f"/tasks/{task_id}").json()
+        assert reloaded["state"] == "failed"
+        assert "restarted" in (reloaded.get("error") or "").lower()
+
+        retried = client2.post(f"/tasks/{task_id}/start").json()
+        assert retried["state"] == "running"
+        finished = _poll_until_settled(client2, retried)
+        assert finished["state"] == "explain"
+        assert finished["result"] is not None
+
+
+def test_part_b_two_fast_clicks_create_only_one_generation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sarvam.chat as sarvam_chat
+
+    calls = {"count": 0}
+
+    async def _slow_counting_preview(task_text: str, brief: str, **kwargs: Any) -> sarvam_chat.CodePreview:
+        calls["count"] += 1
+        await asyncio.sleep(0.15)
+        return sarvam_chat.CodePreview(
+            filename="cache.py",
+            code="CACHE = {}\n",
+            explanation="Single generation.",
+            model="mock-deepseekv4.1-flash-1017",
+            ok=True,
+            error=None,
+            mock=True,
+        )
+
+    monkeypatch.setattr(sarvam_chat, "generate_code_preview", _slow_counting_preview)
+    cfg = _make_settings(tmp_path, runner="demo")
+    app = app_module.create_app(cfg)
+
+    async def _run() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        flow = app.state.flow
+        created = await flow.create_task("u_fast", "Add a cache to the product list endpoint", hours_left=1.0)
+        r1, r2 = await asyncio.gather(
+            flow.start_task("u_fast", created["id"]),
+            flow.start_task("u_fast", created["id"]),
+        )
+        await flow.drain_background()
+        done = flow.get_task("u_fast", created["id"])
+        return r1, r2, done
+
+    r1, r2, done = asyncio.run(_run())
+    assert calls["count"] == 1
+    assert r1["state"] == "running"
+    assert r2["state"] == "running"
+    assert done["state"] == "explain"
+

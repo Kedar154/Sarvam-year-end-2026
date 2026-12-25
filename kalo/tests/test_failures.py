@@ -313,13 +313,26 @@ def test_coding_model_down_retries_with_fallback_then_fails_soft_and_allows_retr
 
     first_start = client.post(f"/tasks/{task['id']}/start")
     assert first_start.status_code == 200
-    assert first_start.json()["state"] == "failed"
-    assert first_start.json().get("error")
+    import time
+    first_body = first_start.json()
+    for _ in range(100):
+        if first_body["state"] != "running":
+            break
+        time.sleep(0.02)
+        first_body = client.get(f"/tasks/{task['id']}").json()
+    assert first_body["state"] == "failed"
+    assert first_body.get("error")
 
     retry = client.post(f"/tasks/{task['id']}/start")
     assert retry.status_code == 200
-    assert retry.json()["state"] in ("explain", "done")
-    assert retry.json()["result"] is not None
+    retry_body = retry.json()
+    for _ in range(100):
+        if retry_body["state"] != "running":
+            break
+        time.sleep(0.02)
+        retry_body = client.get(f"/tasks/{task['id']}").json()
+    assert retry_body["state"] in ("explain", "done")
+    assert retry_body["result"] is not None
     assert attempts["count"] == 2
 
 
@@ -405,7 +418,13 @@ def test_quest_failure_shows_error_and_allows_retry_or_direct_mode(
     assert switched.status_code == 200
     assert switched.json()["mode"] == "direct"
 
+    import time
     failed = client.post(f"/tasks/{task['id']}/start").json()
+    for _ in range(100):
+        if failed["state"] != "running":
+            break
+        time.sleep(0.02)
+        failed = client.get(f"/tasks/{task['id']}").json()
     assert failed["state"] == "failed"
     assert "crashed" in (failed.get("error") or "").lower()
 
@@ -414,6 +433,11 @@ def test_quest_failure_shows_error_and_allows_retry_or_direct_mode(
     assert re_direct.status_code == 200
 
     retried = client.post(f"/tasks/{task['id']}/start").json()
+    for _ in range(100):
+        if retried["state"] != "running":
+            break
+        time.sleep(0.02)
+        retried = client.get(f"/tasks/{task['id']}").json()
     assert retried["state"] in ("explain", "done")
     assert retried["result"] is not None
 
@@ -529,8 +553,15 @@ def test_double_click_start_runs_runner_only_once(
     )
     task = created.json()
 
+    import time
     r1 = client.post(f"/tasks/{task['id']}/start")
     r2 = client.post(f"/tasks/{task['id']}/start")
+    cur = r1.json()
+    for _ in range(100):
+        if cur["state"] != "running":
+            break
+        time.sleep(0.02)
+        cur = client.get(f"/tasks/{task['id']}").json()
     assert r1.status_code == 200
     assert r2.status_code == 200
     assert calls["count"] == 1

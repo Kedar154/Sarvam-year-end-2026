@@ -3,6 +3,17 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
+## Checkpoint: 2026-12-25 23:07 IST (Part B pushed)
+
+### Done (Part B)
+- **Part B (Async background `DemoRunner`):** added `boot_id` column, `fail_orphaned_demo_tasks`, and atomic `complete_demo_run` in `kalo/engine/store.py`; updated `kalo/flow.py` to launch `DemoRunner` preview + explain prompt in a tracked background `asyncio.Task` and return `state="running"` immediately; called `fail_orphaned_demo_tasks(flow.boot_id)` on startup in `kalo/app.py`; reduced polling interval to `1500 ms` in `kalo/web/app.js`.
+- Added 3 Part B tests in `kalo/tests/test_parts_ae.py` (immediate `running` return + poll completion, restart recovery makes in-flight task retryable, double-click launches only 1 generation).
+- Updated existing tests expecting sync `DemoRunner` to poll `GET /tasks/{id}` (or `drain_background()` in async tests).
+- Full test suite: `94 passed, 1 warning in 36.15s`. `node --check web/app.js`: `WEB_JS_OK`.
+- **Live `You lead` timing (`KALO_MOCK=0`):**
+  - Before (`4c3a891`): `26327 ms` blocking HTTP response
+  - After: **`2781 ms`** HTTP response (`state=running`), `final_after_poll: 22031 ms` (`state=explain`, `has_result=True`, `error=None`).
+
 ## Checkpoint: 2026-12-25 22:59 IST (Part A pushed)
 
 ### Done (Part A)

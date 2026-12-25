@@ -55,10 +55,17 @@ def test_fix1_deadline_endpoint_saves_and_reruns_rules_without_model_call(tmp_pa
     assert reloaded["hours_left"] == 1.0
     assert reloaded["mode"] == "direct"
 
+    import time
     started = client.post(f"/tasks/{task['id']}/start")
     assert started.status_code == 200
-    assert started.json()["state"] == "explain"
-    assert started.json()["result"] is not None
+    started_body = started.json()
+    for _ in range(100):
+        if started_body["state"] != "running":
+            break
+        time.sleep(0.02)
+        started_body = client.get(f"/tasks/{task['id']}").json()
+    assert started_body["state"] == "explain"
+    assert started_body["result"] is not None
 
 
 def test_fix2_high_risk_approval_and_reject_and_mode_confirm(tmp_path: Path) -> None:
@@ -92,9 +99,15 @@ def test_fix2_high_risk_approval_and_reject_and_mode_confirm(tmp_path: Path) -> 
     back = client.post(f"/tasks/{task['id']}/mode", json={"mode": "direct", "just_do_it": True})
     assert back.status_code == 200
 
+    import time
     started = client.post(f"/tasks/{task['id']}/start")
     assert started.status_code == 200
     waiting = started.json()
+    for _ in range(100):
+        if waiting["state"] != "running":
+            break
+        time.sleep(0.02)
+        waiting = client.get(f"/tasks/{task['id']}").json()
     assert waiting["state"] == "awaiting_approval"
     assert waiting["approval_status"] == "pending"
     assert waiting["result"] is not None
@@ -114,6 +127,11 @@ def test_fix2_high_risk_approval_and_reject_and_mode_confirm(tmp_path: Path) -> 
     )
     t2 = created2.json()
     w2 = client.post(f"/tasks/{t2['id']}/start").json()
+    for _ in range(100):
+        if w2["state"] != "running":
+            break
+        time.sleep(0.02)
+        w2 = client.get(f"/tasks/{t2['id']}").json()
     assert w2["state"] == "awaiting_approval"
     approved = client.post(f"/tasks/{t2['id']}/approve", json={"approved": True})
     assert approved.status_code == 200
@@ -205,8 +223,15 @@ def test_fix5_assist_option_adds_no_evidence_without_reason_and_scores_only_reas
             f"/tasks/{t1['id']}/answer",
             json={"selected_option": "Use Pydantic request models", "reason": ""},
         )
+    import time
     assert r1.status_code == 200
-    assert r1.json()["state"] == "explain"
+    r1_body = r1.json()
+    for _ in range(100):
+        if r1_body["state"] != "running":
+            break
+        time.sleep(0.02)
+        r1_body = client.get(f"/tasks/{t1['id']}").json()
+    assert r1_body["state"] == "explain"
     assert score_spy.call_count == 0
     assert len(store.get_evidence_rows(uid, "rest_api")) == before_rows
 
@@ -433,7 +458,14 @@ def test_step2_typed_assist_answer_matching_option_adds_no_evidence(tmp_path: Pa
             json={"text": f"  {suggested.upper()}  ", "skip": False},
         )
     assert resp.status_code == 200
-    assert resp.json()["state"] == "explain"
+    import time
+    body = resp.json()
+    for _ in range(100):
+        if body["state"] != "running":
+            break
+        time.sleep(0.02)
+        body = client.get(f"/tasks/{t['id']}").json()
+    assert body["state"] == "explain"
     assert score_spy.call_count == 0
     assert len(store.get_evidence_rows(uid, "rest_api")) == before_rows
 

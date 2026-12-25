@@ -109,6 +109,7 @@ EXTRA_TASK_COLUMNS: dict[str, str] = {
     "design_text": "TEXT DEFAULT ''",
     "checklist": "TEXT",
     "approval_status": "TEXT",
+    "boot_id": "TEXT",
 }
 
 JSON_TASK_FIELDS = {
@@ -378,6 +379,58 @@ class Store:
         finally:
             conn.close()
 
+    def fail_orphaned_demo_tasks(self, current_boot_id: str) -> int:
+        """Mark any in-flight demo tasks from a previous server boot as failed (retryable)."""
+        now_iso = format_utc()
+        conn = self._connect()
+        try:
+            cur = conn.execute(
+                "UPDATE tasks SET state = 'failed', error = ?, boot_id = NULL, updated_at = ? "
+                "WHERE state = 'running' AND COALESCE(runner, 'demo') = 'demo' "
+                "AND boot_id IS NOT NULL AND boot_id != ?",
+                (
+                    "Server restarted while generating. Click Retry to run again.",
+                    now_iso,
+                    current_boot_id,
+                ),
+            )
+            conn.commit()
+            return cur.rowcount
+        finally:
+            conn.close()
+
+    def complete_demo_run(
+        self,
+        user_id: str,
+        task_id: str,
+        runner_ref: str,
+        fields: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Atomically complete a background demo run if it is still the active run."""
+        updates = {k: v for k, v in fields.items() if k in UPDATABLE_TASK_COLUMNS}
+        updates["updated_at"] = format_utc()
+        set_clause = ", ".join(f"{col} = ?" for col in updates)
+        params = [_serialize_field(col, val) for col, val in updates.items()]
+        params.extend([task_id, user_id, runner_ref])
+
+        conn = self._connect()
+        try:
+            cur = conn.execute(
+                f"UPDATE tasks SET {set_clause} "
+                "WHERE id = ? AND user_id = ? AND state = 'running' AND runner_ref = ?",
+                params,
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
+                (task_id, user_id),
+            ).fetchone()
+            return _deserialize_task(row) if row is not None else None
+        finally:
+            conn.close()
+
     def fail_stale_running_demo_tasks(self, max_age_seconds: int = 180) -> int:
         """Mark any demo task stuck in 'running' past max_age_seconds as failed."""
         now = utc_now()
@@ -395,12 +448,32 @@ class Store:
         finally:
             conn.close()
 
-    def fail_task_if_stale_running(self, user_id: str, task_id: str, max_age_seconds: int = 180) -> dict[str, Any] | None:
+    def fail_task_if_stale_running(
+        self,
+        user_id: str,
+        task_id: str,
+        max_age_seconds: int = 180,
+        current_boot_id: str | None = None,
+    ) -> dict[str, Any] | None:
         now = utc_now()
         cutoff_iso = format_utc(now - timedelta(seconds=max_age_seconds))
         now_iso = format_utc(now)
         conn = self._connect()
         try:
+            if current_boot_id:
+                conn.execute(
+                    "UPDATE tasks SET state = 'failed', error = ?, boot_id = NULL, updated_at = ? "
+                    "WHERE id = ? AND user_id = ? AND state = 'running' "
+                    "AND COALESCE(runner, 'demo') = 'demo' "
+                    "AND boot_id IS NOT NULL AND boot_id != ?",
+                    (
+                        "Server restarted while generating. Click Retry to run again.",
+                        now_iso,
+                        task_id,
+                        user_id,
+                        current_boot_id,
+                    ),
+                )
             conn.execute(
                 "UPDATE tasks SET state = 'failed', error = ?, updated_at = ? "
                 "WHERE id = ? AND user_id = ? AND state = 'running' "
