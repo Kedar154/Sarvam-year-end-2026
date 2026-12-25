@@ -178,7 +178,7 @@ Seed definitions (all evidence stored in SQLite for the current `kalo_uid`, repl
 - `reset`: deletes all `evidence`, `skills`, and `tasks` (or just `evidence` and `skills`) for the current `kalo_uid`. Specifically delete `evidence` and `skills` so old tasks aren't wiped unexpectedly, and reset profile label to `"default"`.
 
 ### Task Object (All States)
-States: `"new"`, `"needs_skill"`, `"needs_level"`, `"decided"`, `"collecting"`, `"ready"`, `"running"`, `"explain"`, `"done"`, `"failed"`.
+States: `"new"`, `"needs_skill"`, `"needs_level"`, `"decided"`, `"collecting"`, `"ready"`, `"running"`, `"awaiting_approval"`, `"explain"`, `"done"`, `"failed"`.
 
 ```json
 {
@@ -365,7 +365,9 @@ Each is either `null` or a Skill Object snapshot for `task.skill`.
 | `POST` | `/tasks/{id}/skill` | `{"skill": str}` | Task JSON |
 | `POST` | `/tasks/{id}/rating` | `{"level": 1\|2\|3}` | Task JSON |
 | `POST` | `/tasks/{id}/answer` | `{"text": str, "skip": bool, "fill_gaps": bool}` | Task JSON |
-| `POST` | `/tasks/{id}/mode` | `{"mode": "direct"\|"assist"\|"lead", "just_do_it": bool}` | Task JSON (logs override) |
+| `POST` | `/tasks/{id}/mode` | `{"mode": "direct"\|"assist"\|"lead", "just_do_it": bool, "confirm_high_risk": bool}` | Task JSON (409 `confirmation_required` if forcing `assist`/`lead` on high risk without confirm) |
+| `POST` | `/tasks/{id}/deadline` | `{"hours_left": float\|null}` | Task JSON (saves deadline and re-runs rules with NO model call) |
+| `POST` | `/tasks/{id}/approve` | `{"approved": bool}` | Task JSON (approve or reject an `awaiting_approval` high-risk result) |
 | `POST` | `/tasks/{id}/risk` | `{"high_risk": bool}` | Task JSON (logs change) |
 | `POST` | `/tasks/{id}/preview` | `{"hours_left": float\|null}` | Preview JSON (NO save, NO model call) |
 | `POST` | `/tasks/{id}/start` | - | Task JSON (idempotent if already `running`/`explain`/`done`) |

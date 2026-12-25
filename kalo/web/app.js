@@ -1047,21 +1047,22 @@
       reasonNode.textContent = active.reason || task.reason || "";
     }
     var previewBadge = byId("decision-preview-badge");
-    var applyBtn = byId("apply-deadline-new-btn");
     var deadlineTile = byId("input-deadline-value");
     var sliderVal = byId("slider-hours-label");
     var hoursDiff = active.hours_left !== undefined && Number(active.hours_left) !== Number(task.hours_left);
     if (previewBadge) {
       previewBadge.hidden = !hoursDiff;
     }
-    if (applyBtn) {
-      applyBtn.hidden = !hoursDiff;
-    }
     if (deadlineTile && active.hours_left !== undefined) {
-      deadlineTile.textContent = formatHours(active.hours_left) + (hoursDiff ? " (preview)" : "");
+      deadlineTile.textContent = formatHours(active.hours_left) + (hoursDiff ? " (unsaved)" : "");
     }
     if (sliderVal && active.hours_left !== undefined) {
       sliderVal.textContent = formatHours(active.hours_left);
+    }
+    var modeBtns = document.querySelectorAll("[data-change-mode-btn]");
+    for (var i = 0; i < modeBtns.length; i++) {
+      var btn = modeBtns[i];
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-change-mode-btn") === displayMode ? "true" : "false");
     }
   }
 
@@ -1529,19 +1530,61 @@
       onSliderChange(sliderInput.value);
     });
 
-    var applyDeadlineBtn = el("button", {
-      id: "apply-deadline-new-btn",
-      type: "button",
-      className: "btn btn-secondary btn-sm",
-      hidden: !hoursDiff,
-      text: "Start new task with this deadline",
-      onClick: function () {
-        var h = appState.preview && appState.preview.hours_left !== undefined
-          ? appState.preview.hours_left
-          : Number(sliderInput.value);
-        prefillNewTaskWithDeadline(task.text, h, task.high_risk);
-      }
+    var pendingConfirmBox = el("div", {
+      id: "high-risk-mode-confirm",
+      className: "notice notice-warn stack-sm",
+      hidden: true
     });
+
+    async function syncSliderDeadlineIfNeeded() {
+      if (appState.previewTimer) {
+        clearTimeout(appState.previewTimer);
+        appState.previewTimer = null;
+      }
+      var sliderHours = Number(sliderInput.value);
+      var hasDiff = Number.isFinite(sliderHours) && (task.hours_left === null || sliderHours !== Number(task.hours_left));
+      if (!hasDiff) {
+        return task;
+      }
+      return await apiJson("/tasks/" + encodeURIComponent(task.id) + "/deadline", {
+        method: "POST",
+        json: { hours_left: sliderHours }
+      });
+    }
+
+    function showHighRiskModeConfirm(targetMode) {
+      clearNode(pendingConfirmBox);
+      pendingConfirmBox.hidden = false;
+      pendingConfirmBox.appendChild(el("p", {
+        text: "This task is marked high risk. Confirm switching from Direct to " + modeLabel(targetMode) + "?"
+      }));
+      pendingConfirmBox.appendChild(el("div", { className: "action-group" }, [
+        el("button", {
+          type: "button",
+          className: "btn btn-primary btn-sm",
+          text: "Confirm switch to " + modeLabel(targetMode),
+          onClick: function () {
+            runTaskAction(async function () {
+              var baseTask = await syncSliderDeadlineIfNeeded();
+              var updated = await apiJson("/tasks/" + encodeURIComponent(baseTask.id) + "/mode", {
+                method: "POST",
+                json: { mode: targetMode, just_do_it: false, confirm_high_risk: true }
+              });
+              setTask(updated);
+              showToast("Mode changed to " + modeLabel(targetMode) + ".", false);
+            });
+          }
+        }),
+        el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          text: "Cancel",
+          onClick: function () {
+            pendingConfirmBox.hidden = true;
+          }
+        })
+      ]));
+    }
 
     var skillMatchText = task.tag_probability >= 0.999
       ? "Confirmed by you"
@@ -1567,11 +1610,17 @@
       return el("button", {
         type: "button",
         className: "btn btn-sm",
-        "aria-pressed": task.mode === m ? "true" : "false",
+        "data-change-mode-btn": m,
+        "aria-pressed": displayMode === m ? "true" : "false",
         text: modeLabel(m),
         onClick: function () {
+          if (task.high_risk && (m === "assist" || m === "lead")) {
+            showHighRiskModeConfirm(m);
+            return;
+          }
           runTaskAction(async function () {
-            var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/mode", {
+            var baseTask = await syncSliderDeadlineIfNeeded();
+            var updated = await apiJson("/tasks/" + encodeURIComponent(baseTask.id) + "/mode", {
               method: "POST",
               json: { mode: m, just_do_it: false }
             });
@@ -1625,8 +1674,7 @@
           ])
         ]),
         el("div", { className: "action-bar" }, [
-          el("p", { className: "hint-text", text: "Preview only: moving the slider runs the rules locally, no AI call." }),
-          applyDeadlineBtn
+          el("p", { className: "hint-text", text: "Moving the slider previews the rules immediately. Clicking Start saves this deadline and runs the shown mode." })
         ])
       ]),
 
@@ -1678,6 +1726,8 @@
         ])
       ]),
 
+      pendingConfirmBox,
+
       el("div", { className: "action-bar" }, [
         el("div", { className: "action-group" }, [
           el("button", {
@@ -1687,11 +1737,16 @@
             onClick: function (ev) {
               ev.currentTarget.disabled = true;
               runTaskAction(async function () {
-                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/start", {
+                var currentTask = await syncSliderDeadlineIfNeeded();
+                if (currentTask.state !== "decided") {
+                  setTask(currentTask);
+                  return;
+                }
+                var updated = await apiJson("/tasks/" + encodeURIComponent(currentTask.id) + "/start", {
                   method: "POST"
                 });
                 setTask(updated);
-                if (updated.state === "explain" || updated.state === "done") {
+                if (updated.state === "explain" || updated.state === "done" || updated.state === "awaiting_approval") {
                   loadSkills({ silent: true });
                 }
               });
@@ -1976,6 +2031,13 @@
     if (result.mock) {
       badges.push(el("span", { className: "pill pill-sand", text: "mock" }));
     }
+    if (task.approval_status === "approved") {
+      badges.push(el("span", { className: "pill pill-ok", text: "Approved" }));
+    } else if (task.approval_status === "rejected") {
+      badges.push(el("span", { className: "pill pill-rose", text: "Rejected" }));
+    } else if (task.approval_status === "pending") {
+      badges.push(el("span", { className: "pill pill-lemon", text: "Waiting for your approval" }));
+    }
 
     var codeEl = el("code");
     codeEl.textContent = codeText;
@@ -2195,6 +2257,49 @@
       root.appendChild(renderReady(task));
     } else if (task.state === "running") {
       root.appendChild(renderRunning(task));
+    } else if (task.state === "awaiting_approval") {
+      root.appendChild(el("div", { className: "card stack-md" }, [
+        el("h2", { className: "card-title", text: "Waiting for your approval" }),
+        el("p", { className: "card-subtitle", text: "This task is high risk. Review the result below before approving or rejecting it." }),
+        el("div", { className: "action-group" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Approve",
+            onClick: function () {
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/approve", {
+                  method: "POST",
+                  json: { approved: true }
+                });
+                setTask(updated);
+                loadSkills({ silent: true });
+                showToast("Result approved.", false);
+              });
+            }
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary",
+            text: "Reject",
+            onClick: function () {
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/approve", {
+                  method: "POST",
+                  json: { approved: false }
+                });
+                setTask(updated);
+                loadSkills({ silent: true });
+                showToast("Result rejected and kept for reference.", false);
+              });
+            }
+          })
+        ])
+      ]));
+      var pendingResCard = renderResultCard(task);
+      if (pendingResCard) {
+        root.appendChild(pendingResCard);
+      }
     } else if (task.state === "explain" || task.state === "done") {
       var resCard = renderResultCard(task);
       var expCard = renderExplainCard(task);

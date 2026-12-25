@@ -419,6 +419,7 @@ class FlowService:
             "runner_status": row.get("runner_status"),
             "runner_url": row.get("runner_url"),
             "result": row.get("result"),
+            "approval_status": row.get("approval_status"),
             "skill_before": row.get("skill_before"),
             "skill_after": row.get("skill_after"),
             "notice": row.get("notice"),
@@ -1001,6 +1002,25 @@ class FlowService:
             )
             return self.format_task(user_id, updated)
 
+        if bool(current.get("high_risk")):
+            updated = self.store.update_task(
+                user_id,
+                task_id,
+                {
+                    "state": "awaiting_approval",
+                    "approval_status": "pending",
+                    "runner": run_res.runner,
+                    "runner_ref": run_res.runner_ref,
+                    "runner_status": run_res.runner_status,
+                    "runner_url": run_res.runner_url,
+                    "result": run_res.result,
+                    "error": None,
+                    "notice": "Waiting for your approval before finishing.",
+                    "prompt": None,
+                },
+            )
+            return self.format_task(user_id, updated)
+
         result_summary = ""
         if isinstance(run_res.result, dict):
             result_summary = str(run_res.result.get("explanation") or run_res.result.get("filename") or "")
@@ -1018,6 +1038,68 @@ class FlowService:
                 "result": run_res.result,
                 "error": None,
                 "prompt": explain_prompt,
+            },
+        )
+        return self.format_task(user_id, updated)
+
+    async def approve_task(self, user_id: str, task_id: str, approved: bool) -> dict[str, Any]:
+        row = self._require_task(user_id, task_id)
+        if row["state"] != "awaiting_approval":
+            raise FlowError(
+                f"Task is not awaiting approval (state: '{row['state']}').",
+                "invalid_transition",
+                400,
+            )
+        sid = row.get("skill") or "other"
+        dialogue = list(row.get("dialogue") or [])
+        if not approved:
+            dialogue = _append_dialogue(dialogue, "system", "note", "Result rejected by you.")
+            skill_after = self.get_skill_object(user_id, sid) if sid != "other" else None
+            updated = self.store.update_task(
+                user_id,
+                task_id,
+                {
+                    "state": "done",
+                    "approval_status": "rejected",
+                    "dialogue": dialogue,
+                    "prompt": None,
+                    "notice": "Result rejected. Kept for reference.",
+                    "skill_after": skill_after,
+                },
+            )
+            return self.format_task(user_id, updated)
+
+        dialogue = _append_dialogue(dialogue, "system", "note", "Result approved by you.")
+        mode = row.get("mode") or "direct"
+        if mode in {"assist", "lead"}:
+            result_summary = ""
+            if isinstance(row.get("result"), dict):
+                result_summary = str(row["result"].get("explanation") or row["result"].get("filename") or "")
+            explain_prompt = await self._explain_prompt(sid, row["text"], result_summary)
+            updated = self.store.update_task(
+                user_id,
+                task_id,
+                {
+                    "state": "explain",
+                    "approval_status": "approved",
+                    "dialogue": dialogue,
+                    "prompt": explain_prompt,
+                    "notice": "Result approved.",
+                },
+            )
+            return self.format_task(user_id, updated)
+
+        skill_after = self.get_skill_object(user_id, sid) if sid != "other" else None
+        updated = self.store.update_task(
+            user_id,
+            task_id,
+            {
+                "state": "done",
+                "approval_status": "approved",
+                "dialogue": dialogue,
+                "prompt": None,
+                "notice": "Result approved.",
+                "skill_after": skill_after,
             },
         )
         return self.format_task(user_id, updated)
@@ -1362,6 +1444,104 @@ class FlowService:
 
         raise FlowError(f"Cannot submit an answer in state '{state}'.", "invalid_transition", 400)
 
+    def set_deadline(self, user_id: str, task_id: str, hours_left: float | None) -> dict[str, Any]:
+        import math
+
+        row = self._require_task(user_id, task_id)
+        if row["state"] not in PRE_RUN_STATES:
+            raise FlowError("Cannot change deadline once the task is running or finished.", "invalid_transition", 400)
+        if hours_left is not None and (not math.isfinite(hours_left) or hours_left < 0):
+            raise FlowError("Deadline hours_left must be a non-negative finite number.", "bad_request", 400)
+
+        row["hours_left"] = float(hours_left) if hours_left is not None else None
+        row["just_do_it"] = False
+        outcome, rule, reason, inputs = self._evaluate_rule(user_id, row)
+        sid = row.get("skill") or "other"
+        updates: dict[str, Any] = {
+            "hours_left": row["hours_left"],
+            "just_do_it": False,
+            "rule": rule,
+            "reason": reason,
+            "error": None,
+        }
+        if outcome == "ask_skill":
+            top_options = row.get("top_skills") or []
+            updates.update(
+                {
+                    "state": "needs_skill",
+                    "mode": None,
+                    "suggested_mode": None,
+                    "needs_self_rating": False,
+                    "prompt": {
+                        "kind": "skill",
+                        "question": "Which skill matters most for this task?",
+                        "options": top_options,
+                        "expected_key_point": None,
+                        "missing_items": [],
+                        "checklist": None,
+                        "can_fill_gaps": False,
+                        "can_skip": False,
+                        "mock": self.settings.kalo_mock,
+                    },
+                }
+            )
+        elif outcome == "ask_level":
+            has_rating = self.store.has_self_rating(user_id, sid)
+            times_done = int(self.store.assess_skill(user_id, sid)["times_done"])
+            if not has_rating and times_done == 0:
+                prompt = {
+                    "kind": "self_rating",
+                    "question": f"How familiar are you with {skill_label(sid)} right now?",
+                    "options": ["New", "Some", "Confident"],
+                    "expected_key_point": None,
+                    "missing_items": [],
+                    "checklist": None,
+                    "can_fill_gaps": False,
+                    "can_skip": True,
+                    "mock": False,
+                }
+                needs_rating = True
+            else:
+                q_text, key_point = LEVEL_TEMPLATES.get(
+                    sid,
+                    LEVEL_TEMPLATES.get("other", ("What is the key concept behind this task?", "Core trade-off.")),
+                )
+                prompt = {
+                    "kind": "level",
+                    "question": q_text,
+                    "options": [],
+                    "expected_key_point": key_point,
+                    "missing_items": [],
+                    "checklist": None,
+                    "can_fill_gaps": False,
+                    "can_skip": True,
+                    "mock": self.settings.kalo_mock,
+                }
+                needs_rating = False
+            updates.update(
+                {
+                    "state": "needs_level",
+                    "mode": None,
+                    "suggested_mode": None,
+                    "needs_self_rating": needs_rating,
+                    "prompt": prompt,
+                }
+            )
+        else:
+            updates.update(
+                {
+                    "state": "decided",
+                    "mode": outcome,
+                    "suggested_mode": outcome,
+                    "needs_self_rating": False,
+                    "prompt": None,
+                }
+            )
+
+        updated = self.store.update_task(user_id, task_id, updates)
+        self.store.log_decision(task_id, inputs, outcome, rule)
+        return self.format_task(user_id, updated)
+
     def set_mode(
         self,
         user_id: str,
@@ -1369,6 +1549,7 @@ class FlowService:
         mode: str | None = None,
         *,
         just_do_it: bool = False,
+        confirm_high_risk: bool = False,
     ) -> dict[str, Any]:
         row = self._require_task(user_id, task_id)
         if row["state"] not in PRE_RUN_STATES:
@@ -1377,6 +1558,13 @@ class FlowService:
         target_mode = "direct" if just_do_it else (mode or "").strip().lower()
         if target_mode not in VALID_MODES:
             raise FlowError("Mode must be 'direct', 'assist', or 'lead'.", "bad_request", 400)
+
+        if bool(row.get("high_risk")) and not just_do_it and target_mode in {"assist", "lead"} and not confirm_high_risk:
+            raise FlowError(
+                "This task is high risk. Confirm before switching away from Direct.",
+                "confirmation_required",
+                409,
+            )
 
         is_just_do_it = bool(just_do_it or target_mode == "direct")
         reason = (

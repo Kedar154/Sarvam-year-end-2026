@@ -56,6 +56,15 @@ class AnswerRequest(BaseModel):
 class ModeRequest(BaseModel):
     mode: str | None = None
     just_do_it: bool = False
+    confirm_high_risk: bool = False
+
+
+class DeadlineRequest(BaseModel):
+    hours_left: float | None = None
+
+
+class ApproveRequest(BaseModel):
+    approved: bool
 
 
 class RiskRequest(BaseModel):
@@ -230,7 +239,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/tasks/{task_id}/mode")
     async def set_mode(task_id: str, body: ModeRequest, request: Request) -> dict[str, Any]:
-        return flow.set_mode(_uid(request), task_id, body.mode, just_do_it=body.just_do_it)
+        return flow.set_mode(
+            _uid(request),
+            task_id,
+            body.mode,
+            just_do_it=body.just_do_it,
+            confirm_high_risk=body.confirm_high_risk,
+        )
+
+    @app.post("/tasks/{task_id}/deadline")
+    async def set_deadline(task_id: str, body: DeadlineRequest, request: Request) -> dict[str, Any]:
+        return flow.set_deadline(_uid(request), task_id, body.hours_left)
+
+    @app.post("/tasks/{task_id}/approve")
+    async def approve_task(task_id: str, body: ApproveRequest, request: Request) -> dict[str, Any]:
+        return await flow.approve_task(_uid(request), task_id, body.approved)
 
     @app.post("/tasks/{task_id}/risk")
     async def set_risk(task_id: str, body: RiskRequest, request: Request) -> dict[str, Any]:

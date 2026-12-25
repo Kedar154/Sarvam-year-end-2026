@@ -100,6 +100,7 @@ EXTRA_TASK_COLUMNS: dict[str, str] = {
     "notice": "TEXT",
     "design_text": "TEXT DEFAULT ''",
     "checklist": "TEXT",
+    "approval_status": "TEXT",
 }
 
 JSON_TASK_FIELDS = {

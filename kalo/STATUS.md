@@ -3,36 +3,23 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
-## Final Checkpoint: 2026-12-25 22:08 IST
+## Checkpoint: 2026-12-25 22:15 IST (Review Batch A: Fixes 1 & 2 done)
 
 ### Done
-- Cloned repo to `C:\dev\Sarvam-year-end-2026` (outside OneDrive) on branch `parth` only.
-- Copied `kalo/`, `KALO_MASTER_HANDOFF.md`, and Loka's AGPL-3.0 `LICENSE`; configured `.gitignore` for `.env`, `*.db*`, `.venv`, `__pycache__`.
-- Froze `kalo/CONTRACT.md` and built all 4 parallel workstreams (A: Backend, B: Sarvam wrappers, C: Web UI, D: Quality/Evals/README).
-- Fixed Agent D review bugs (`flow.py` keeps Loka `not_connected` tasks in `ready`, `chat.py` retries `generate_code_preview` once on default DeepSeek model).
-- Applied all 4 coordinator contract fixes (`e9880b6`):
-  1. Stripped `prompt.expected_key_point` from every API response while keeping it server-side.
-  2. Whole-word regex matching in `sarvam/prism.py` mock rules (`concurren` -> `\bconcurren(?:t|cy)\b`); confirmed `product` does not match `prod` in `engine/risk.py`.
-  3. Fixed `practise` reason when `score < 40` (non-rusty): `"{skill_label} is new to you, but you only have {time}. You make the key decision and I'll do the rest."`.
-  4. Added end-to-end HTTP API demo test (`beginner` profile + `"Add a cache to the product list endpoint"`: `1h -> direct`, `24h -> assist`, `144h -> lead`).
-- Completed real browser verification on `http://127.0.0.1:8090` with `KALO_MOCK=1`: **8/8 checks passed**, 0 console errors, 380px responsive layout clean, all 4 screens captured.
-- Fixed CSS `[hidden] { display: none !important; }` in `kalo/web/style.css` so the `Public demo` pill stays hidden when `KALO_PUBLIC=0` (caught by visual screenshot inspection).
-- Updated root `README.md` and `kalo/README.md` with accurate results and credits.
+- All prior SPEED MODE work + 4 contract fixes (`f8e5d99`, 62 tests passed, browser QA 8/8).
+- Review **Fix 1 (CRITICAL slider)**: added `POST /tasks/{id}/deadline {hours_left}` (saves deadline and re-runs rules with zero AI calls). Removed `"Start new task with this deadline"`. `Start` saves the slider's current deadline first and runs the exact shown mode. `Change mode` buttons highlight the previewed mode.
+- Review **Fix 2 (Approval)**: added `awaiting_approval` state for high-risk results, `POST /tasks/{id}/approve {approved}`, Reject preserves result marked `rejected`, and forcing `assist`/`lead` on a high-risk task returns HTTP `409 confirmation_required` unless `confirm_high_risk: true` (UI shows inline confirmation).
 
 ### In progress
-- None. All planned SPEED MODE work for `parth` is complete.
+- Batch B: Fix 3 (expanded fixed risk rules) & Fix 4 (skill inflation cap per task).
+- Batch C: Fix 5 (Assist option without reason adds no evidence) & Fix 6 (stuck demo task 3-min timeout).
+- Batch D: Fix 7 (My skills `Not rated yet`, collapsed unused skills, Low/Medium/High confidence, hide `rule:` labels) & Fix 8 (hosting rate limits, security headers, Secure cookie, reject NaN deadlines).
 
 ### Blocked
-- Live Sarvam API smoke test (`smoke.py`): **live calls not tested** because `C:\dev\Sarvam-year-end-2026\kalo\.env` does not exist / `SARVAM_API_KEY` is not present.
+- Live Sarvam API calls: `SARVAM_API_KEY` not yet in `kalo/.env` (`live calls not tested`).
 
 ### Test results
-- `kalo/.venv/Scripts/python.exe -m pytest -q`: **62 passed, 1 warning (Starlette httpx deprecation)**.
-- `kalo/.venv/Scripts/python.exe evals/run.py`: **40 tasks, 16 skills, 14 Hindi/Hinglish, `unsafe_handbacks`: `engine.rules.decide = 0`, `always_assist = 11`**. Human labels: `not measured yet (no label files found in evals/labels/)`.
-- `node --check web/app.js`: `WEB_JS_OK`.
-- Browser QA (`KALO_MOCK=1`): **8/8 PASS**, 0 console errors.
-- Live Sarvam API calls: **live calls not tested**.
+- Batch A (`test_review_fixes.py`, `test_api.py`, `test_flow.py`): **17 passed, 1 warning in 16.76s**. `node --check web/app.js`: `WEB_JS_OK`.
 
-### Cuts and skipped scope
-- Optional voice and photo upload were **not cut**; both are implemented with fail-soft fallbacks and mocked unit tests.
-- Skipped per override: Phase 3 (`LokaRunner` stubbed as `not_connected`), Loka frontend edits, Voice Agents, Mayura, Dictate, Cowork, deployment, human eval.
-- Never pushed to `main` (after initial pre-override Phase 1/CONTRACT push) or `godofwar1007/loka`; never touched `origin/bianca`.
+### Cuts
+- None. On schedule ahead of 23:15 IST.
