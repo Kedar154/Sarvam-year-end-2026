@@ -120,3 +120,63 @@ def test_fix2_high_risk_approval_and_reject_and_mode_confirm(tmp_path: Path) -> 
     app_body = approved.json()
     assert app_body["approval_status"] == "approved"
     assert app_body["state"] in {"explain", "done"}
+
+
+def test_fix3_expanded_fixed_risk_rules_even_when_prism_down(tmp_path: Path) -> None:
+    from engine.risk import detect_risk_signal
+
+    # Low risk cases
+    assert detect_risk_signal("Delete unused CSS") is None
+    assert detect_risk_signal("Add a cache to the product list endpoint") is None
+    assert detect_risk_signal("Update author bio page") is None
+
+    # High risk cases
+    high_risk_texts = [
+        "Drop the users table",
+        "Update Stripe checkout amount",
+        "rm -rf old logs on server",
+        "Truncate staging_orders",
+        "Reset user password",
+        "Fix admin permission check",
+        "Process customer refund",
+        "Delete user accounts",
+        "Delete old files from S3",
+        "Delete records from database",
+    ]
+    for text in high_risk_texts:
+        assert detect_risk_signal(text) is not None, f"Expected high risk for: {text}"
+
+    # Verify via HTTP API even when Prism is completely down
+    client, _ = _client(tmp_path, kalo_mock=True, kalo_mock_prism_fail=True)
+    for text in [
+        "Drop the users table",
+        "Update Stripe checkout amount",
+        "rm -rf old logs on server",
+    ]:
+        resp = client.post("/tasks", json={"text": text, "hours_left": 144})
+        assert resp.status_code == 201
+        body = resp.json()
+        assert body["high_risk"] is True, f"Expected API high_risk=True for: {text}"
+        assert body["mode"] == "direct", f"Expected direct mode for: {text}"
+
+
+def test_fix4_skill_inflation_capped_per_task_and_times_done_counts_tasks() -> None:
+    from engine.skills import Evidence, assess
+
+    one_task_three_rows = [
+        Evidence("explain", 0.9, 0, task_id="tsk_1"),
+        Evidence("design", 0.9, 0, task_id="tsk_1"),
+        Evidence("explain", 0.9, 0, task_id="tsk_1"),
+    ]
+    single_row = [Evidence("explain", 0.9, 0, task_id="tsk_1")]
+    res_many = assess(one_task_three_rows)
+    res_one = assess(single_row)
+    assert res_many["times_done"] == 1
+    assert res_many["confidence"] == res_one["confidence"]
+    assert res_many["confidence"] == 0.2
+
+    two_tasks = one_task_three_rows + [Evidence("explain", 0.9, 0, task_id="tsk_2")]
+    res_two = assess(two_tasks)
+    assert res_two["times_done"] == 2
+    assert res_two["confidence"] > res_many["confidence"]
+

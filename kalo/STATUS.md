@@ -3,15 +3,14 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
-## Checkpoint: 2026-12-25 22:15 IST (Review Batch A: Fixes 1 & 2 done)
+## Checkpoint: 2026-12-25 22:17 IST (Review Batch B: Fixes 3 & 4 done)
 
 ### Done
-- All prior SPEED MODE work + 4 contract fixes (`f8e5d99`, 62 tests passed, browser QA 8/8).
-- Review **Fix 1 (CRITICAL slider)**: added `POST /tasks/{id}/deadline {hours_left}` (saves deadline and re-runs rules with zero AI calls). Removed `"Start new task with this deadline"`. `Start` saves the slider's current deadline first and runs the exact shown mode. `Change mode` buttons highlight the previewed mode.
-- Review **Fix 2 (Approval)**: added `awaiting_approval` state for high-risk results, `POST /tasks/{id}/approve {approved}`, Reject preserves result marked `rejected`, and forcing `assist`/`lead` on a high-risk task returns HTTP `409 confirmation_required` unless `confirm_high_risk: true` (UI shows inline confirmation).
+- Batch A (`90097b8`): Fix 1 (`POST /tasks/{id}/deadline`, slider/`Start`/`Change mode` sync) & Fix 2 (`awaiting_approval`, `POST /tasks/{id}/approve`, high-risk mode-switch confirm).
+- Review **Fix 3 (Fixed risk rules)**: `engine/risk.py` catches `drop` + `table`, `truncate`, `rm -rf`, `stripe`, `checkout`, `refund`, `password`, `permission`, and contextual `delete` (only when targeting data/users/accounts/files/databases/tables/etc.). `"Delete unused CSS"` is low risk; `"Drop the users table"`, `"Update Stripe checkout amount"`, `"rm -rf old logs on server"` are high risk even when Prism is down. Mock `prism.py` delegates to `engine.risk.detect_risk_signal`.
+- Review **Fix 4 (Skill inflation)**: added `task_id: str | None = None` to `Evidence` in `engine/skills.py`; capped total non-`self_rating` base weight per task at `1.0`; `times_done` counts distinct tasks instead of evidence rows; updated `engine/store.py` to select and pass `task_id`. All 7 original `test_engine.py` tests still pass.
 
 ### In progress
-- Batch B: Fix 3 (expanded fixed risk rules) & Fix 4 (skill inflation cap per task).
 - Batch C: Fix 5 (Assist option without reason adds no evidence) & Fix 6 (stuck demo task 3-min timeout).
 - Batch D: Fix 7 (My skills `Not rated yet`, collapsed unused skills, Low/Medium/High confidence, hide `rule:` labels) & Fix 8 (hosting rate limits, security headers, Secure cookie, reject NaN deadlines).
 
@@ -19,7 +18,7 @@ Branch: `parth` only
 - Live Sarvam API calls: `SARVAM_API_KEY` not yet in `kalo/.env` (`live calls not tested`).
 
 ### Test results
-- Batch A (`test_review_fixes.py`, `test_api.py`, `test_flow.py`): **17 passed, 1 warning in 16.76s**. `node --check web/app.js`: `WEB_JS_OK`.
+- Batch B (`test_engine.py`, `test_review_fixes.py`, `test_sarvam.py`, `test_security.py`): **34 passed, 1 warning in 10.71s**.
 
 ### Cuts
-- None. On schedule ahead of 23:15 IST.
+- None. Well ahead of 23:15 IST.

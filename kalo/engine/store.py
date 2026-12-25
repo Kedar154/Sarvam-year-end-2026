@@ -450,7 +450,7 @@ class Store:
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT kind, result, hints, created_at FROM evidence "
+                "SELECT kind, result, hints, task_id, created_at FROM evidence "
                 "WHERE user_id = ? AND skill = ? ORDER BY created_at ASC, id ASC",
                 (user_id, skill),
             ).fetchall()
@@ -466,6 +466,7 @@ class Store:
                     result=float(row["result"]),
                     age_days=age_days,
                     hints=int(row["hints"] or 0),
+                    task_id=row["task_id"],
                 )
             )
         return items

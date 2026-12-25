@@ -504,7 +504,12 @@ def _mock_tag_and_risk(task_text: str, cfg: Settings) -> TagRiskResult:
             error="mock_prism_down",
         )
 
-    prism_high_risk = any(pat.search(low) for pat in _MOCK_RISK_PATTERNS)
+    try:
+        from engine.risk import detect_risk_signal
+
+        prism_high_risk = detect_risk_signal(task_text) is not None
+    except Exception:
+        prism_high_risk = any(pat.search(low) for pat in _MOCK_RISK_PATTERNS)
     harm_probability = 0.78 if prism_high_risk else 0.12
 
     for skill, prob, patterns, runners in _MOCK_SKILL_RULES:
