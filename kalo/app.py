@@ -241,7 +241,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ------------------------------------------------------------------
     @app.get("/health")
     async def health() -> dict[str, Any]:
-        runner_status = "ready" if cfg.runner == "demo" else "not_connected"
+        if cfg.runner == "demo":
+            runner_status = "ready"
+        else:
+            runner_status = "ready" if cfg.has_loka_token and bool(cfg.loka_agent.strip()) else "not_connected"
         return {
             "ok": True,
             "sarvam_key_set": cfg.has_sarvam_key,
@@ -266,7 +269,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/tasks/{task_id}")
     async def get_task(task_id: str, request: Request) -> dict[str, Any]:
-        return flow.get_task(_uid(request), task_id)
+        return await flow.poll_task(_uid(request), task_id)
 
     @app.post("/tasks/{task_id}/skill")
     async def select_skill(task_id: str, body: SelectSkillRequest, request: Request) -> dict[str, Any]:

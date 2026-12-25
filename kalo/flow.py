@@ -436,6 +436,103 @@ class FlowService:
             raise FlowError("Task not found.", "not_found", 404)
         return self.format_task(user_id, row)
 
+    async def poll_task(self, user_id: str, task_id: str) -> dict[str, Any]:
+        row = self.store.fail_task_if_stale_running(user_id, task_id)
+        if row is None:
+            raise FlowError("Task not found.", "not_found", 404)
+
+        if row["state"] == "running" and row.get("runner") == "loka" and row.get("runner_ref"):
+            res = await self._get_runner().status(str(row["runner_ref"]))
+            sid = row.get("skill") or "other"
+            if res.runner_status == "working":
+                updated = self.store.update_task(
+                    user_id,
+                    task_id,
+                    {
+                        "state": "running",
+                        "runner_status": "working",
+                        "runner_url": res.runner_url or row.get("runner_url"),
+                        "notice": None,
+                        "error": None,
+                    },
+                )
+                row = updated or row
+            elif res.runner_status == "plan_review":
+                updated = self.store.update_task(
+                    user_id,
+                    task_id,
+                    {
+                        "state": "running",
+                        "runner_status": "plan_review",
+                        "runner_url": res.runner_url or row.get("runner_url"),
+                        "notice": "Needs you in Loka. Open the link to review the plan.",
+                        "error": None,
+                    },
+                )
+                row = updated or row
+            elif res.runner_status == "review" or (res.runner_status == "done" and bool(row.get("high_risk"))):
+                updated = self.store.update_task(
+                    user_id,
+                    task_id,
+                    {
+                        "state": "awaiting_approval",
+                        "approval_status": "pending",
+                        "result": res.result,
+                        "runner_status": res.runner_status,
+                        "runner_url": res.runner_url or row.get("runner_url"),
+                        "notice": "Built, waiting for your approval.",
+                        "error": None,
+                        "prompt": None,
+                    },
+                )
+                row = updated or row
+            elif res.runner_status == "done":
+                result_summary = ""
+                if isinstance(res.result, dict):
+                    result_summary = str(res.result.get("explanation") or res.result.get("filename") or "")
+                explain_prompt = await self._explain_prompt(sid, row["text"], result_summary)
+                updated = self.store.update_task(
+                    user_id,
+                    task_id,
+                    {
+                        "state": "explain",
+                        "result": res.result,
+                        "runner_status": "done",
+                        "runner_url": res.runner_url or row.get("runner_url"),
+                        "notice": None,
+                        "error": None,
+                        "prompt": explain_prompt,
+                    },
+                )
+                row = updated or row
+            elif res.runner_status in {"failed", "cancelled"}:
+                updated = self.store.update_task(
+                    user_id,
+                    task_id,
+                    {
+                        "state": "failed",
+                        "runner_status": res.runner_status,
+                        "runner_url": res.runner_url or row.get("runner_url"),
+                        "error": res.error or "Quest failed in Loka.",
+                        "notice": None,
+                        "prompt": None,
+                    },
+                )
+                row = updated or row
+            elif res.runner_status == "not_connected":
+                updated = self.store.update_task(
+                    user_id,
+                    task_id,
+                    {
+                        "state": "running",
+                        "runner_url": res.runner_url or row.get("runner_url"),
+                        "notice": "Loka temporarily unreachable; will keep checking.",
+                    },
+                )
+                row = updated or row
+
+        return self.format_task(user_id, row)
+
     def _require_task(self, user_id: str, task_id: str) -> dict[str, Any]:
         row = self.store.get_task(user_id, task_id)
         if row is None:
@@ -1002,6 +1099,23 @@ class FlowService:
                     "runner_status": run_res.runner_status,
                     "runner_url": run_res.runner_url,
                     "error": run_res.error or "Runner failed.",
+                    "prompt": None,
+                },
+            )
+            return self.format_task(user_id, updated)
+
+        if run_res.runner == "loka" and run_res.result is None:
+            updated = self.store.update_task(
+                user_id,
+                task_id,
+                {
+                    "state": "running",
+                    "runner": "loka",
+                    "runner_ref": run_res.runner_ref,
+                    "runner_status": run_res.runner_status or "todo",
+                    "runner_url": run_res.runner_url,
+                    "error": None,
+                    "notice": "Quest started in Loka. Polling status...",
                     "prompt": None,
                 },
             )

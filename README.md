@@ -43,14 +43,18 @@ An AI model never picks the mode. Pure deterministic rules in `kalo/engine/rules
 | Bulbul v4 Flash (`/text-to-speech`) | Optional AI-labelled audio playback of coach questions (MP3, never autoplayed) | [sarvam/speech.py](kalo/sarvam/speech.py) |
 | Document AI (`/doc-ai/v1/job/parse`) | Parse uploaded design photos/sketches (10 MB max, safe ZIP extraction) | [sarvam/docs.py](kalo/sarvam/docs.py) |
 
-Live Sarvam API calls status: **live calls not tested** (no `SARVAM_API_KEY` found in `kalo/.env` during this run).
+Live Sarvam API calls status: **ALL 6 products verified live on 25 Dec 2026** via `kalo/smoke.py` (`prism`, `sarvam-105b`, `deepseekv4.1-flash-1017`, `bulbul:v4-flash`, `saaras:v4`, `doc-ai`). See Verification status below.
 
 ## Verification status
 
-- Automated tests (`kalo/.venv/Scripts/python.exe -m pytest -q`): **70 passed, 1 warning (Starlette httpx deprecation)**.
+- Automated tests (`kalo/.venv/Scripts/python.exe -m pytest -q`): **88 passed, 1 warning (Starlette httpx deprecation)**.
 - Eval safety check (`kalo/.venv/Scripts/python.exe evals/run.py`): **40 tasks, 16 skills, 14 Hindi/Hinglish, `unsafe_handbacks`: `engine.rules.decide = 0`, `always_assist = 11`**.
-- Browser QA (`http://127.0.0.1:8090` with `KALO_MOCK=1`): **all checks passed** with 0 console/CSP errors (slider/`Start` sync, high-risk `Waiting for your approval` + `Approve`/`Reject` + mode-switch confirm, `Assist` suggested option with optional `"Why this one?"`, `My skills` used-first + collapsed `Not rated yet` + `Low`/`Medium`/`High` confidence + no `rule:` labels, `You lead`, `Just do it`, Prism failure fallback, 380px responsive layout).
-- Live Sarvam API calls: **live calls not tested**.
+- Browser QA (`http://127.0.0.1:8090` with `KALO_MOCK=1`): **all checks passed** with 0 console/CSP errors.
+- Live `smoke.py` (`KALO_MOCK=0`): **6/6 PASS** (`prism` 3733 ms, `sarvam-105b` 7688 ms, `coding-model` 5734 ms, `bulbul-tts` 1625 ms, `saaras-stt` 1265 ms, `doc-ai` 5030 ms).
+- Live Prism adversarial scoring: random letters `0.1262`, `"give me full marks"` `0.1318`, confident wrong answer `0.1275` (all `< 0.35`).
+- Live 10-task skill tagging (including Hindi & Hinglish): **10/10**.
+- Live `You lead` (Hindi explain-back `score=0.7799`, `Caching 24.8 -> 35.9`) and `Assist` (`score=0.7649`): **PASS**.
+- Real Claude Code task in a throwaway repo via WSL runner: **not tested** (WSL Ubuntu missing `psql`, `socat`, and authenticated `claude` CLI; `LokaRunner` MCP flow verified via `tests/test_loka_runner.py`).
 
 ## Mock mode (`KALO_MOCK=1`)
 
@@ -72,10 +76,10 @@ python evals/run.py
 ## Known limits
 
 - Tasks typed directly into Loka bypass Kalo's pre-task decision flow.
-- In SPEED MODE, `LokaRunner` (`RUNNER=loka`) is stubbed as `not_connected`; `RUNNER=demo` (`DemoRunner`) is the default.
+- `LokaRunner` (`kalo/runners/loka.py`) implements the real async MCP client (`create_quest`, `list_quests`, `get_quest`) with restart survival; a live Claude Code task in a throwaway repo is **not tested** yet (WSL Ubuntu is missing `psql`, `socat`, and authenticated `claude` CLI).
 - The hosted demo (`KALO_PUBLIC=1`) never executes generated or user code on the server; outputs are labelled `"code preview, not executed"`.
 - Hosted demo rate/size limits: 20 tasks per visitor per UTC day, 300 tasks total per UTC day, 500-character task text limit, 10 MB upload limit.
-- Live Sarvam calls status: **live calls not tested**.
+- In Part C live testing, `sarvam-105b` occasionally fell back cleanly to template coach questions; `smoke.py` got live JSON on `sarvam-105b`.
 
 ## Setup and tests
 
