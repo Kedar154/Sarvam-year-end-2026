@@ -180,3 +180,147 @@ def test_fix4_skill_inflation_capped_per_task_and_times_done_counts_tasks() -> N
     assert res_two["times_done"] == 2
     assert res_two["confidence"] > res_many["confidence"]
 
+
+def test_fix5_assist_option_adds_no_evidence_without_reason_and_scores_only_reason(
+    tmp_path: Path,
+) -> None:
+    client, fastapi_app = _client(tmp_path)
+    assert client.post("/profile", json={"id": "beginner"}).status_code == 200
+    store = fastapi_app.state.store
+
+    # Task 1: pick suggested option with NO reason -> 0 new evidence rows
+    t1 = client.post(
+        "/tasks",
+        json={"text": "Add input validation to the REST API endpoint", "hours_left": 144},
+    ).json()
+    assert t1["mode"] == "assist"
+    uid = client.cookies.get("kalo_uid")
+    before_rows = len(store.get_evidence_rows(uid, "rest_api"))
+    s1 = client.post(f"/tasks/{t1['id']}/start").json()
+    assert s1["state"] == "collecting"
+
+    score_spy = AsyncMock(return_value=0.77)
+    with patch("sarvam.prism.score_answer", new=score_spy):
+        r1 = client.post(
+            f"/tasks/{t1['id']}/answer",
+            json={"selected_option": "Use Pydantic request models", "reason": ""},
+        )
+    assert r1.status_code == 200
+    assert r1.json()["state"] == "explain"
+    assert score_spy.call_count == 0
+    assert len(store.get_evidence_rows(uid, "rest_api")) == before_rows
+
+    # Task 2: pick suggested option WITH own reason -> scores ONLY reason, adds 1 evidence row
+    t2 = client.post(
+        "/tasks",
+        json={"text": "Add pagination to the REST API endpoint", "hours_left": 144},
+    ).json()
+    assert t2["mode"] == "assist"
+    s2 = client.post(f"/tasks/{t2['id']}/start").json()
+    assert s2["state"] == "collecting"
+    user_reason = "Pydantic catches malformed types before hitting the handler."
+    with patch("sarvam.prism.score_answer", new=score_spy):
+        r2 = client.post(
+            f"/tasks/{t2['id']}/answer",
+            json={"selected_option": "Use Pydantic request models", "reason": user_reason},
+        )
+    assert r2.status_code == 200
+    assert score_spy.call_count == 1
+    assert score_spy.call_args.args[2] == user_reason
+    assert len(store.get_evidence_rows(uid, "rest_api")) == before_rows + 1
+
+
+def test_fix6_stuck_running_demo_task_times_out_on_read_and_startup(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    client, fastapi_app = _client(tmp_path, db_name="stuck.db")
+    store = fastapi_app.state.store
+    uid = client.post("/profile", json={"id": "beginner"}).cookies.get("kalo_uid")
+    stale_ts = (datetime.now(timezone.utc) - timedelta(minutes=4)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fresh_ts = (datetime.now(timezone.utc) - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    # Stale task times out on GET read and can be retried
+    stale = store.create_task(
+        {
+            "id": "tsk_stale_read",
+            "user_id": uid,
+            "text": "Add a cache to the product list endpoint",
+            "state": "running",
+            "skill": "caching",
+            "tag_probability": 0.91,
+            "hours_left": 1.0,
+            "high_risk": False,
+            "mode": "direct",
+            "rule": "urgent",
+            "reason": "It's due in 1 hour, so I'll do it.",
+            "runner": "demo",
+        }
+    )
+    conn = store._connect()
+    try:
+        conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (stale_ts, stale["id"]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    got = client.get(f"/tasks/{stale['id']}")
+    assert got.status_code == 200
+    assert got.json()["state"] == "failed"
+    assert "timed out" in (got.json()["error"] or "").lower()
+
+    # Fresh running task is untouched
+    fresh = store.create_task(
+        {
+            "id": "tsk_fresh_run",
+            "user_id": uid,
+            "text": "Add a cache to the product list endpoint",
+            "state": "running",
+            "skill": "caching",
+            "tag_probability": 0.91,
+            "hours_left": 1.0,
+            "high_risk": False,
+            "mode": "direct",
+            "rule": "urgent",
+            "reason": "It's due in 1 hour, so I'll do it.",
+            "runner": "demo",
+        }
+    )
+    conn = store._connect()
+    try:
+        conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (fresh_ts, fresh["id"]))
+        conn.commit()
+    finally:
+        conn.close()
+    assert client.get(f"/tasks/{fresh['id']}").json()["state"] == "running"
+
+    # Stale task swept on startup of a new app instance
+    stale_boot = store.create_task(
+        {
+            "id": "tsk_stale_boot",
+            "user_id": uid,
+            "text": "Add a cache to the product list endpoint",
+            "state": "running",
+            "skill": "caching",
+            "tag_probability": 0.91,
+            "hours_left": 1.0,
+            "high_risk": False,
+            "mode": "direct",
+            "rule": "urgent",
+            "reason": "It's due in 1 hour, so I'll do it.",
+            "runner": "demo",
+        }
+    )
+    conn = store._connect()
+    try:
+        conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (stale_ts, stale_boot["id"]))
+        conn.commit()
+    finally:
+        conn.close()
+
+    _client2, app2 = _client(tmp_path, db_name="stuck.db")
+    boot_row = app2.state.store.get_task(uid, stale_boot["id"])
+    assert boot_row["state"] == "failed"
+    assert "timed out" in (boot_row["error"] or "").lower()
+    assert app2.state.store.get_task(uid, fresh["id"])["state"] == "running"
+
+

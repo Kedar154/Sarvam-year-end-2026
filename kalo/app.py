@@ -51,6 +51,8 @@ class AnswerRequest(BaseModel):
     text: str = ""
     skip: bool = False
     fill_gaps: bool = False
+    selected_option: str | None = None
+    reason: str | None = None
 
 
 class ModeRequest(BaseModel):
@@ -126,6 +128,7 @@ def _decode_base64_audio(raw: str) -> bytes | None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     store = Store(_resolve_db_path(cfg.kalo_db))
+    store.fail_stale_running_demo_tasks()
     flow = FlowService(store=store, settings=cfg)
 
     app = FastAPI(title="Kalo", version="0.1.0")
@@ -235,6 +238,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             body.text,
             skip=body.skip,
             fill_gaps=body.fill_gaps,
+            selected_option=body.selected_option,
+            reason=body.reason,
         )
 
     @app.post("/tasks/{task_id}/mode")

@@ -429,8 +429,10 @@ class FlowService:
             "updated_at": row["updated_at"],
         }
 
-    def get_task(self, user_id: str, task_id: str) -> dict[str, Any]:
-        row = self._require_task(user_id, task_id)
+    def get_task(self, user_id: str, task_id: str) -> dict[str, Any] | None:
+        row = self.store.fail_task_if_stale_running(user_id, task_id)
+        if row is None:
+            raise FlowError("Task not found.", "not_found", 404)
         return self.format_task(user_id, row)
 
     def _require_task(self, user_id: str, task_id: str) -> dict[str, Any]:
@@ -1112,6 +1114,8 @@ class FlowService:
         *,
         skip: bool = False,
         fill_gaps: bool = False,
+        selected_option: str | None = None,
+        reason: str | None = None,
     ) -> dict[str, Any]:
         row = self._require_task(user_id, task_id)
         state = row["state"]
@@ -1187,6 +1191,47 @@ class FlowService:
                 dialogue = _append_dialogue(dialogue, "system", "note", "Skipped the decision question.")
                 brief = build_brief("assist", row["text"], decision_text="", high_risk=bool(row.get("high_risk")))
                 return await self._execute_runner(user_id, row, brief, extra_updates={"dialogue": dialogue})
+
+            clean_option = (selected_option or "").strip()
+            clean_reason = (reason or "").strip()
+
+            if clean_option:
+                decision_text = clean_option if not clean_reason else f"{clean_option}\nReason: {clean_reason}"
+                score = None
+                notice = row.get("notice")
+                if clean_reason:
+                    question = str(prompt.get("question") or "")
+                    expected = str(prompt.get("expected_key_point") or "")
+                    try:
+                        score = await sarvam_prism.score_answer(
+                            question,
+                            expected,
+                            clean_reason,
+                            settings=self.settings,
+                            usage_hook=self._usage_hook,
+                        )
+                    except Exception:
+                        score = None
+                    if score is None:
+                        notice = UNSCORED_NOTICE
+                    elif sid != "other":
+                        self.store.add_evidence(
+                            user_id,
+                            sid,
+                            "design",
+                            score,
+                            hints=0,
+                            task_id=task_id,
+                            note="assist_decision_reason",
+                        )
+                dialogue = _append_dialogue(dialogue, "user", "assist", decision_text, score=score)
+                brief = build_brief("assist", row["text"], decision_text=decision_text, high_risk=bool(row.get("high_risk")))
+                return await self._execute_runner(
+                    user_id,
+                    row,
+                    brief,
+                    extra_updates={"dialogue": dialogue, "notice": notice},
+                )
 
             if not clean_text:
                 raise FlowError("Please enter your decision or click skip.", "bad_request", 400)

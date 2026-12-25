@@ -1764,30 +1764,61 @@
   function renderCollectingAssist(task) {
     var prompt = task.prompt || {};
     var questionText = prompt.question || "Which approach fits this task best?";
+    var selectedOption = "";
+    var optionBtns = [];
+
+    var reasonArea = el("textarea", {
+      id: "assist-reason-text",
+      className: "textarea",
+      rows: "2",
+      placeholder: "Optional: explain briefly in your own words why you picked this option..."
+    });
+    var reasonBox = el("div", { id: "assist-why-box", className: "stack-sm", hidden: true }, [
+      el("label", { for: "assist-reason-text", className: "field-label", text: "Why this one? (optional)" }),
+      reasonArea,
+      el("p", {
+        className: "hint-text",
+        text: "Picking a suggested option records your choice without changing your skill bar. Only your own reason is scored."
+      })
+    ]);
+
     var ans = buildAnswerControls({
       task: task,
       textareaId: "assist-answer-text",
       targetKey: "assist",
-      label: "Your key decision (or edit an option above)",
-      placeholder: "Pick an option above or write your own decision..."
+      label: "Or write your own decision",
+      placeholder: "Write your own approach instead of picking an option above..."
     });
 
     var optBlock = null;
     if (Array.isArray(prompt.options) && prompt.options.length) {
       var grid = el("div", { className: "option-grid" });
       prompt.options.forEach(function (optText) {
-        grid.appendChild(el("button", {
+        var optValue = String(optText);
+        var btn = el("button", {
           type: "button",
           className: "option-btn",
-          text: String(optText),
+          "aria-pressed": "false",
+          text: optValue,
           onClick: function () {
-            ans.setText(String(optText));
-            ans.textarea.focus();
+            selectedOption = selectedOption === optValue ? "" : optValue;
+            for (var i = 0; i < optionBtns.length; i++) {
+              optionBtns[i].setAttribute(
+                "aria-pressed",
+                optionBtns[i].textContent === selectedOption ? "true" : "false"
+              );
+            }
+            reasonBox.hidden = !selectedOption;
+            if (selectedOption) {
+              reasonArea.focus();
+            }
           }
-        }));
+        });
+        optionBtns.push(btn);
+        grid.appendChild(btn);
       });
       optBlock = el("div", { className: "stack-sm" }, [
-        el("span", { className: "field-label", text: "Options" }),
+        el("span", { className: "field-label", text: "Suggested options (optional)" }),
         grid
       ]);
     }
@@ -1800,6 +1831,7 @@
       ]),
       buildAiVoiceRow(questionText),
       optBlock,
+      reasonBox,
       ans.container,
       el("div", { className: "action-bar" }, [
         el("div", { className: "action-group" }, [
@@ -1808,15 +1840,24 @@
             className: "btn btn-primary",
             text: "Submit decision",
             onClick: function () {
-              if (!ans.getText().trim()) {
+              var customText = ans.getText().trim();
+              if (!selectedOption && !customText) {
                 showToast("Pick an option or enter your decision first.", true);
                 ans.textarea.focus();
                 return;
               }
               runTaskAction(async function () {
+                var payload = selectedOption
+                  ? {
+                      text: selectedOption,
+                      selected_option: selectedOption,
+                      reason: reasonArea.value.trim(),
+                      skip: false
+                    }
+                  : { text: customText, skip: false };
                 var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
                   method: "POST",
-                  json: { text: ans.getText(), skip: false }
+                  json: payload
                 });
                 setTask(updated);
                 loadSkills({ silent: true });

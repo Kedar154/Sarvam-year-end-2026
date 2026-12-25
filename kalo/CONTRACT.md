@@ -364,7 +364,7 @@ Each is either `null` or a Skill Object snapshot for `task.skill`.
 | `GET` | `/tasks/{id}` | - | Task JSON (404 if missing or other user) |
 | `POST` | `/tasks/{id}/skill` | `{"skill": str}` | Task JSON |
 | `POST` | `/tasks/{id}/rating` | `{"level": 1\|2\|3}` | Task JSON |
-| `POST` | `/tasks/{id}/answer` | `{"text": str, "skip": bool, "fill_gaps": bool}` | Task JSON |
+| `POST` | `/tasks/{id}/answer` | `{"text": str, "skip": bool, "fill_gaps": bool, "selected_option": str\|null, "reason": str\|null}` | Task JSON (in `assist`, `selected_option` alone adds NO evidence; only `reason` is scored) |
 | `POST` | `/tasks/{id}/mode` | `{"mode": "direct"\|"assist"\|"lead", "just_do_it": bool, "confirm_high_risk": bool}` | Task JSON (409 `confirmation_required` if forcing `assist`/`lead` on high risk without confirm) |
 | `POST` | `/tasks/{id}/deadline` | `{"hours_left": float\|null}` | Task JSON (saves deadline and re-runs rules with NO model call) |
 | `POST` | `/tasks/{id}/approve` | `{"approved": bool}` | Task JSON (approve or reject an `awaiting_approval` high-risk result) |

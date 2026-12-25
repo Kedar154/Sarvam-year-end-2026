@@ -370,6 +370,50 @@ class Store:
         finally:
             conn.close()
 
+    def fail_stale_running_demo_tasks(self, max_age_seconds: int = 180) -> int:
+        """Mark any demo task stuck in 'running' past max_age_seconds as failed."""
+        now = utc_now()
+        cutoff_iso = format_utc(now - timedelta(seconds=max_age_seconds))
+        now_iso = format_utc(now)
+        conn = self._connect()
+        try:
+            cur = conn.execute(
+                "UPDATE tasks SET state = 'failed', error = ?, updated_at = ? "
+                "WHERE state = 'running' AND COALESCE(runner, 'demo') = 'demo' AND updated_at < ?",
+                ("Task timed out after 3 minutes while running. Click Retry to run again.", now_iso, cutoff_iso),
+            )
+            conn.commit()
+            return cur.rowcount
+        finally:
+            conn.close()
+
+    def fail_task_if_stale_running(self, user_id: str, task_id: str, max_age_seconds: int = 180) -> dict[str, Any] | None:
+        now = utc_now()
+        cutoff_iso = format_utc(now - timedelta(seconds=max_age_seconds))
+        now_iso = format_utc(now)
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE tasks SET state = 'failed', error = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ? AND state = 'running' "
+                "AND COALESCE(runner, 'demo') = 'demo' AND updated_at < ?",
+                (
+                    "Task timed out after 3 minutes while running. Click Retry to run again.",
+                    now_iso,
+                    task_id,
+                    user_id,
+                    cutoff_iso,
+                ),
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE id = ? AND user_id = ?",
+                (task_id, user_id),
+            ).fetchone()
+            return _deserialize_task(row) if row is not None else None
+        finally:
+            conn.close()
+
     # ------------------------------------------------------------------
     # Skills & Evidence
     # ------------------------------------------------------------------
