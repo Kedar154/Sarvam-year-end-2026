@@ -1117,6 +1117,42 @@ a:hover {
   margin-top: 12px;
 }
 
+.progress-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border: 2px solid rgb(var(--w-ink));
+  border-radius: 10px;
+  background: rgb(var(--w-aqua));
+  color: rgb(var(--w-strong));
+  font-weight: 700;
+  box-shadow: 0 3px 0 rgb(var(--w-ink));
+}
+
+.progress-spinner {
+  width: 16px;
+  height: 16px;
+  border: 3px solid rgb(var(--w-line));
+  border-top-color: rgb(var(--w-action));
+  border-radius: 50%;
+  flex-shrink: 0;
+  animation: kalo-spin 0.8s linear infinite;
+}
+
+@keyframes kalo-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-spinner {
+    animation: none;
+  }
+}
+
 .switch-label {
   display: inline-flex;
   align-items: center;

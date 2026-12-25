@@ -107,7 +107,7 @@ FRONTEND_LOG="${LOG_DIR}/loka-frontend.log"
 KALO_LOG="${LOG_DIR}/kalo.log"
 
 echo "==> Starting loka-api on http://127.0.0.1:8081"
-DATABASE_URL="postgres://localhost/loka" \
+DATABASE_URL="postgres:///loka?host=/var/run/postgresql&user=$(id -un)" \
 AUTH_DISABLED=true \
 API_BIND_HOST=127.0.0.1 \
 PORT=8081 \

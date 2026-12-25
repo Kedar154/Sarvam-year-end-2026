@@ -1,6 +1,7 @@
 """Task flow state machine, reason templates, brief builder, and sample profiles."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 
@@ -1070,7 +1071,14 @@ class FlowService:
         )
 
         runner = self._get_runner()
-        run_res = await runner.start(current, brief)
+        precomputed_explain: dict[str, Any] | None = None
+        if getattr(runner, "name", "") == "demo" and not bool(current.get("high_risk")):
+            run_res, precomputed_explain = await asyncio.gather(
+                runner.start(current, brief),
+                self._explain_prompt(sid, current["text"], brief[:400]),
+            )
+        else:
+            run_res = await runner.start(current, brief)
 
         if not run_res.ok:
             if run_res.runner_status == "not_connected":
@@ -1144,7 +1152,9 @@ class FlowService:
         if isinstance(run_res.result, dict):
             result_summary = str(run_res.result.get("explanation") or run_res.result.get("filename") or "")
 
-        explain_prompt = await self._explain_prompt(sid, current["text"], result_summary)
+        explain_prompt = precomputed_explain if precomputed_explain is not None else await self._explain_prompt(
+            sid, current["text"], result_summary
+        )
         updated = self.store.update_task(
             user_id,
             task_id,
@@ -1320,21 +1330,35 @@ class FlowService:
 
             if clean_option:
                 decision_text = clean_option if not clean_reason else f"{clean_option}\nReason: {clean_reason}"
+                brief = build_brief("assist", row["text"], decision_text=decision_text, high_risk=bool(row.get("high_risk")))
                 score = None
                 notice = row.get("notice")
                 if clean_reason:
                     question = str(prompt.get("question") or "")
                     expected = str(prompt.get("expected_key_point") or "")
-                    try:
-                        score = await sarvam_prism.score_answer(
-                            question,
-                            expected,
-                            clean_reason,
-                            settings=self.settings,
-                            usage_hook=self._usage_hook,
-                        )
-                    except Exception:
-                        score = None
+
+                    async def _safe_score() -> float | None:
+                        try:
+                            return await sarvam_prism.score_answer(
+                                question,
+                                expected,
+                                clean_reason,
+                                settings=self.settings,
+                                usage_hook=self._usage_hook,
+                            )
+                        except Exception:
+                            return None
+
+                    draft_dialogue = _append_dialogue(dialogue, "user", "assist", decision_text, score=None)
+                    score, _ = await asyncio.gather(
+                        _safe_score(),
+                        self._execute_runner(
+                            user_id,
+                            row,
+                            brief,
+                            extra_updates={"dialogue": draft_dialogue, "notice": notice},
+                        ),
+                    )
                     if score is None:
                         notice = UNSCORED_NOTICE
                     elif sid != "other":
@@ -1347,8 +1371,15 @@ class FlowService:
                             task_id=task_id,
                             note="assist_decision_reason",
                         )
-                dialogue = _append_dialogue(dialogue, "user", "assist", decision_text, score=score)
-                brief = build_brief("assist", row["text"], decision_text=decision_text, high_risk=bool(row.get("high_risk")))
+                    final_dialogue = _append_dialogue(dialogue, "user", "assist", decision_text, score=score)
+                    updated = self.store.update_task(
+                        user_id,
+                        task_id,
+                        {"dialogue": final_dialogue, "notice": notice},
+                    )
+                    return self.format_task(user_id, updated)
+
+                dialogue = _append_dialogue(dialogue, "user", "assist", decision_text, score=None)
                 return await self._execute_runner(
                     user_id,
                     row,

@@ -16,7 +16,7 @@ from sarvam.client import UsageHook, is_mock, post_json
 CHAT_PATH = "/v2/chat/completions"
 DEFAULT_COACH_MODEL = "sarvam-105b"
 DEFAULT_FALLBACK_CODE_MODEL = "deepseekv4.1-flash-1017"
-COACH_MAX_TOKENS = 1024
+COACH_MAX_TOKENS = 2560
 CODE_MAX_TOKENS = 4096
 CODE_PREVIEW_LABEL = "code preview, not executed"
 

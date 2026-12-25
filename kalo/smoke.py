@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import os
 import struct
-import sys
 import time
 import zlib
 
@@ -18,15 +17,56 @@ from sarvam.docs import parse_document
 from sarvam.prism import tag_and_risk
 from sarvam.speech import speak_text, transcribe_audio
 
+_FONT_5X7: dict[str, tuple[str, ...]] = {
+    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "C": (".####", "#....", "#....", "#....", "#....", "#....", ".####"),
+    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "K": ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
+    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "0": (".###.", "#..##", "#.#.#", "#.#.#", "##..#", "#...#", ".###."),
+    "2": (".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"),
+    "6": (".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."),
+    " ": (".....", ".....", ".....", ".....", ".....", ".....", "....."),
+}
 
-def _make_tiny_png(width: int = 8, height: int = 8) -> bytes:
-    """Create a valid minimal RGB PNG using stdlib only (no PIL required)."""
+
+def _make_text_png(text: str = "KALO CACHE 2026", scale: int = 8, padding: int = 32) -> bytes:
+    """Render readable black uppercase/digit text on white background as a valid RGB PNG."""
+    upper = text.upper()
+    glyph_w, glyph_h, gap = 5, 7, 2
+    chars = [ch for ch in upper if ch in _FONT_5X7]
+    if not chars:
+        chars = ["K"]
+
+    width = padding * 2 + (len(chars) * (glyph_w + gap) - gap) * scale
+    height = padding * 2 + glyph_h * scale
+    pixels = bytearray([255] * (width * height * 3))
+
+    for ci, ch in enumerate(chars):
+        glyph = _FONT_5X7[ch]
+        ox = padding + ci * (glyph_w + gap) * scale
+        for ry, row in enumerate(glyph):
+            for rx, cell in enumerate(row):
+                if cell != "#":
+                    continue
+                for sy in range(scale):
+                    py = padding + ry * scale + sy
+                    row_off = py * width * 3
+                    for sx in range(scale):
+                        px = ox + rx * scale + sx
+                        off = row_off + px * 3
+                        pixels[off] = 0
+                        pixels[off + 1] = 0
+                        pixels[off + 2] = 0
 
     def _chunk(chunk_type: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
 
-    raw_rows = b"".join(b"\x00" + b"\xff\xff\xff" * width for _ in range(height))
+    stride = width * 3
+    raw_rows = b"".join(b"\x00" + bytes(pixels[y * stride : (y + 1) * stride]) for y in range(height))
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return (
         b"\x89PNG\r\n\x1a\n"
@@ -37,7 +77,6 @@ def _make_tiny_png(width: int = 8, height: int = 8) -> bytes:
 
 
 async def _run_smoke() -> int:
-    # Ensure live mode for smoke testing.
     os.environ["KALO_MOCK"] = "0"
     os.environ["KALO_MOCK_PRISM_FAIL"] = "0"
     cfg = get_settings(reload_env=True)
@@ -133,23 +172,29 @@ async def _run_smoke() -> int:
     else:
         record("saaras-stt", False, 0, "skipped_no_tts_audio")
 
-    # 6. Document AI using minimal generated PNG
-    png_bytes = _make_tiny_png()
+    # 6. Document AI using readable bitmap-font text PNG
+    expected_words = ("kalo", "cache")
+    png_bytes = _make_text_png("KALO CACHE 2026")
     t0 = time.monotonic()
     doc_res = await parse_document(
         png_bytes,
-        "smoke.png",
+        "smoke_text.png",
         content_type="image/png",
         language="en-IN",
         settings=cfg,
     )
     ms = int((time.monotonic() - t0) * 1000)
-    record(
-        "doc-ai",
-        doc_res.ok,
-        ms,
-        f"chars={len(doc_res.text)}, thin={doc_res.thin}" if doc_res.ok else (doc_res.error or "error"),
-    )
+    text_low = (doc_res.text or "").lower()
+    matched = [w for w in expected_words if w in text_low]
+    doc_ok = doc_res.ok and bool(doc_res.text.strip()) and len(matched) == len(expected_words)
+    if not doc_res.ok:
+        detail = doc_res.error or "error"
+    elif doc_ok:
+        detail = f"chars={len(doc_res.text)}, matched={','.join(matched)}"
+    else:
+        snippet = " ".join((doc_res.text or "").split())[:60]
+        detail = f"missing_expected_text chars={len(doc_res.text)} matched={','.join(matched) or 'none'} text={snippet!r}"
+    record("doc-ai", doc_ok, ms, detail)
 
     return 1 if failures else 0
 

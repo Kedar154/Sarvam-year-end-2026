@@ -315,7 +315,7 @@ async def test_chat_json_validation_retry_and_fallback():
     assert len(bodies) == 2
     assert bodies[0]["model"] == "sarvam-105b"
     assert bodies[0]["reasoning_effort"] == "low"
-    assert bodies[0]["max_tokens"] == 1024
+    assert bodies[0]["max_tokens"] == 2560
     assert res.fallback is False and res.mock is False
     assert res.question == "Why invalidate on write?"
 

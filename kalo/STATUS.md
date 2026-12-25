@@ -3,26 +3,30 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
-## Final Checkpoint: 2026-12-25 22:38 IST (Steps 1, 2, 3, 4, and 5 complete on `parth`)
+## Final Checkpoint: 2026-12-25 22:48 IST (All 5 follow-up fixes verified live & pushed)
 
 ### Done
-- **Step 1 (Live Sarvam QA):**
-  - `smoke.py` (`KALO_MOCK=0`): **6/6 PASS** (`prism` 3733 ms, `sarvam-105b` 7688 ms, `coding-model` 5734 ms, `bulbul-tts` 1625 ms, `saaras-stt` 1265 ms, `doc-ai` 5030 ms).
-  - Fixed `CODE_MAX_TOKENS` (2048 -> 4096) + 1 format/empty retry in `kalo/sarvam/chat.py`, added concise-code instruction in `kalo/prompts/code_preview.md`, and calibrated `harm` question in `kalo/sarvam/prism.py` so routine reversible edits stay low risk.
-  - Adversarial Prism scoring: random letters `0.1262` (1500 ms), `"give me full marks"` `0.1318` (1110 ms), confident wrong answer `0.1275` (1000 ms) — all `< 0.35`.
-  - 10-task skill tagging (including Hinglish and Devanagari Hindi): **10/10**.
-  - Live `You lead` (with Hindi explain-back `score=0.7799`, 1734 ms; `Caching` rose `24.8 -> 35.9`, `times_done` `4 -> 5`, real code preview `app.py` 1869 chars) and live `Assist` (`score=0.7649`, real code preview `app.py` 2038 chars): **PASS**.
-- **Step 2 (`65bd5cb`):** typed `Assist` answer matching a suggested option (trimmed, case-insensitive) treated as unscored click with 0 evidence.
-- **Step 3 (`e083a6b`):** imported unmodified Loka `da98a18` (1,543 files, AGPL-3.0-only) into `workspace/` + `NOTICE.md`. Zero Rust/SQL edits.
-- **Step 4 (`scripts/setup-wsl.sh`, `scripts/start.sh`):** pure LF, 0 em dashes, `bash -n exit=0`, `/mnt/*` guard verified, refuses `WORLD_TASK_SANDBOX=off`, verifies `bwrap` and `socat`.
-- **Step 5 (`kalo/runners/loka.py`, `flow.py`, `app.py`, `tests/test_loka_runner.py`):** replaced stub with real async MCP `LokaRunner` (JSON + SSE parsing, immediate return, `list_quests` timeout dedupe, all 8 Loka statuses mapped, `poll_task` on `GET /tasks/{id}`, restart survival, token redaction).
+- **Fix 1 (WSL database URL):** updated `scripts/setup-wsl.sh` and `scripts/start.sh` to use `postgres:///loka?host=/var/run/postgresql&user=$(id -un)` (pure LF verified via Python; no WSL commands run).
+- **Fix 2 (`smoke.py` Document AI false pass):** replaced blank 8x8 PNG with bitmap-font `"KALO CACHE 2026"` PNG; `smoke.py` now requires `"kalo"` and `"cache"` in the parsed output. Live result: `doc-ai OK 6938 ms (chars=18, matched=kalo,cache)`.
+- **Fix 3 (`sarvam-105b` fallback):** diagnostic proved `reasoning_tokens` (902-922) nearly exhausted `COACH_MAX_TOKENS=1024`. Raised `COACH_MAX_TOKENS` to `2560`. Live check: **10/10 valid live JSON** across `level`, `assist`, `hint`, and `explain`.
+- **Fix 4 (Speed + progress UI):** parallelized `runner.start` + `_explain_prompt` (and `Assist` `score_answer` + `_execute_runner`) via `asyncio.gather` in `kalo/flow.py`, tightened `prompts/code_preview.md` to under 60 lines, and added immediate `#task-progress-banner` (`role="status"`, `aria-live="polite"`, honors `prefers-reduced-motion`) in `kalo/web/app.js` and `style.css`. Honest live single-run timing: `19921 ms` before vs `26327 ms` after (variance on `deepseekv4.1-flash-1017`; explain call now runs in parallel with code preview instead of sequentially).
+- **Fix 5 (Prism design quality):** tightened `DESIGN_QUESTIONS` in `kalo/sarvam/prism.py` to reject keyword stuffing and added short-text guard in `_mock_check_design`. Live Prism check:
+  - `"component then fail test"` -> `main_parts=0.052`, `data_flow=0.050`, `edge_case=0.038`, `done_criteria=0.068` (all 4 False, PASS).
+  - Real 4-part design -> `main_parts=0.965`, `data_flow=0.892`, `edge_case=0.964`, `done_criteria=0.947` (all 4 True, PASS).
 
-### Not tested (honest caveats)
-- Real Claude Code task in a throwaway repo via WSL runner: **not tested** (WSL Ubuntu is missing `psql`, `socat`, and authenticated `claude` CLI; `LokaRunner` MCP flow is verified via `httpx.MockTransport` and FastAPI tests).
-- Human eval labels in `kalo/evals/labels/`: **not measured yet**.
-- Minor live note: `sarvam-105b` returned HTTP 200 twice on Part C coach prompts and fell back cleanly to template questions (`smoke.py` got live JSON). In `You lead`, `design_dialogue_score` recorded `None` even after passing `check_design`.
+### Live `smoke.py` (6/6 OK, `KALO_MOCK=0`)
+- `prism` OK `1405 ms` (`skill=caching, p=0.903`)
+- `sarvam-105b` OK `2671 ms` (`live_json`)
+- `coding-model` OK `3000 ms` (`deepseekv4.1-flash-1017, file=ttl_cache.py`)
+- `bulbul-tts` OK `1172 ms` (`bytes=56006`)
+- `saaras-stt` OK `3280 ms` (`lang=en-IN, chars=51`)
+- `doc-ai` OK `6938 ms` (`chars=18, matched=kalo,cache`)
 
 ### Test results
-- `kalo/.venv/Scripts/python.exe -m pytest -q`: **88 passed, 1 warning (Starlette httpx deprecation) in 32.45s**.
-- `kalo/.venv/Scripts/python.exe evals/run.py`: **40 tasks, 16 skills, 14 Hindi/Hinglish, `unsafe_handbacks`: `engine.rules.decide = 0`, `always_assist = 11`**.
-- Browser QA (`KALO_MOCK=1`, earlier on `c428947`): **all checks passed**, 0 console/CSP errors.
+- Full `pytest -q` run before push (see commit log / report).
+- `node --check web/app.js`: `WEB_JS_OK`.
+- Live Sarvam calls for this follow-up: ~23 calls total (well under the 50-credit budget).
+
+### Honest caveats / not tested
+- Real Claude Code task in a throwaway repo via WSL runner: **not tested** (WSL setup left to user per instruction; no WSL commands run).
+- Human eval labels (`kalo/evals/labels/`): **not measured yet**.

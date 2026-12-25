@@ -121,8 +121,9 @@ else
   echo "  Database 'loka' already exists."
 fi
 
-if ! psql "postgres://localhost/loka" -tAc "SELECT 1" >/dev/null 2>&1; then
-  echo "  Note: Could not connect to postgres://localhost/loka without credentials."
+DB_URL="postgres:///loka?host=/var/run/postgresql&user=$(id -un)"
+if ! psql "$DB_URL" -tAc "SELECT 1" >/dev/null 2>&1; then
+  echo "  Note: Could not connect to $DB_URL without credentials."
   echo "  Check your PostgreSQL pg_hba.conf / password setup if start.sh cannot connect."
 fi
 

@@ -1101,12 +1101,43 @@
     }
   }
 
-  async function runTaskAction(fn) {
+  function showProgressBanner(message) {
+    var existing = byId("task-progress-banner");
+    var root = byId("current-task-root");
+    if (!message) {
+      if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+      }
+      return;
+    }
+    if (!existing) {
+      existing = el("div", {
+        id: "task-progress-banner",
+        className: "progress-banner",
+        role: "status",
+        "aria-live": "polite"
+      }, [
+        el("span", { className: "progress-spinner", "aria-hidden": "true" }),
+        el("span", { id: "task-progress-text", text: message })
+      ]);
+      if (root) {
+        root.insertBefore(existing, root.firstChild);
+      }
+    } else {
+      var label = byId("task-progress-text");
+      if (label) {
+        label.textContent = message;
+      }
+    }
+  }
+
+  async function runTaskAction(fn, progressMessage) {
     if (appState.busy) {
       return;
     }
     appState.busy = true;
     appState.taskError = "";
+    showProgressBanner(progressMessage || "Working on it...");
     try {
       await fn();
     } catch (err) {
@@ -1115,6 +1146,7 @@
       renderCurrentTask();
     } finally {
       appState.busy = false;
+      showProgressBanner("");
     }
   }
 
@@ -1492,7 +1524,7 @@
                 });
                 setTask(updated);
                 loadSkills({ silent: true });
-              });
+              }, "Recording decision and generating code preview...");
             }
           }),
           el("button", {
@@ -1783,7 +1815,7 @@
                 if (updated.state === "explain" || updated.state === "done" || updated.state === "awaiting_approval") {
                   loadSkills({ silent: true });
                 }
-              });
+              }, "Starting task and generating preview...");
             }
           }),
           buildJustDoItButton(task)
@@ -1895,7 +1927,7 @@
                 });
                 setTask(updated);
                 loadSkills({ silent: true });
-              });
+              }, "Recording decision and generating code preview...");
             }
           }),
           el("button", {
@@ -2002,7 +2034,7 @@
                 });
                 setTask(updated);
                 loadSkills({ silent: true });
-              });
+              }, "Recording decision and generating code preview...");
             }
           }),
           fillGapsBtn

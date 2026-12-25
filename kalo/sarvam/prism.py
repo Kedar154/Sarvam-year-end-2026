@@ -50,34 +50,46 @@ SCORE_CRITERIA: list[str] = [
 DESIGN_QUESTIONS: dict[str, dict[str, Any]] = {
     "main_parts": {
         "type": "noul",
-        "instructions": "Does the user's design name the main components, files, or parts needed for this task?",
+        "instructions": (
+            "Does the user's design concretely describe the actual components, modules, or data stores "
+            "for THIS specific task (not just generic words like 'component' or 'module')?"
+        ),
         "criteria": {
-            "true": "The main parts or components are clearly named",
-            "false": "The main parts are missing or too vague to build from",
+            "true": "Specific, task-relevant parts or components are concretely named with a role (e.g., Redis cache keyed by product ID alongside the DB query)",
+            "false": "Only vague buzzwords, keyword stuffing (like 'component'), or missing parts",
         },
     },
     "data_flow": {
         "type": "noul",
-        "instructions": "Does the user's design explain how data moves between the parts from input to output?",
+        "instructions": (
+            "Does the user's design clearly explain the concrete step-by-step data flow from request "
+            "to response for THIS task (not just connector words like 'then' or 'flow')?"
+        ),
         "criteria": {
-            "true": "The step-by-step data flow or interaction is explained",
-            "false": "It is unclear how data flows or connects between parts",
+            "true": "Explains specific steps of how data moves between the named parts (e.g., check cache, on hit return, on miss query DB and store with TTL)",
+            "false": "Only generic words like 'then' or 'flow', or no concrete end-to-end steps",
         },
     },
     "edge_case": {
         "type": "noul",
-        "instructions": "Does the user's design mention at least one edge case, failure mode, or invalid input?",
+        "instructions": (
+            "Does the user's design describe a concrete edge case, failure mode, or invalid input "
+            "specific to THIS task AND how to handle it (not just saying 'fail' or 'error')?"
+        ),
         "criteria": {
-            "true": "At least one realistic edge case or failure case is identified",
-            "false": "No edge case or failure mode is mentioned",
+            "true": "Names a real task-specific edge case or failure mode (e.g., stale cached prices, Redis outage, empty result) and mentions handling or impact",
+            "false": "Only mentions a bare word like 'fail', 'edge', or 'error' with no real scenario",
         },
     },
     "done_criteria": {
         "type": "noul",
-        "instructions": "Does the user's design describe how to verify the task is done (tests or observable result)?",
+        "instructions": (
+            "Does the user's design state concrete, verifiable completion criteria or specific tests "
+            "for THIS task (not just saying 'test' or 'verify')?"
+        ),
         "criteria": {
-            "true": "Clear completion criteria or verification steps are stated",
-            "false": "No completion criteria or verification plan is stated",
+            "true": "Describes what specifically to test, assert, or measure to know it works (e.g., unit test cache hit/miss and confirm stale entry clears on update)",
+            "false": "Only says a bare word like 'test', 'check', or 'done' with nothing concrete to verify",
         },
     },
 }
@@ -555,11 +567,15 @@ def _mock_score_answer(user_answer: str, cfg: Settings) -> float | None:
 def _mock_check_design(design_text: str, cfg: Settings) -> dict[str, bool] | None:
     if is_mock_prism_fail(cfg):
         return None
-    low = design_text.lower()
-    return {
+    stripped = (design_text or "").strip()
+    low = stripped.lower()
+    checks = {
         group: any(kw in low for kw in keywords)
         for group, keywords in _MOCK_DESIGN_GROUPS.items()
     }
+    if all(checks.values()) and (len(stripped.split()) < 10 or len(stripped) < 55):
+        return {group: False for group in _MOCK_DESIGN_GROUPS}
+    return checks
 
 
 async def tag_and_risk(
