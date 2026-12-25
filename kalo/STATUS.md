@@ -3,7 +3,14 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
-## Final Checkpoint: 2026-12-25 22:48 IST (All 5 follow-up fixes verified live & pushed)
+## Checkpoint: 2026-12-25 22:59 IST (Part A pushed)
+
+### Done (Part A)
+- **Part A (Assist notice overwrite bug):** fixed `kalo/flow.py` `submit_answer` (`collecting` + `assist`, `selected_option` + `reason`) so post-`gather` `update_task` re-reads the latest row and updates only `dialogue`, setting `UNSCORED_NOTICE` only when `score is None` and the runner left no notice.
+- Added 3 tests in `kalo/tests/test_parts_ae.py` covering Loka down, high-risk approval, and unscored notice.
+- Full test suite: `91 passed, 1 warning in 44.46s`.
+
+## Previous Checkpoint: 2026-12-25 22:48 IST (All 5 follow-up fixes verified live & pushed)
 
 ### Done
 - **Fix 1 (WSL database URL):** updated `scripts/setup-wsl.sh` and `scripts/start.sh` to use `postgres:///loka?host=/var/run/postgresql&user=$(id -un)` (pure LF verified via Python; no WSL commands run).

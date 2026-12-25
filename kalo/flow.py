@@ -1356,12 +1356,10 @@ class FlowService:
                             user_id,
                             row,
                             brief,
-                            extra_updates={"dialogue": draft_dialogue, "notice": notice},
+                            extra_updates={"dialogue": draft_dialogue},
                         ),
                     )
-                    if score is None:
-                        notice = UNSCORED_NOTICE
-                    elif sid != "other":
+                    if score is not None and sid != "other":
                         self.store.add_evidence(
                             user_id,
                             sid,
@@ -1371,12 +1369,12 @@ class FlowService:
                             task_id=task_id,
                             note="assist_decision_reason",
                         )
+                    latest = self._require_task(user_id, task_id)
                     final_dialogue = _append_dialogue(dialogue, "user", "assist", decision_text, score=score)
-                    updated = self.store.update_task(
-                        user_id,
-                        task_id,
-                        {"dialogue": final_dialogue, "notice": notice},
-                    )
+                    updates: dict[str, Any] = {"dialogue": final_dialogue}
+                    if score is None and not latest.get("notice"):
+                        updates["notice"] = UNSCORED_NOTICE
+                    updated = self.store.update_task(user_id, task_id, updates)
                     return self.format_task(user_id, updated)
 
                 dialogue = _append_dialogue(dialogue, "user", "assist", decision_text, score=None)
