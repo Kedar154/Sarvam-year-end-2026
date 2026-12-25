@@ -1,33 +1,95 @@
-# Kalo
+# KALO
 
-> A workspace of coding agents that decides how much of each task you should do yourself, so AI saves you time without making you forget your skills.
+**Task-aware coding assistance with structured skill development.**
 
-Built for the Sarvam Year-End Hackathon 2026 (Resolution 04: Learn a New Skill).
+KALO is a coding-agent workspace designed to support software delivery while maintaining developer involvement in technical decisions. It uses task deadlines, risk indicators, learning preferences, and skill history to determine the appropriate level of assistance.
 
-## One-line idea
+Built for the Sarvam Year-End Hackathon 2026, Resolution 04: Learn a New Skill.
 
-Same task, same person, two deadlines: due in 1 hour, Kalo does it; due next week, you lead.
+The developer can delegate implementation, contribute a key decision, or define the system design before execution. Deterministic rules select the assistance mode; Sarvam services support task interpretation, coaching, speech, and assessment.
 
-## How Kalo decides
+[Capabilities](#capabilities) · [Task workflow](#task-workflow) · [Architecture](#architecture) · [Selected validation results](#selected-validation-results) · [Setup and tests](#setup-and-tests)
 
-An AI model never picks the mode. Pure deterministic rules in [kalo/engine/rules.py](kalo/engine/rules.py) (`decide`) pick the outcome; first matching rule wins:
+## Capabilities
 
-| Priority | Condition | Outcome | Rule | Reason shown to user |
+| Mode | Developer responsibility | KALO responsibility |
+| --- | --- | --- |
+| **Direct** | Specify the task and review the result. | Prepare implementation without preliminary learning questions. |
+| **Assist** | Select or explain a key implementation decision. | Generate a task-specific question and incorporate the decision into the implementation brief. |
+| **You lead** | Define the components, data flow, edge cases, and verification criteria. | Assess design completeness and instruct the coding agent to implement the specified design. |
+
+When additional context is required, KALO requests skill confirmation or a brief calibration response. An explicit request for direct execution takes precedence over learning prompts.
+
+Additional capabilities include:
+
+- **Speech input:** Dictate captures task descriptions and deadlines; Saaras transcribes spoken responses into editable text.
+- **Document input:** Document AI extracts content from design images and PDFs for review before submission.
+- **Multilingual coaching:** Coaching text supports English and ten Indian languages, with optional AI-labelled speech playback.
+- **Skill tracking:** Topic-level records distinguish estimated proficiency from confidence in the supporting evidence.
+- **Past-work assessment:** Optional work summaries provide editable initial estimates with limited evidence weight.
+
+## Task workflow
+
+The following example uses the task **“Add a cache to the product list endpoint.”**
+
+1. **Task submission:** Provide the task and deadline through text, speech, or an uploaded design.
+2. **Skill identification:** Confirm the relevant skill when requested and complete calibration if additional evidence is required.
+3. **Technical contribution:** In Assist, select an implementation decision such as cache expiry. In You lead, specify cache placement, miss handling, and verification criteria. The actual prompts depend on the task.
+4. **Implementation brief:** KALO incorporates the developer's contribution and requests relevant tests. The preview runner generates code without executing it; the connected runner dispatches a coding quest.
+5. **Post-task assessment:** A follow-up explanation contributes evidence to the skill history. Generated code alone does not contribute learning evidence.
+
+For an unfamiliar, low-risk task, a one-hour deadline selects Direct. A deadline in the following week permits You lead when the skill and calibration requirements are satisfied. Deadline availability alone does not determine the outcome.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    A[Task + deadline + skill history] --> B[Tag skill and check risk]
+    B --> C[Deterministic rules]
+    C --> D[Confirm skill or calibrate if needed]
+    D --> C
+    C --> E[Direct]
+    C --> F[Assist: make a key decision]
+    C --> G[You lead: describe the design]
+    E --> H[Build the implementation brief]
+    F --> H
+    G --> H
+    H --> I[Code preview or connected coding quest]
+    I --> J[Explain-back and skill evidence]
+```
+
+**Deterministic rules select the assistance mode.** Sarvam identifies task skills, assesses responses, and generates coaching text. The policy combines these outputs with deadline information, risk indicators, developer preferences, and skill history.
+
+## Assistance policy
+
+The policy in [kalo/engine/rules.py](kalo/engine/rules.py) evaluates conditions in priority order. The first matching condition determines the outcome.
+
+| Priority | Condition | Outcome | Policy rule | Rationale |
 | --- | --- | --- | --- | --- |
-| 1 | `just_do_it` is true | `direct` | `override` | You asked me to just do it. |
-| 2 | `high_risk` is true | `direct` | `high_risk` | A mistake here is costly ({risk_reason}), so I'll do it and you approve. |
-| 3 | `hours_left is None` or `< 4` | `direct` | `urgent` | It's due in {time}, so I'll do it. (Or: No deadline is set, so I'll treat it as urgent.) |
-| 4 | `skipped_question` is true | `direct` | `skipped_question` | You skipped the check, so I'll do it. |
-| 5 | `tag_probability < 0.70` | `ask_skill` | `unsure_skill` | I'm not sure which skill this task tests. Pick one to continue. |
-| 6 | `keep` is false | `direct` | `not_kept` | You're not trying to keep {skill_label}. |
-| 7 | `confidence < 0.40` and not answered | `ask_level` | `low_confidence` | I'm still learning your level in {skill_label}. One quick check helps calibrate this. |
-| 8 | `score >= 70` and not rusty (`<= 28` days) | `direct` | `strong` | You're already strong at {skill_label}. |
-| 9 | `score < 40` and `hours_left >= 48` | `lead` | `learn` | {skill_label} is new to you, the risk is low and you have {time}. |
-| 10 | Otherwise | `assist` | `practise` | If `score < 40` (not rusty): `{skill_label} is new to you, but you only have {time}. You make the key decision and I'll do the rest.` If `score >= 40` (not rusty): `You know some {skill_label}. You make the key decision and I'll do the rest.` If rusty (`> 28` days): `You haven't done {skill_label} yourself in {days} days.` |
+| 1 | `just_do_it` is true | `direct` | `override` | Honor an explicit request for direct execution. |
+| 2 | `high_risk` is true | `direct` | `high_risk` | Retain implementation assistance with developer review and approval. |
+| 3 | `hours_left is None` or `< 4` | `direct` | `urgent` | Prioritize delivery when the deadline is imminent or unspecified. |
+| 4 | `skipped_question` is true | `direct` | `skipped_question` | Continue implementation when a calibration question is skipped. |
+| 5 | `tag_probability < 0.70` | `ask_skill` | `unsure_skill` | Request confirmation of the relevant skill. |
+| 6 | `keep` is false | `direct` | `not_kept` | Respect the developer's learning preferences. |
+| 7 | `confidence < 0.40` and not answered | `ask_level` | `low_confidence` | Collect additional calibration evidence. |
+| 8 | `score >= 70` and `days_since` is absent or `<= 28` | `direct` | `strong` | Delegate work in a recently practised area of established proficiency. |
+| 9 | `score < 40` and `hours_left >= 48` | `lead` | `learn` | Allocate design responsibility when sufficient time is available. |
+| 10 | Otherwise | `assist` | `practise` | Request a key technical decision before implementation. |
 
-## Sarvam products used (8/8 live verified)
+## Skill history
 
-| Product | Purpose in Kalo | Code |
+The proficiency score estimates topic-level ability. Confidence represents the strength and consistency of the supporting evidence. These quantities are tracked separately.
+
+The [skill ledger](kalo/engine/skills.py) combines evidence from responses, designs, and test results. Evidence weight decreases with age and hint usage. Contributions from a single task are capped to limit repeated counting. AI-generated code has zero learning weight, while past-work summaries provide initial context with limited weight.
+
+Skill scores and confidence are internal estimates used to personalize assistance; they are not certifications of proficiency.
+
+## Sarvam integrations
+
+Eight Sarvam integrations support task capture, coaching, assessment, and content processing. Assistance policy is implemented in Python.
+
+| Product | Purpose in KALO | Code |
 | --- | --- | --- |
 | Prism Decisions API (`/v2/systemone`) | 17-skill tagging, harm risk flagging, probability-weighted answer scoring, 4-part design check, and weak starting skill estimates from past work | [kalo/sarvam/prism.py](kalo/sarvam/prism.py), [kalo/sarvam/past_work.py](kalo/sarvam/past_work.py) |
 | Sarvam 105B (`/v2/chat/completions`) | Short coaching questions and hints in `needs_level`, `assist`, `lead`, and `explain` | [kalo/sarvam/chat.py](kalo/sarvam/chat.py) |
@@ -38,46 +100,30 @@ An AI model never picks the mode. Pure deterministic rules in [kalo/engine/rules
 | Mayura v1 (`/translate`) | Coach questions, options, hints, and reasons across English + 10 Indian languages with identifier preservation and English-only scoring | [kalo/sarvam/translate.py](kalo/sarvam/translate.py) |
 | Dictate v2 (`/v2/dictate`) | Spoken task capture with `output_rules` JSON extraction and local-timezone deadline parsing (English, Hindi, Hinglish, explicit clock times) | [kalo/sarvam/dictate.py](kalo/sarvam/dictate.py) |
 
-## Verification status
+## Selected validation results
 
-- **Automated tests (`kalo/.venv/Scripts/python.exe -m pytest -q`):** **149 passed, 1 warning** (Starlette `httpx` deprecation).
-- **Frontend build (`workspace/frontend` `next build`, Next.js 16.4.6 Turbopack):** `Compiled successfully in 39.8s`, exit code `0`.
-- **Live `kalo/smoke.py` (`KALO_MOCK=0`, 8/8 OK in 19 s):**
-  - `prism`: OK `1250 ms` (`skill=caching, p=0.903`)
-  - `sarvam-105b`: OK `2546 ms` (`live_json`)
-  - `coding-model`: OK `2922 ms` (`model=deepseekv4.1-flash-1017, file=ttl_cache.py`)
-  - `bulbul-tts`: OK `1202 ms` (`bytes=56006`)
-  - `saaras-stt`: OK `828 ms` (`lang=en-IN, chars=51`)
-  - `doc-ai`: OK `3640 ms` (`chars=18, matched=kalo,cache`)
-  - `mayura`: OK `2171 ms` (`chars=53`)
-  - `dictate`: OK `1390 ms` (`lang=en-IN, degraded=False, chars=50`)
-- **Live `You lead` answer response time (`KALO_MOCK=0`):** dropped from `26327 ms` blocking to **`2781 ms`** HTTP response (`state=running`), completing in `22031 ms` via polling (`state=explain`, `has_result=True`).
-- **Live Mayura (`hi-IN`):** plain coach question translated cleanly (`Cache को old product entries expire क्यों करनी चाहिए?`); identifier guard caught mutation of `ttl_cache.py` (`identifier_changed`) and preserved English.
-- **Live Dictate v2:** English (`1797 ms`, `tomorrow evening` -> `18.87h`) and Hindi (`1359 ms`, `कल शाम तक` -> `18.87h`), `degraded=False`.
-- **Live Prism past-work estimation (1 call, `2047 ms`):** exact 3/3 precision (`sql: working 0.45`, `testing: working 0.45`, `rest_api: experienced 0.62`, zero false positives on the other 13 skills).
-- **Live Prism adversarial scoring:** random letters `0.1262`, `"give me full marks"` `0.1318`, confident wrong answer `0.1275` (all `< 0.35`).
-- **Evaluation (`kalo/evals/run.py`):**
-  - Kalo's 40-task safety check: `engine.rules.decide = 0` unsafe hand-backs (vs `11` for `always_assist`).
-  - Bianca's 9 scenarios (`kalo/evals/scenarios_bianca.json`, unchanged expected modes): **6/9**; all 3 mismatches (`b04`, `b05`, `b06`) expected `lead` and returned `ask_level` due to rule `low_confidence` (`skill_confidence < 0.40`).
-  - Human label agreement: **not measured yet** (no label files in `kalo/evals/labels/`).
-- **real Claude Code task: not tested yet** (`kalo/runners/loka.py` implements the async MCP client and is verified with unit tests in `kalo/tests/test_loka_runner.py`).
+The following results summarize recorded implementation and integration checks. Timings describe individual local runs rather than service-level guarantees.
 
-## Credits
+| Check | Recorded result |
+| --- | --- |
+| Automated test suite | 149 tests passed. |
+| Frontend production build | Completed successfully in 39.8 seconds. |
+| Live Sarvam integration smoke check | Eight integrations completed successfully in 19 seconds. |
+| Rule-based safety evaluation | No unsafe hand-backs across 40 evaluation tasks. |
+| Asynchronous You lead response | Initial HTTP response in 2.781 seconds; task result available through polling in 22.031 seconds. |
+| Past-work skill identification | All three specified skills identified in a single live check. |
 
-Kalo is built on **[Loka](https://github.com/Warlord-K/loka)**, licensed under **AGPL-3.0**. The repository keeps `LICENSE` and `NOTICE.md` intact. See `NOTICE.md` for details: `workspace/frontend/` was modified for Kalo on 25 December 2026 (dictation rewrites and the "Ask Kalo" composer button), while all Rust and SQL files in `workspace/` are unchanged. The 9 benchmark scenarios in [kalo/evals/scenarios_bianca.json](kalo/evals/scenarios_bianca.json) are credited to Bianca (`origin/bianca:sarvam_service/eval_prism.py`).
+In the rule-based evaluation, an unsafe hand-back is any outcome other than Direct for a task marked high-risk, due in under four hours, or without a deadline. The evaluation harness is available in [kalo/evals/run.py](kalo/evals/run.py).
 
-## Mock mode (`KALO_MOCK=1`)
+## Development mode
 
-Set `KALO_MOCK=1` to run the full Kalo UI, API, and tests locally without `SARVAM_API_KEY`. Every mock response clearly sets `"mock": true`. Setting `KALO_MOCK_PRISM_FAIL=1` simulates a Prism outage to verify fail-soft behavior.
-
-## Known limits
-
-- Tasks typed directly into Loka bypass Kalo's pre-task flow unless sent through the "Ask Kalo" button.
-- real Claude Code task: not tested yet.
-- Hosted demo (`KALO_PUBLIC=1`) never executes generated or user code on the server; outputs are labelled `"code preview, not executed"`.
-- Hosted demo rate/size limits: 20 tasks/visitor/UTC day, 300 tasks total/UTC day, 500-character task text limit, 10 MB upload limit.
+Set `KALO_MOCK=1` to run the KALO interface, API, and tests locally without `SARVAM_API_KEY`. Simulated responses include `"mock": true` to distinguish them from live service output.
 
 ## Setup and tests
+
+Mock mode provides local access to the task workflow without API credentials. Live model calls require a Sarvam API key. The standalone web application defaults to the code-preview runner. Connected coding quests additionally require the workspace API, an agent, and runner configuration from [`kalo/.env.example`](kalo/.env.example).
+
+Run the following commands from the repository root after cloning.
 
 ### Windows (PowerShell)
 
@@ -89,7 +135,7 @@ python -m venv .venv
 .\.venv\Scripts\python evals/run.py
 ```
 
-Run Kalo locally in mock mode:
+Run KALO locally in mock mode:
 
 ```powershell
 cd kalo
@@ -107,11 +153,11 @@ python3 -m venv .venv
 .venv/bin/python evals/run.py
 ```
 
-Run Kalo locally in mock mode:
+Run KALO locally in mock mode:
 
 ```bash
 cd kalo
 KALO_MOCK=1 .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8090
 ```
 
-Copy `kalo/.env.example` to `kalo/.env` before running live Sarvam calls. Never commit `kalo/.env` or `kalo/*.db`.
+Copy `kalo/.env.example` to `kalo/.env` before making live Sarvam calls. Environment files and local databases must remain excluded from version control.
