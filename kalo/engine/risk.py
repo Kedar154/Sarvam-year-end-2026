@@ -11,7 +11,7 @@ RISK_SIGNAL_RE = re.compile(
 )
 
 DROP_TABLE_RE = re.compile(
-    r"(?<![a-z0-9])drop\b[^.\n]{0,40}\btable(?![a-z0-9])",
+    r"(?<![a-z0-9])drop(?![a-z0-9])[^.\n]{0,40}(?<![a-z0-9])table(?![a-z0-9])",
     re.IGNORECASE,
 )
 

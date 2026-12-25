@@ -228,11 +228,25 @@
     return d + (d === 1 ? " day ago" : " days ago");
   }
 
-  function formatRuleName(rule) {
-    if (!rule) {
-      return "rule";
+  function confidenceBand(conf) {
+    var c = Number(conf || 0);
+    if (c < 0.4) {
+      return "Low";
     }
-    return "rule: " + String(rule).replace(/_/g, " ");
+    if (c < 0.7) {
+      return "Medium";
+    }
+    return "High";
+  }
+
+  function skillHasEvidence(sk) {
+    if (!sk) {
+      return false;
+    }
+    if (typeof sk.has_evidence === "boolean") {
+      return sk.has_evidence;
+    }
+    return Number(sk.times_done || 0) > 0 || Number(sk.confidence || 0) > 0;
   }
 
   function safeStorageGet(key) {
@@ -595,6 +609,52 @@
     return track;
   }
 
+  function renderSkillCard(sk) {
+    var hasEv = skillHasEvidence(sk);
+    var lowConf = Boolean(sk.low_confidence || Number(sk.confidence || 0) < 0.4);
+    var switchId = "keep-" + sk.skill;
+    var switchInput = el("input", {
+      type: "checkbox",
+      id: switchId,
+      className: "switch-input",
+      role: "switch",
+      checked: Boolean(sk.keep),
+      "aria-label": "Keep " + sk.label + " sharp",
+      onChange: function () {
+        toggleSkillKeep(sk.skill, switchInput.checked, switchInput);
+      }
+    });
+
+    var badges = el("div", { className: "meta-row" });
+    if (sk.rusty) {
+      badges.appendChild(el("span", { className: "pill pill-warn", text: "Rusty" }));
+    }
+    if (!sk.keep) {
+      badges.appendChild(el("span", { className: "pill pill-sand", text: "Keep off" }));
+    }
+
+    return el("article", { className: "skill-card" }, [
+      el("div", { className: "skill-card-top" }, [
+        el("div", { className: "stack-sm" }, [
+          el("h3", { className: "skill-name", text: sk.label }),
+          badges
+        ]),
+        el("label", { className: "switch-label", for: switchId }, [
+          switchInput,
+          el("span", { text: "Keep sharp" })
+        ])
+      ]),
+      createSkillBar(sk, sk.label + " skill score"),
+      el("div", { className: "skill-stats" }, [
+        el("span", { text: hasEv ? ("Score: " + Math.round(Number(sk.score || 0)) + "/100") : "Not rated yet" }),
+        el("span", { text: "Confidence: " + confidenceBand(sk.confidence) }),
+        el("span", { text: "Done: " + Number(sk.times_done || 0) }),
+        el("span", { text: "Last: " + formatDaysSince(sk.days_since) })
+      ]),
+      lowConf ? el("p", { className: "low-conf-note", text: "still learning about you" }) : null
+    ]);
+  }
+
   function renderSkills() {
     var root = byId("skills-root");
     if (!root) {
@@ -608,51 +668,30 @@
       return;
     }
 
-    appState.skills.forEach(function (sk) {
-      var lowConf = Boolean(sk.low_confidence || Number(sk.confidence || 0) < 0.4);
-      var switchId = "keep-" + sk.skill;
-      var switchInput = el("input", {
-        type: "checkbox",
-        id: switchId,
-        className: "switch-input",
-        role: "switch",
-        checked: Boolean(sk.keep),
-        "aria-label": "Keep " + sk.label + " sharp",
-        onChange: function () {
-          toggleSkillKeep(sk.skill, switchInput.checked, switchInput);
-        }
-      });
+    var used = appState.skills.filter(function (sk) { return skillHasEvidence(sk); });
+    var unused = appState.skills.filter(function (sk) { return !skillHasEvidence(sk); });
 
-      var badges = el("div", { className: "meta-row" });
-      if (sk.rusty) {
-        badges.appendChild(el("span", { className: "pill pill-warn", text: "Rusty" }));
-      }
-      if (!sk.keep) {
-        badges.appendChild(el("span", { className: "pill pill-sand", text: "Keep off" }));
-      }
-
-      var card = el("article", { className: "skill-card" }, [
-        el("div", { className: "skill-card-top" }, [
-          el("div", { className: "stack-sm" }, [
-            el("h3", { className: "skill-name", text: sk.label }),
-            badges
-          ]),
-          el("label", { className: "switch-label", for: switchId }, [
-            switchInput,
-            el("span", { text: "Keep sharp" })
-          ])
-        ]),
-        createSkillBar(sk, sk.label + " skill score"),
-        el("div", { className: "skill-stats" }, [
-          el("span", { text: "Score: " + Math.round(Number(sk.score || 0)) + "/100" }),
-          el("span", { text: "Conf: " + Number(sk.confidence || 0).toFixed(2) }),
-          el("span", { text: "Done: " + Number(sk.times_done || 0) }),
-          el("span", { text: "Last: " + formatDaysSince(sk.days_since) })
-        ]),
-        lowConf ? el("p", { className: "low-conf-note", text: "still learning about you" }) : null
-      ]);
-      root.appendChild(card);
+    used.forEach(function (sk) {
+      root.appendChild(renderSkillCard(sk));
     });
+
+    if (unused.length) {
+      var grid = el("div", { className: "skills-grid-inner" });
+      unused.forEach(function (sk) {
+        grid.appendChild(renderSkillCard(sk));
+      });
+      var details = el("details", { className: "unused-skills-group" }, [
+        el("summary", {
+          className: "unused-skills-summary",
+          text: "Other skills not rated yet (" + unused.length + ")"
+        }),
+        grid
+      ]);
+      if (!used.length) {
+        details.open = true;
+      }
+      root.appendChild(details);
+    }
   }
 
   function pickAudioMimeType() {
@@ -1038,10 +1077,6 @@
     if (headline) {
       headline.textContent = modeLabel(displayMode);
     }
-    var rulePill = byId("decision-rule-pill");
-    if (rulePill) {
-      rulePill.textContent = formatRuleName(active.rule || task.rule);
-    }
     var reasonNode = byId("decision-reason-text");
     if (reasonNode) {
       reasonNode.textContent = active.reason || task.reason || "";
@@ -1278,9 +1313,6 @@
     }
     if (task.high_risk) {
       badges.push(el("span", { className: "pill pill-rose", text: "High risk" }));
-    }
-    if (task.rule) {
-      badges.push(el("span", { className: "pill", text: formatRuleName(task.rule) }));
     }
     return el("div", { className: "card card-compact stack-sm" }, [
       el("div", { className: "task-summary-bar" }, [
@@ -1640,7 +1672,6 @@
       }, [
         el("div", { className: "decision-hero-top" }, [
           el("h2", { id: "decision-mode-headline", className: "mode-headline", text: modeLabel(displayMode) }),
-          el("span", { id: "decision-rule-pill", className: "pill", text: formatRuleName(active.rule || task.rule) }),
           el("span", {
             id: "decision-preview-badge",
             className: "pill pill-sand",
@@ -1688,10 +1719,13 @@
           ]),
           el("div", { className: "input-tile" }, [
             el("span", { className: "input-tile-label", text: "2. Skill score" }),
-            el("span", { className: "input-tile-value", text: Math.round(scoreVal) + " / 100" }),
+            el("span", {
+              className: "input-tile-value",
+              text: (timesDone > 0 || confVal > 0) ? (Math.round(scoreVal) + " / 100") : "Not rated yet"
+            }),
             el("span", {
               className: "input-tile-sub",
-              text: "Confidence " + confVal.toFixed(2) + (confVal < 0.4 ? " (still learning)" : "")
+              text: "Confidence: " + confidenceBand(confVal) + (confVal < 0.4 ? " (still learning)" : "")
             })
           ]),
           el("div", { className: "input-tile" }, [
@@ -2175,14 +2209,15 @@
         return null;
       }
       var lowConf = Boolean(sk.low_confidence || Number(sk.confidence || 0) < 0.4);
+      var hasEv = skillHasEvidence(sk);
       return el("div", { className: "card-subtle stack-sm" }, [
         el("div", { className: "label-row" }, [
           el("strong", { text: title }),
-          el("span", { className: "pill pill-sand", text: Math.round(Number(sk.score || 0)) + " / 100" })
+          el("span", { className: "pill pill-sand", text: hasEv ? (Math.round(Number(sk.score || 0)) + " / 100") : "Not rated yet" })
         ]),
         createSkillBar(sk, title + " " + (sk.label || "skill") + " score"),
         el("div", { className: "skill-stats" }, [
-          el("span", { text: "Conf: " + Number(sk.confidence || 0).toFixed(2) }),
+          el("span", { text: "Confidence: " + confidenceBand(sk.confidence) }),
           el("span", { text: "Done: " + Number(sk.times_done || 0) })
         ]),
         lowConf ? el("p", { className: "low-conf-note", text: "still learning about you" }) : null

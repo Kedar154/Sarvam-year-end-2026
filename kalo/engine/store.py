@@ -80,9 +80,17 @@ CREATE TABLE IF NOT EXISTS profiles (
     updated_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS rate_limits (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT,
+    bucket TEXT,
+    created_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_evidence_user_skill ON evidence (user_id, skill, created_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_user_created ON tasks (user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_task ON decisions (task_id);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_lookup ON rate_limits (bucket, user_id, created_at);
 """
 
 EXTRA_TASK_COLUMNS: dict[str, str] = {
@@ -520,7 +528,43 @@ class Store:
         metrics = assess(ev)
         if metrics["days_since"] is not None:
             metrics["days_since"] = round(float(metrics["days_since"]), 1)
+        metrics["has_evidence"] = any(e.kind != "ai_wrote" for e in ev)
         return metrics
+
+    def record_rate_limit(self, user_id: str, bucket: str) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO rate_limits (user_id, bucket, created_at) VALUES (?, ?, ?)",
+                (user_id, bucket, format_utc()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def count_rate_limit_today(self, user_id: str, bucket: str) -> int:
+        start = utc_day_start_iso()
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM rate_limits WHERE user_id = ? AND bucket = ? AND created_at >= ?",
+                (user_id, bucket, start),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+        finally:
+            conn.close()
+
+    def count_rate_limit_today_total(self, bucket: str) -> int:
+        start = utc_day_start_iso()
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM rate_limits WHERE bucket = ? AND created_at >= ?",
+                (bucket, start),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+        finally:
+            conn.close()
 
     def get_evidence_rows(self, user_id: str, skill: str | None = None) -> list[dict[str, Any]]:
         conn = self._connect()

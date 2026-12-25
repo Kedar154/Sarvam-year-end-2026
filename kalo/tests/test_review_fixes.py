@@ -324,3 +324,90 @@ def test_fix6_stuck_running_demo_task_times_out_on_read_and_startup(tmp_path: Pa
     assert app2.state.store.get_task(uid, fresh["id"])["state"] == "running"
 
 
+def test_fix7_skills_has_evidence_and_ui_copy(tmp_path: Path) -> None:
+    client, _ = _client(tmp_path)
+    assert client.post("/profile", json={"id": "beginner"}).status_code == 200
+    skills_resp = client.get("/skills")
+    assert skills_resp.status_code == 200
+    by_skill = {s["skill"]: s for s in skills_resp.json()["skills"]}
+    assert by_skill["caching"]["has_evidence"] is True
+    assert by_skill["sql"]["has_evidence"] is False
+
+    app_js = (Path(__file__).resolve().parent.parent / "web" / "app.js").read_text(encoding="utf-8")
+    assert "Not rated yet" in app_js
+    assert "unused-skills-group" in app_js
+    assert "confidenceBand" in app_js
+    assert '"rule: "' not in app_js
+
+
+def test_fix8_public_rate_limits_security_headers_secure_cookie_and_nan_deadlines(
+    tmp_path: Path,
+) -> None:
+    client, _ = _client(tmp_path, db_name="public_sec.db", kalo_public=True)
+
+    # Security headers on every response
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.headers.get("x-content-type-options") == "nosniff"
+    assert health.headers.get("x-frame-options") == "DENY"
+    assert health.headers.get("referrer-policy")
+    assert health.headers.get("permissions-policy")
+    assert health.headers.get("content-security-policy")
+
+    # Secure cookie when behind HTTPS proxy
+    https_client, _ = _client(tmp_path, db_name="public_https.db", kalo_public=True)
+    r_https = https_client.get("/health", headers={"X-Forwarded-Proto": "https"})
+    set_cookie = r_https.headers.get("set-cookie", "").lower()
+    assert "kalo_uid=" in set_cookie
+    assert "secure" in set_cookie
+    assert "httponly" in set_cookie
+
+    # Reject NaN, Infinity, and negative deadlines on /tasks, /preview, /deadline
+    nan_resp = client.post(
+        "/tasks",
+        content='{"text": "Add a cache", "hours_left": NaN}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert nan_resp.status_code in (400, 422)
+    inf_resp = client.post(
+        "/tasks",
+        content='{"text": "Add a cache", "hours_left": Infinity}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert inf_resp.status_code in (400, 422)
+    neg_resp = client.post("/tasks", json={"text": "Add a cache", "hours_left": -2})
+    assert neg_resp.status_code in (400, 422)
+
+    valid_task = client.post(
+        "/tasks",
+        json={"text": "Add a cache to the product list endpoint", "hours_left": 144},
+    )
+    assert valid_task.status_code == 201
+    tid = valid_task.json()["id"]
+    for ep in (f"/tasks/{tid}/preview", f"/tasks/{tid}/deadline"):
+        r_nan = client.post(
+            ep,
+            content='{"hours_left": NaN}',
+            headers={"Content-Type": "application/json"},
+        )
+        assert r_nan.status_code in (400, 422)
+        r_neg = client.post(ep, json={"hours_left": -1})
+        assert r_neg.status_code in (400, 422)
+
+    # Public mode rate limits /speech and /docs
+    for _ in range(app_module.PUBLIC_DOCS_USER_LIMIT):
+        r_doc = client.post("/docs/parse", files={"file": ("a.png", b"png", "image/png")})
+        assert r_doc.status_code == 200
+    r_doc_blocked = client.post("/docs/parse", files={"file": ("a.png", b"png", "image/png")})
+    assert r_doc_blocked.status_code == 429
+    assert r_doc_blocked.json()["code"] == "rate_limited"
+
+    for _ in range(app_module.PUBLIC_SPEECH_USER_LIMIT):
+        r_tts = client.post("/speech/speak", json={"text": "hi", "language_code": "en-IN"})
+        assert r_tts.status_code in (200, 503)
+    r_tts_blocked = client.post("/speech/speak", json={"text": "hi", "language_code": "en-IN"})
+    assert r_tts_blocked.status_code == 429
+    assert r_tts_blocked.json()["code"] == "rate_limited"
+
+
+

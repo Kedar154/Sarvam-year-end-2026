@@ -320,6 +320,7 @@ class FlowService:
             "keep": keep,
             "rusty": days_since is not None and days_since > RUSTY_AFTER_DAYS,
             "low_confidence": conf < 0.4,
+            "has_evidence": bool(metrics.get("has_evidence", False)),
         }
 
     def list_skills(self, user_id: str) -> dict[str, Any]:
@@ -780,8 +781,10 @@ class FlowService:
                     429,
                 )
 
-        if hours_left is not None and hours_left < 0:
-            hours_left = 0.0
+        import math
+
+        if hours_left is not None and (not math.isfinite(hours_left) or hours_left < 0):
+            raise FlowError("Deadline hours_left must be a non-negative finite number.", "bad_request", 400)
 
         task_id = f"tsk_{uuid.uuid4().hex[:12]}"
         notice: str | None = None

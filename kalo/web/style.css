@@ -1093,6 +1093,30 @@ a:hover {
   color: rgb(var(--w-muted));
 }
 
+.unused-skills-group {
+  grid-column: 1 / -1;
+  border: 2px solid rgb(var(--w-ink));
+  border-radius: 12px;
+  background: rgb(var(--w-field));
+  padding: 12px;
+}
+
+.unused-skills-summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: rgb(var(--w-strong));
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+}
+
+.skills-grid-inner {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
 .switch-label {
   display: inline-flex;
   align-items: center;

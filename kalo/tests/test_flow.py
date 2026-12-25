@@ -116,7 +116,8 @@ def test_risk_signals_and_combine_risk():
     assert detect_risk_signal("Run drop_table cleanup") == "drop table"
     assert detect_risk_signal("Export customer_data to csv") == "customer data"
     assert detect_risk_signal("Deploy to prod") == "prod"
-    assert detect_risk_signal("Remove delete endpoint") == "delete"
+    assert detect_risk_signal("Delete user account data") == "delete data"
+    assert detect_risk_signal("Delete unused CSS") is None
 
     # Must not false-positive on substrings
     assert detect_risk_signal("Show author name on product list") is None

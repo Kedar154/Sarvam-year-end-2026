@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+import math
 import re
 import uuid
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from config import KALO_DIR, Settings, get_settings
 from engine.store import Store
@@ -19,6 +21,10 @@ from flow import FlowError, FlowService
 COOKIE_NAME = "kalo_uid"
 HEX_UID_RE = re.compile(r"^[0-9a-f]{32}$")
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+PUBLIC_SPEECH_USER_LIMIT = 30
+PUBLIC_SPEECH_TOTAL_LIMIT = 300
+PUBLIC_DOCS_USER_LIMIT = 15
+PUBLIC_DOCS_TOTAL_LIMIT = 150
 WEB_DIR = KALO_DIR / "web"
 
 MIME_TYPES = {
@@ -33,10 +39,23 @@ MIME_TYPES = {
 }
 
 
+def _validate_hours_left(value: float | None) -> float | None:
+    if value is None:
+        return None
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("hours_left must be a non-negative finite number")
+    return value
+
+
 class CreateTaskRequest(BaseModel):
     text: str
     hours_left: float | None = None
     high_risk: bool = False
+
+    @field_validator("hours_left")
+    @classmethod
+    def check_hours(cls, v: float | None) -> float | None:
+        return _validate_hours_left(v)
 
 
 class SelectSkillRequest(BaseModel):
@@ -61,10 +80,6 @@ class ModeRequest(BaseModel):
     confirm_high_risk: bool = False
 
 
-class DeadlineRequest(BaseModel):
-    hours_left: float | None = None
-
-
 class ApproveRequest(BaseModel):
     approved: bool
 
@@ -75,6 +90,20 @@ class RiskRequest(BaseModel):
 
 class PreviewRequest(BaseModel):
     hours_left: float | None = None
+
+    @field_validator("hours_left")
+    @classmethod
+    def check_hours(cls, v: float | None) -> float | None:
+        return _validate_hours_left(v)
+
+
+class DeadlineRequest(BaseModel):
+    hours_left: float | None = None
+
+    @field_validator("hours_left")
+    @classmethod
+    def check_hours(cls, v: float | None) -> float | None:
+        return _validate_hours_left(v)
 
 
 class KeepSkillRequest(BaseModel):
@@ -144,18 +173,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request.state.user_id = uid
         response = await call_next(request)
         if needs_cookie:
+            forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+            is_https = request.url.scheme == "https" or forwarded_proto == "https"
+            is_remote_public = cfg.kalo_public and (request.url.hostname or "") not in {"127.0.0.1", "localhost", "testserver"}
             response.set_cookie(
                 key=COOKIE_NAME,
                 value=uid,
                 httponly=True,
+                secure=(is_https or is_remote_public),
                 samesite="lax",
                 path="/",
             )
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=(self)")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'",
+        )
         return response
 
     @app.exception_handler(FlowError)
     async def flow_error_handler(_request: Request, exc: FlowError) -> JSONResponse:
         return _error(exc.message, exc.code, exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(_request: Request, _exc: RequestValidationError) -> JSONResponse:
+        return _error("Invalid request payload. Check field values and numeric ranges.", "bad_request", 422)
 
     def _uid(request: Request) -> str:
         return str(request.state.user_id)
@@ -287,14 +333,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def set_profile(body: ProfileRequest, request: Request) -> dict[str, Any]:
         return flow.load_profile(_uid(request), body.id)
 
+    def _check_public_limit(user_id: str, bucket: str, user_limit: int, total_limit: int) -> JSONResponse | None:
+        if not cfg.kalo_public:
+            return None
+        if store.count_rate_limit_today(user_id, bucket) >= user_limit:
+            return _error(f"Daily demo limit reached for {bucket}.", "rate_limited", 429)
+        if store.count_rate_limit_today_total(bucket) >= total_limit:
+            return _error(f"Overall daily demo limit reached for {bucket}.", "rate_limited", 429)
+        store.record_rate_limit(user_id, bucket)
+        return None
+
     # ------------------------------------------------------------------
     # Speech & Documents
     # ------------------------------------------------------------------
     @app.post("/speech/transcribe")
     async def speech_transcribe(
+        request: Request,
         file: UploadFile = File(...),
         mode: str = Form("transcribe"),
     ) -> Response:
+        limited = _check_public_limit(_uid(request), "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
+        if limited is not None:
+            return limited
         data = await file.read(MAX_UPLOAD_BYTES + 1)
         if len(data) > MAX_UPLOAD_BYTES:
             return _error("Audio file exceeds the 10 MB limit.", "payload_too_large", 413)
@@ -333,7 +393,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
     @app.post("/speech/speak")
-    async def speech_speak(body: SpeakRequest) -> Response:
+    async def speech_speak(body: SpeakRequest, request: Request) -> Response:
+        limited = _check_public_limit(_uid(request), "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
+        if limited is not None:
+            return limited
         text = (body.text or "").strip()
         if not text:
             return _error("Text cannot be empty.", "bad_request", 400)
@@ -359,9 +422,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/docs/parse")
     async def docs_parse(
+        request: Request,
         file: UploadFile = File(...),
         language: str = Form("en-IN"),
     ) -> Response:
+        limited = _check_public_limit(_uid(request), "docs", PUBLIC_DOCS_USER_LIMIT, PUBLIC_DOCS_TOTAL_LIMIT)
+        if limited is not None:
+            return limited
         data = await file.read(MAX_UPLOAD_BYTES + 1)
         if len(data) > MAX_UPLOAD_BYTES:
             return _error("Document file exceeds the 10 MB limit.", "payload_too_large", 413)
@@ -406,7 +473,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"wispr": True}
 
     @app.post("/dictation/transcribe")
-    async def dictation_transcribe(body: DictationRequest) -> Response:
+    async def dictation_transcribe(body: DictationRequest, request: Request) -> Response:
+        limited = _check_public_limit(_uid(request), "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
+        if limited is not None:
+            return limited
         audio_bytes = _decode_base64_audio(body.audio)
         if audio_bytes is None:
             return _error("Invalid or missing base64 WAV audio.", "bad_request", 400)
