@@ -583,10 +583,14 @@ async def tag_and_risk(
             },
             "harm": {
                 "type": "noul",
-                "instructions": "Would a mistake in this task cause real harm to users, money, data or security?",
+                "instructions": (
+                    "Would a mistake in this task cause severe, hard-to-undo harm such as "
+                    "losing production data, breaking payments or billing, exposing secrets or auth, "
+                    "or taking down live users? Routine reversible feature, validation, or learning tasks are false."
+                ),
                 "criteria": {
-                    "true": "Real harm is likely if it is wrong",
-                    "false": "A mistake is cheap to notice and undo",
+                    "true": "Severe, irreversible, or high-stakes harm (production, payments, auth/secrets, destructive DB changes, deleting user data)",
+                    "false": "Routine, reversible engineering change that is easy to catch in review or tests and undo",
                 },
             },
         },

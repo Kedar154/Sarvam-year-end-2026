@@ -17,7 +17,7 @@ CHAT_PATH = "/v2/chat/completions"
 DEFAULT_COACH_MODEL = "sarvam-105b"
 DEFAULT_FALLBACK_CODE_MODEL = "deepseekv4.1-flash-1017"
 COACH_MAX_TOKENS = 1024
-CODE_MAX_TOKENS = 2048
+CODE_MAX_TOKENS = 4096
 CODE_PREVIEW_LABEL = "code preview, not executed"
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
@@ -659,32 +659,36 @@ async def generate_code_preview(
     last_model = primary_model
     for model in models_to_try:
         last_model = model
-        validated, err = await _call_chat_json(
-            system_prompt=system_prompt,
-            user_content=user_content,
-            schema=_CodePreviewPayload,
-            model=model,
-            max_tokens=CODE_MAX_TOKENS,
-            timeout=cfg.code_timeout,
-            product="code_preview",
-            reasoning_effort=None,
-            settings=cfg,
-            client=client,
-            usage_hook=usage_hook,
-            retry=(len(models_to_try) == 1),
-        )
-        if validated is not None:
-            return CodePreview(
-                filename=validated.filename,
-                code=validated.code,
-                explanation=validated.explanation,
+        max_format_attempts = 2
+        for attempt in range(max_format_attempts):
+            validated, err = await _call_chat_json(
+                system_prompt=system_prompt,
+                user_content=user_content,
+                schema=_CodePreviewPayload,
                 model=model,
-                ok=True,
-                error=None,
-                mock=False,
-                label=CODE_PREVIEW_LABEL,
+                max_tokens=CODE_MAX_TOKENS,
+                timeout=cfg.code_timeout,
+                product="code_preview",
+                reasoning_effort=None,
+                settings=cfg,
+                client=client,
+                usage_hook=usage_hook,
+                retry=(len(models_to_try) == 1 and attempt == 0),
             )
-        last_error = err or "code_preview_failed"
+            if validated is not None:
+                return CodePreview(
+                    filename=validated.filename,
+                    code=validated.code,
+                    explanation=validated.explanation,
+                    model=model,
+                    ok=True,
+                    error=None,
+                    mock=False,
+                    label=CODE_PREVIEW_LABEL,
+                )
+            last_error = err or "code_preview_failed"
+            if last_error not in {"empty_content", "invalid_json", "schema_validation_failed"}:
+                break
 
     return CodePreview(
         filename="",
