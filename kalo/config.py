@@ -30,10 +30,10 @@ class Settings:
     coding_model_final: str = "glm5.3"
     coach_model: str = "sarvam-105b"
     runner: str = "demo"
-    loka_mcp_url: str = "http://127.0.0.1:8081/mcp"
-    loka_token: str = field(default="", repr=False)
-    loka_agent: str = ""
-    loka_web_url: str = "http://localhost:3000"
+    mcp_url: str = "http://127.0.0.1:8081/mcp"
+    mcp_token: str = field(default="", repr=False)
+    mcp_agent: str = ""
+    mcp_web_url: str = "http://localhost:3000"
     kalo_db: str = "kalo.db"
     kalo_public: bool = False
     kalo_mock: bool = False
@@ -51,13 +51,13 @@ class Settings:
         return bool(self.sarvam_api_key.strip())
 
     @property
-    def has_loka_token(self) -> bool:
-        return bool(self.loka_token.strip())
+    def has_mcp_token(self) -> bool:
+        return bool(self.mcp_token.strip())
 
     def public_status(self) -> dict[str, object]:
         return {
             "has_sarvam_key": self.has_sarvam_key,
-            "has_loka_token": self.has_loka_token,
+            "has_mcp_token": self.has_mcp_token,
             "runner": self.runner,
             "kalo_public": self.kalo_public,
             "mock": self.kalo_mock,
@@ -78,7 +78,7 @@ def get_settings(*, reload_env: bool = False) -> Settings:
     raw_runner = (os.getenv("RUNNER") or "").strip().lower()
     if kalo_public or not raw_runner:
         runner = "demo"
-    elif raw_runner in {"loka", "demo"}:
+    elif raw_runner in {"mcp", "demo"}:
         runner = raw_runner
     else:
         runner = "demo"
@@ -96,10 +96,10 @@ def get_settings(*, reload_env: bool = False) -> Settings:
         coding_model_final=(os.getenv("CODING_MODEL_FINAL") or "glm5.3").strip(),
         coach_model=(os.getenv("COACH_MODEL") or "sarvam-105b").strip(),
         runner=runner,
-        loka_mcp_url=(os.getenv("LOKA_MCP_URL") or "http://127.0.0.1:8081/mcp").strip(),
-        loka_token=(os.getenv("LOKA_TOKEN") or "").strip(),
-        loka_agent=(os.getenv("LOKA_AGENT") or "").strip(),
-        loka_web_url=(os.getenv("LOKA_WEB_URL") or "http://localhost:3000").strip().rstrip("/"),
+        mcp_url=(os.getenv("MCP_URL") or "http://127.0.0.1:8081/mcp").strip(),
+        mcp_token=(os.getenv("MCP_TOKEN") or "").strip(),
+        mcp_agent=(os.getenv("MCP_AGENT") or "").strip(),
+        mcp_web_url=(os.getenv("MCP_WEB_URL") or "http://localhost:3000").strip().rstrip("/"),
         kalo_db=(os.getenv("KALO_DB") or "kalo.db").strip(),
         kalo_public=kalo_public,
         kalo_mock=kalo_mock,

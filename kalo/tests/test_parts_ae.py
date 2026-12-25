@@ -22,10 +22,10 @@ def _make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "coding_model_final": "glm5.3",
         "coach_model": "sarvam-105b",
         "runner": "demo",
-        "loka_mcp_url": "http://127.0.0.1:8081/mcp",
-        "loka_token": "",
-        "loka_agent": "",
-        "loka_web_url": "http://localhost:3000",
+        "mcp_url": "http://127.0.0.1:8081/mcp",
+        "mcp_token": "",
+        "mcp_agent": "",
+        "mcp_web_url": "http://localhost:3000",
         "kalo_db": db_file,
         "kalo_public": False,
         "kalo_mock": True,
@@ -81,8 +81,8 @@ def _create_assist_task(
     return started
 
 
-def test_part_a_assist_reason_preserves_loka_down_notice(tmp_path: Path) -> None:
-    cfg = _make_settings(tmp_path, runner="loka", loka_token="", loka_agent="")
+def test_part_a_assist_reason_preserves_mcp_down_notice(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path, runner="mcp", mcp_token="", mcp_agent="")
     app = app_module.create_app(cfg)
     with TestClient(app) as client:
         task = _create_assist_task(client)
@@ -98,7 +98,7 @@ def test_part_a_assist_reason_preserves_loka_down_notice(tmp_path: Path) -> None
         assert r_ans.status_code == 200
         data = r_ans.json()
         assert data["state"] == "ready"
-        assert data["notice"] == "Loka isn't running. Retry when Loka is connected."
+        assert data["notice"] == "MCP runner isn't running. Retry when connected."
 
 
 def test_part_a_assist_reason_preserves_high_risk_approval_notice(tmp_path: Path) -> None:
@@ -324,33 +324,10 @@ def test_part_c_dictation_no_key_language_timeout_and_rewrites(tmp_path: Path, m
         assert err.status_code == 502
         assert list(err.json().keys()) == ["error"]
 
-    # Verify next.config.mjs places dictation rewrites BEFORE /api/:path* with no added comments
-    next_cfg = (
-        Path(__file__).resolve().parents[2] / "workspace" / "frontend" / "next.config.mjs"
-    ).read_text(encoding="utf-8")
-    idx_dict = next_cfg.index("/api/world/dictation")
-    idx_trans = next_cfg.index("/api/world/dictation/transcribe")
-    idx_api = next_cfg.index("/api/:path*")
-    assert idx_dict < idx_api and idx_trans < idx_api
-
 
 def test_part_d_ask_kalo_button_and_hash_fragment_handling() -> None:
     import json
     import subprocess
-
-    chat_path = (
-        Path(__file__).resolve().parents[2]
-        / "workspace"
-        / "frontend"
-        / "components"
-        / "world"
-        / "chat.tsx"
-    )
-    chat_src = chat_path.read_text(encoding="utf-8")
-    assert "Ask Kalo" in chat_src
-    assert "/#task=${encodeURIComponent(" in chat_src
-    assert "?task=" not in chat_src
-    assert "\u2014" not in chat_src
 
     app_js_path = Path(__file__).resolve().parents[1] / "web" / "app.js"
     app_js = app_js_path.read_text(encoding="utf-8")

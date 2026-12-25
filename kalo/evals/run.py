@@ -27,7 +27,7 @@ from sarvam.prism import tag_and_risk
 EVALS_DIR = Path(__file__).resolve().parent
 TASKS_PATH = EVALS_DIR / "tasks.json"
 LABELS_DIR = EVALS_DIR / "labels"
-BIANCA_SCENARIOS_PATH = EVALS_DIR / "scenarios_bianca.json"
+CORE_SCENARIOS_PATH = EVALS_DIR / "scenarios_core.json"
 
 VALID_MODES = ("direct", "assist", "lead")
 
@@ -197,17 +197,17 @@ async def run_prism_tagging(tasks: list[dict[str, Any]]) -> tuple[dict[str, str]
     return preds, ok_count, correct
 
 
-def load_bianca_scenarios(path: Path = BIANCA_SCENARIOS_PATH) -> dict[str, Any]:
+def load_core_scenarios(path: Path = CORE_SCENARIOS_PATH) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as fh:
         data = json.load(fh)
     if not isinstance(data, dict) or not isinstance(data.get("scenarios"), list):
-        raise ValueError("evals/scenarios_bianca.json must contain a 'scenarios' list")
+        raise ValueError("evals/scenarios_core.json must contain a 'scenarios' list")
     return data
 
 
-def evaluate_bianca_scenarios(scenarios_data: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Run Bianca's 9 scenarios unmodified through engine.rules.decide."""
-    data = scenarios_data if scenarios_data is not None else load_bianca_scenarios()
+def evaluate_core_scenarios(scenarios_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run Core 9 scenarios unmodified through engine.rules.decide."""
+    data = scenarios_data if scenarios_data is not None else load_core_scenarios()
     scenarios = data["scenarios"]
     rows: list[dict[str, Any]] = []
     mismatches: list[dict[str, Any]] = []
@@ -239,7 +239,7 @@ def evaluate_bianca_scenarios(scenarios_data: dict[str, Any] | None = None) -> d
             "id": item["id"],
             "name": item["name"],
             "expected": expected,
-            "expected_bianca": item.get("expected_bianca"),
+            "expected_label": item.get("expected_label"),
             "predicted": predicted,
             "rule": rule,
             "high_risk": high_risk,
@@ -357,13 +357,13 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("\nPrism skill-tag accuracy: not run (pass --with-prism with SARVAM_API_KEY set).")
 
-    if BIANCA_SCENARIOS_PATH.exists():
-        bianca = evaluate_bianca_scenarios()
-        print(f"\nBianca's 9 scenarios (credit: {bianca['credit']}):")
-        print(f"  Score (engine.rules.decide vs unchanged expected modes): {bianca['matched']}/{bianca['total']}")
-        if bianca["mismatches"]:
+    if CORE_SCENARIOS_PATH.exists():
+        core = evaluate_core_scenarios()
+        print(f"\nCore 9 scenarios (credit: {core['credit']}):")
+        print(f"  Score (engine.rules.decide vs unchanged expected modes): {core['matched']}/{core['total']}")
+        if core["mismatches"]:
             print("  Mismatches:")
-            for m in bianca["mismatches"]:
+            for m in core["mismatches"]:
                 print(
                     f"    - {m['id']} ({m['name']}): expected={m['expected']} "
                     f"got={m['predicted']} rule={m['rule']}"

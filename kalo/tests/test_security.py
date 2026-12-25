@@ -34,7 +34,7 @@ def _build_client(
         "KALO_PUBLIC": "0",
         "RUNNER": "demo",
         "SARVAM_API_KEY": "",
-        "LOKA_TOKEN": "",
+        "MCP_TOKEN": "",
     }
     if extra_env:
         env.update(extra_env)
@@ -126,7 +126,7 @@ def test_public_hosted_limits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     client, _app = _build_client(
         tmp_path,
         monkeypatch,
-        extra_env={"KALO_PUBLIC": "1", "RUNNER": "loka"},
+        extra_env={"KALO_PUBLIC": "1", "RUNNER": "mcp"},
     )
     # KALO_PUBLIC=1 forces RUNNER=demo.
     health = client.get("/health").json()

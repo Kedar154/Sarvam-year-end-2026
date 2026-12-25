@@ -1,4 +1,4 @@
-"""Runner interface shared by DemoRunner and LokaRunner."""
+"""Runner interface shared by DemoRunner and McpRunner."""
 from __future__ import annotations
 
 from dataclasses import dataclass

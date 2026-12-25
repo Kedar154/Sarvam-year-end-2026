@@ -1,4 +1,4 @@
-"""TDD regression tests for the 8 independent review fixes on parth."""
+"""TDD regression tests for Kalo review fixes."""
 from __future__ import annotations
 
 from pathlib import Path

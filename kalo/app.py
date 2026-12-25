@@ -267,11 +267,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if cfg.runner == "demo":
             runner_status = "ready"
         else:
-            runner_status = "ready" if cfg.has_loka_token and bool(cfg.loka_agent.strip()) else "not_connected"
+            runner_status = "ready" if cfg.has_mcp_token and bool(cfg.mcp_agent.strip()) else "not_connected"
         return {
             "ok": True,
             "sarvam_key_set": cfg.has_sarvam_key,
-            "loka_token_set": cfg.has_loka_token,
+            "mcp_token_set": cfg.has_mcp_token,
             "runner": cfg.runner,
             "runner_status": runner_status,
             "public_mode": cfg.kalo_public,
@@ -622,7 +622,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
     # ------------------------------------------------------------------
-    # Loka dictation proxy compatibility (matches workspace/api/src/routes/voice.rs)
+    # Dictation proxy compatibility endpoint
     # ------------------------------------------------------------------
     _DICTATION_LANG_MAP = {
         "en": "en-IN",

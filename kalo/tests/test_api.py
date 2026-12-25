@@ -19,7 +19,7 @@ def _make_app(tmp_path: Path, **overrides):
         kalo_mock=True,
         kalo_public=False,
         sarvam_api_key="sk_never_expose_me",
-        loka_token="loka_never_expose_me",
+        mcp_token="mcp_never_expose_me",
     )
     defaults.update(overrides)
     return create_app(Settings(**defaults))
@@ -45,14 +45,14 @@ def test_health_cookie_and_no_secrets(tmp_path):
     assert data == {
         "ok": True,
         "sarvam_key_set": True,
-        "loka_token_set": True,
+        "mcp_token_set": True,
         "runner": "demo",
         "runner_status": "ready",
         "public_mode": False,
         "mock": True,
     }
     assert "sk_never_expose_me" not in resp.text
-    assert "loka_never_expose_me" not in resp.text
+    assert "mcp_never_expose_me" not in resp.text
 
     set_cookie = resp.headers.get("set-cookie", "")
     assert "kalo_uid=" in set_cookie

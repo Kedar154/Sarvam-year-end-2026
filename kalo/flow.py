@@ -657,7 +657,7 @@ class FlowService:
         if row is None:
             raise FlowError("Task not found.", "not_found", 404)
 
-        if row["state"] == "running" and row.get("runner") == "loka" and row.get("runner_ref"):
+        if row["state"] == "running" and row.get("runner") == "mcp" and row.get("runner_ref"):
             res = await self._get_runner().status(str(row["runner_ref"]))
             sid = row.get("skill") or "other"
             if res.runner_status == "working":
@@ -681,7 +681,7 @@ class FlowService:
                         "state": "running",
                         "runner_status": "plan_review",
                         "runner_url": res.runner_url or row.get("runner_url"),
-                        "notice": "Needs you in Loka. Open the link to review the plan.",
+                        "notice": "Needs your review. Open the link to review the plan.",
                         "error": None,
                     },
                 )
@@ -729,7 +729,7 @@ class FlowService:
                         "state": "failed",
                         "runner_status": res.runner_status,
                         "runner_url": res.runner_url or row.get("runner_url"),
-                        "error": res.error or "Quest failed in Loka.",
+                        "error": res.error or "Task failed in MCP runner.",
                         "notice": None,
                         "prompt": None,
                     },
@@ -742,7 +742,7 @@ class FlowService:
                     {
                         "state": "running",
                         "runner_url": res.runner_url or row.get("runner_url"),
-                        "notice": "Loka temporarily unreachable; will keep checking.",
+                        "notice": "MCP runner temporarily unreachable; will keep checking.",
                     },
                 )
                 row = updated or row
@@ -1322,8 +1322,8 @@ class FlowService:
                         "runner_ref": run_res.runner_ref,
                         "runner_status": run_res.runner_status,
                         "runner_url": run_res.runner_url,
-                        "error": run_res.error or "Loka isn't running.",
-                        "notice": "Loka isn't running. Retry when Loka is connected.",
+                        "error": run_res.error or "MCP runner isn't running.",
+                        "notice": "MCP runner isn't running. Retry when connected.",
                         "prompt": None,
                     },
                 )
@@ -1343,18 +1343,18 @@ class FlowService:
             )
             return self.format_task(user_id, updated)
 
-        if run_res.runner == "loka" and run_res.result is None:
+        if run_res.runner == "mcp" and run_res.result is None:
             updated = self.store.update_task(
                 user_id,
                 task_id,
                 {
                     "state": "running",
-                    "runner": "loka",
+                    "runner": "mcp",
                     "runner_ref": run_res.runner_ref,
                     "runner_status": run_res.runner_status or "todo",
                     "runner_url": run_res.runner_url,
                     "error": None,
-                    "notice": "Quest started in Loka. Polling status...",
+                    "notice": "Task started in MCP runner. Polling status...",
                     "prompt": None,
                 },
             )

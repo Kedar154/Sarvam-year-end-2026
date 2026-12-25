@@ -475,11 +475,11 @@
       appState.health = data;
       updateMockBanner(Boolean(data.mock));
       if (pill) {
-        if (data.runner === "loka" && data.runner_status === "not_connected") {
-          pill.textContent = "Loka not connected";
+        if (data.runner === "mcp" && data.runner_status === "not_connected") {
+          pill.textContent = "MCP runner not connected";
           pill.className = "pill pill-rose";
-        } else if (data.runner === "loka") {
-          pill.textContent = "Loka ready";
+        } else if (data.runner === "mcp") {
+          pill.textContent = "MCP runner ready";
           pill.className = "pill pill-ok";
         } else {
           pill.textContent = "Demo runner ready";

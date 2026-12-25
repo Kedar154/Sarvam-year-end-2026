@@ -13,7 +13,7 @@ from engine.store import Store
 from flow import FlowError, FlowService, PRISM_UNAVAILABLE_NOTICE, UNSCORED_NOTICE, format_reason
 from runners.base import RunnerResult
 from runners.demo import DemoRunner, PREVIEW_LABEL
-from runners.loka import LokaRunner, NOT_CONNECTED_ERROR
+from runners.mcp import McpRunner, NOT_CONNECTED_ERROR
 from sarvam.prism import TagRiskResult
 
 
@@ -86,22 +86,22 @@ def test_config_defaults_and_secret_hiding(monkeypatch):
     monkeypatch.delenv("KALO_PUBLIC", raising=False)
     monkeypatch.setenv("KALO_MOCK", "1")
     monkeypatch.setenv("SARVAM_API_KEY", "sk_super_secret_value")
-    monkeypatch.setenv("LOKA_TOKEN", "loka_super_secret_value")
+    monkeypatch.setenv("MCP_TOKEN", "mcp_super_secret_value")
 
     cfg = get_settings(reload_env=False)
     assert cfg.runner == "demo"
     assert cfg.kalo_mock is True
     assert "sk_super_secret_value" not in repr(cfg)
-    assert "loka_super_secret_value" not in repr(cfg)
+    assert "mcp_super_secret_value" not in repr(cfg)
 
     status = cfg.public_status()
     assert status["has_sarvam_key"] is True
-    assert status["has_loka_token"] is True
+    assert status["has_mcp_token"] is True
     assert status["mock"] is True
     assert "sk_super_secret_value" not in str(status)
-    assert "loka_super_secret_value" not in str(status)
+    assert "mcp_super_secret_value" not in str(status)
 
-    monkeypatch.setenv("RUNNER", "loka")
+    monkeypatch.setenv("RUNNER", "mcp")
     monkeypatch.setenv("KALO_PUBLIC", "1")
     public_cfg = get_settings(reload_env=False)
     assert public_cfg.runner == "demo"
@@ -365,10 +365,10 @@ async def test_override_risk_preview_and_isolation(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_loka_runner_stub_and_demo_runner_label(tmp_path):
-    cfg = _make_settings(tmp_path, runner="loka")
-    loka = LokaRunner(cfg)
-    res = await loka.start({"text": "test"}, "brief")
+async def test_mcp_runner_stub_and_demo_runner_label(tmp_path):
+    cfg = _make_settings(tmp_path, runner="mcp")
+    mcp_runner = McpRunner(cfg)
+    res = await mcp_runner.start({"text": "test"}, "brief")
     assert res.ok is False
     assert res.runner_status == "not_connected"
     assert res.error == NOT_CONNECTED_ERROR

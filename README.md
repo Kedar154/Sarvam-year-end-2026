@@ -94,7 +94,7 @@ Eight Sarvam integrations support task capture, coaching, assessment, and conten
 | Prism Decisions API (`/v2/systemone`) | 17-skill tagging, harm risk flagging, probability-weighted answer scoring, 4-part design check, and weak starting skill estimates from past work | [kalo/sarvam/prism.py](kalo/sarvam/prism.py), [kalo/sarvam/past_work.py](kalo/sarvam/past_work.py) |
 | Sarvam 105B (`/v2/chat/completions`) | Short coaching questions and hints in `needs_level`, `assist`, `lead`, and `explain` | [kalo/sarvam/chat.py](kalo/sarvam/chat.py) |
 | Token Factory (`deepseekv4.1-flash-1017` / `glm5.3`) | Background code preview generation in `DemoRunner` (never executed on the server) | [kalo/sarvam/chat.py](kalo/sarvam/chat.py) |
-| Saaras v4 (`/speech-to-text`) | Spoken answer transcription (`transcribe` / `codemix`) and dictation endpoint wired from `workspace/frontend` | [kalo/sarvam/speech.py](kalo/sarvam/speech.py) |
+| Saaras v4 (`/speech-to-text`) | Spoken answer transcription (`transcribe` / `codemix`) and dictation endpoint | [kalo/sarvam/speech.py](kalo/sarvam/speech.py) |
 | Bulbul v4 Flash (`/text-to-speech`) | Optional AI-labelled audio playback of coach prompts in the selected language (MP3, never autoplayed) | [kalo/sarvam/speech.py](kalo/sarvam/speech.py) |
 | Document AI (`/doc-ai/v1/job/parse`) | Parse uploaded design photos/sketches (10 MB max, safe ZIP extraction) | [kalo/sarvam/docs.py](kalo/sarvam/docs.py) |
 | Mayura v1 (`/translate`) | Coach questions, options, hints, and reasons across English + 10 Indian languages with identifier preservation and English-only scoring | [kalo/sarvam/translate.py](kalo/sarvam/translate.py) |
@@ -107,7 +107,6 @@ The following results summarize recorded implementation and integration checks. 
 | Check | Recorded result |
 | --- | --- |
 | Automated test suite | 149 tests passed. |
-| Frontend production build | Completed successfully in 39.8 seconds. |
 | Live Sarvam integration smoke check | Eight integrations completed successfully in 19 seconds. |
 | Rule-based safety evaluation | No unsafe hand-backs across 40 evaluation tasks. |
 | Asynchronous You lead response | Initial HTTP response in 2.781 seconds; task result available through polling in 22.031 seconds. |
@@ -121,7 +120,7 @@ Set `KALO_MOCK=1` to run the KALO interface, API, and tests locally without `SAR
 
 ## Setup and tests
 
-Mock mode provides local access to the task workflow without API credentials. Live model calls require a Sarvam API key. The standalone web application defaults to the code-preview runner. Connected coding quests additionally require the workspace API, an agent, and runner configuration from [`kalo/.env.example`](kalo/.env.example).
+Mock mode provides local access to the task workflow without API credentials. Live model calls require a Sarvam API key. The standalone web application defaults to the code-preview runner. Connected coding quests additionally require an MCP server, agent, and runner configuration from [`kalo/.env.example`](kalo/.env.example).
 
 Run the following commands from the repository root after cloning.
 

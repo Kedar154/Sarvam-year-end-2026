@@ -28,7 +28,7 @@ def _build_client(
         "KALO_PUBLIC": "0",
         "RUNNER": "demo",
         "SARVAM_API_KEY": "",
-        "LOKA_TOKEN": "",
+        "MCP_TOKEN": "",
     }
     if extra_env:
         env.update(extra_env)
@@ -336,17 +336,17 @@ def test_coding_model_down_retries_with_fallback_then_fails_soft_and_allows_retr
     assert attempts["count"] == 2
 
 
-def test_loka_runner_unreachable_keeps_task_ready_and_allows_retry(
+def test_mcp_runner_unreachable_keeps_task_ready_and_allows_retry(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, _app, _db_path = _build_client(
         tmp_path,
         monkeypatch,
-        extra_env={"RUNNER": "loka"},
+        extra_env={"RUNNER": "mcp"},
     )
     health = client.get("/health").json()
-    assert health["runner"] == "loka"
+    assert health["runner"] == "mcp"
     assert health["runner_status"] == "not_connected"
 
     created = client.post(
@@ -361,7 +361,7 @@ def test_loka_runner_unreachable_keeps_task_ready_and_allows_retry(
     body1 = start1.json()
     assert body1["state"] == "ready"
     assert body1["runner_status"] == "not_connected"
-    assert body1.get("error") and "loka" in body1["error"].lower()
+    assert body1.get("error") and "mcp" in body1["error"].lower()
 
     # Retrying stays safe and reports the same clear error.
     start2 = client.post(f"/tasks/{task['id']}/start")
