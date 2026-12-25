@@ -20,12 +20,14 @@ if str(KALO_DIR) not in sys.path:
     sys.path.insert(0, str(KALO_DIR))
 
 from config import get_settings
+from engine.risk import detect_risk_signal
 from engine.rules import Task, decide
 from sarvam.prism import tag_and_risk
 
 EVALS_DIR = Path(__file__).resolve().parent
 TASKS_PATH = EVALS_DIR / "tasks.json"
 LABELS_DIR = EVALS_DIR / "labels"
+BIANCA_SCENARIOS_PATH = EVALS_DIR / "scenarios_bianca.json"
 
 VALID_MODES = ("direct", "assist", "lead")
 
@@ -195,6 +197,68 @@ async def run_prism_tagging(tasks: list[dict[str, Any]]) -> tuple[dict[str, str]
     return preds, ok_count, correct
 
 
+def load_bianca_scenarios(path: Path = BIANCA_SCENARIOS_PATH) -> dict[str, Any]:
+    with path.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict) or not isinstance(data.get("scenarios"), list):
+        raise ValueError("evals/scenarios_bianca.json must contain a 'scenarios' list")
+    return data
+
+
+def evaluate_bianca_scenarios(scenarios_data: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run Bianca's 9 scenarios unmodified through engine.rules.decide."""
+    data = scenarios_data if scenarios_data is not None else load_bianca_scenarios()
+    scenarios = data["scenarios"]
+    rows: list[dict[str, Any]] = []
+    mismatches: list[dict[str, Any]] = []
+    matched = 0
+
+    for item in scenarios:
+        state = item["state"]
+        expected = str(item["expected_mode"]).strip().lower()
+        high_risk = bool(
+            state.get("task_type") == "production"
+            or float(state.get("risk_score", 0.0)) >= 0.6
+            or detect_risk_signal(str(state.get("task_description", ""))) is not None
+        )
+        predicted, rule = decide(
+            Task(
+                just_do_it=False,
+                high_risk=high_risk,
+                hours_left=float(state["deadline_hours"]),
+                tag_probability=1.0,
+                keep=True,
+                score=float(state["skill_level"]),
+                confidence=float(state["skill_confidence"]),
+                days_since=None,
+                skipped_question=False,
+                answered_question=False,
+            )
+        )
+        row = {
+            "id": item["id"],
+            "name": item["name"],
+            "expected": expected,
+            "expected_bianca": item.get("expected_bianca"),
+            "predicted": predicted,
+            "rule": rule,
+            "high_risk": high_risk,
+        }
+        rows.append(row)
+        if predicted == expected:
+            matched += 1
+        else:
+            mismatches.append(row)
+
+    return {
+        "total": len(scenarios),
+        "matched": matched,
+        "mismatches": mismatches,
+        "rows": rows,
+        "credit": data.get("credit", ""),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate Kalo rules engine on evals/tasks.json")
     parser.add_argument(
@@ -292,6 +356,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  Skill-tag accuracy: {correct}/{len(tasks)} ({acc:.1f}%)")
     else:
         print("\nPrism skill-tag accuracy: not run (pass --with-prism with SARVAM_API_KEY set).")
+
+    if BIANCA_SCENARIOS_PATH.exists():
+        bianca = evaluate_bianca_scenarios()
+        print(f"\nBianca's 9 scenarios (credit: {bianca['credit']}):")
+        print(f"  Score (engine.rules.decide vs unchanged expected modes): {bianca['matched']}/{bianca['total']}")
+        if bianca["mismatches"]:
+            print("  Mismatches:")
+            for m in bianca["mismatches"]:
+                print(
+                    f"    - {m['id']} ({m['name']}): expected={m['expected']} "
+                    f"got={m['predicted']} rule={m['rule']}"
+                )
+        else:
+            print("  Mismatches: none")
 
     return 0
 

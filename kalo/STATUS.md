@@ -3,6 +3,17 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
+## Checkpoint: 2026-12-25 23:34 IST (Bianca evals, explicit clock times, README & NOTICE pushed to parth & main)
+
+### Done
+- Fast-forwarded `main` checkpoint to `d71005a`.
+- Added Bianca's 9 scenarios verbatim as `kalo/evals/scenarios_bianca.json` (read-only from `origin/bianca:sarvam_service/eval_prism.py`, not merged), wired into `kalo/evals/run.py`, added `kalo/tests/test_evals_bianca.py`. Real score: **6/9** (`b04`, `b05`, `b06` expected `lead`, got `ask_level` from rule `low_confidence`).
+- Fixed explicit clock times (`9am`, `5:30 pm`, `17:00`, `subah 9 baje`, `kal subah 9 baje`, `shaam 6 baje`) and `"half an hour"` (`0.5`, not `1.0`) in `kalo/sarvam/dictate.py`; unparseable time hints now return `None`. Added tests in `kalo/tests/test_part_g_dictate.py`.
+- Updated root `README.md` (Kalo throughout, all 8 Sarvam products with links, 149 passed, latest 8/8 `smoke.py`, one Credits section for Loka AGPL-3.0, keeps `"real Claude Code task: not tested yet"`).
+- Updated `NOTICE.md` to record `workspace/frontend/` modifications on 25 December 2026 while noting Rust and SQL remain unchanged.
+- Neither `workspace/frontend/` nor `kalo/web/` was touched.
+- Full test suite: **`149 passed, 1 warning in 50.39s`**.
+
 ## Checkpoint: 2026-12-25 23:19 IST (ALL PARTS A, B, F, G, C, D, E pushed!)
 
 ### Done (Part E)

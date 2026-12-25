@@ -468,3 +468,39 @@ def test_part_g_api_tasks_dictate_public_rate_limit(tmp_path) -> None:
             files={"file": ("task.webm", b"fake", "audio/webm")},
         )
         assert over.status_code == 429
+
+
+def test_parse_deadline_phrase_explicit_times_and_half_hour() -> None:
+    # Friday 2026-12-25 14:00 IST -> 08:30 UTC
+    now = datetime(2026, 12, 25, 8, 30, tzinfo=timezone.utc)
+    # "half an hour" must be 0.5 (not 1.0)
+    assert parse_deadline_phrase("half an hour", "Asia/Kolkata", now=now) == 0.5
+    assert parse_deadline_phrase("in half an hour", "Asia/Kolkata", now=now) == 0.5
+    assert parse_deadline_phrase("half hour", "Asia/Kolkata", now=now) == 0.5
+
+    # "monday 9am" -> Monday 2026-12-28 09:00 IST (67.0 hours from Fri 14:00 IST, NOT 18:00 = 76.0)
+    assert parse_deadline_phrase("monday 9am", "Asia/Kolkata", now=now) == 67.0
+    # "5:30 pm" -> today 17:30 IST (3.5 hours)
+    assert parse_deadline_phrase("5:30 pm", "Asia/Kolkata", now=now) == 3.5
+    # "17:00" -> today 17:00 IST (3.0 hours)
+    assert parse_deadline_phrase("17:00", "Asia/Kolkata", now=now) == 3.0
+    # "subah 9 baje" -> today 09:00 already passed, so tomorrow 09:00 IST (19.0 hours)
+    assert parse_deadline_phrase("subah 9 baje", "Asia/Kolkata", now=now) == 19.0
+    # "kal subah 9 baje" -> tomorrow 09:00 IST (19.0 hours)
+    assert parse_deadline_phrase("kal subah 9 baje", "Asia/Kolkata", now=now) == 19.0
+    # "tomorrow 5:30 pm" -> tomorrow 17:30 IST (27.5 hours)
+    assert parse_deadline_phrase("tomorrow 5:30 pm", "Asia/Kolkata", now=now) == 27.5
+    # "shaam 6 baje" -> today 18:00 IST (4.0 hours)
+    assert parse_deadline_phrase("shaam 6 baje", "Asia/Kolkata", now=now) == 4.0
+
+    # Present time hint that cannot be parsed -> MUST return None
+    for bad in [
+        "monday 25:00",
+        "tomorrow 13pm",
+        "9:75 am",
+        "subah 25 baje",
+        "monday at 30:00",
+        "at invalid:time",
+        "at soonish",
+    ]:
+        assert parse_deadline_phrase(bad, "Asia/Kolkata", now=now) is None, f"Expected None for {bad!r}"
