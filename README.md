@@ -47,9 +47,9 @@ Live Sarvam API calls status: **live calls not tested** (no `SARVAM_API_KEY` fou
 
 ## Verification status
 
-- Automated tests (`kalo/.venv/Scripts/python.exe -m pytest -q`): **62 passed, 1 warning (Starlette httpx deprecation)**.
+- Automated tests (`kalo/.venv/Scripts/python.exe -m pytest -q`): **70 passed, 1 warning (Starlette httpx deprecation)**.
 - Eval safety check (`kalo/.venv/Scripts/python.exe evals/run.py`): **40 tasks, 16 skills, 14 Hindi/Hinglish, `unsafe_handbacks`: `engine.rules.decide = 0`, `always_assist = 11`**.
-- Browser QA (`http://127.0.0.1:8090` with `KALO_MOCK=1`): **8/8 checks passed** (all 4 screens, live deadline slider, `You lead`, `Assist`, `Just do it`, Prism failure fallback, `My skills` update, and 380px narrow layout with 0 console errors).
+- Browser QA (`http://127.0.0.1:8090` with `KALO_MOCK=1`): **all checks passed** with 0 console/CSP errors (slider/`Start` sync, high-risk `Waiting for your approval` + `Approve`/`Reject` + mode-switch confirm, `Assist` suggested option with optional `"Why this one?"`, `My skills` used-first + collapsed `Not rated yet` + `Low`/`Medium`/`High` confidence + no `rule:` labels, `You lead`, `Just do it`, Prism failure fallback, 380px responsive layout).
 - Live Sarvam API calls: **live calls not tested**.
 
 ## Mock mode (`KALO_MOCK=1`)
