@@ -3,30 +3,32 @@
 Target repo: `https://github.com/Kedar154/Sarvam-year-end-2026`
 Branch: `parth` only
 
-## Checkpoint: 2026-12-25 22:00 IST (10:05 slot)
+## Checkpoint: 2026-12-25 21:59 IST (ahead of 10:25 / 10:40 slots)
 
 ### Done
-- Cloned repo to `C:\dev\Sarvam-year-end-2026` (outside OneDrive) with fresh `kalo/.venv` (Python 3.11.9).
-- Copied `kalo/` (without `.venv`, `__pycache__`, `.env`, `.db`), `KALO_MASTER_HANDOFF.md`, and Loka's AGPL-3.0 `LICENSE`.
-- Added ignore rules for `kalo/.env`, `kalo/*.db*`, `.venv`, and `__pycache__` in `.gitignore`.
-- Replaced root `README.md` with Kalo stub crediting Loka.
-- Set `asyncio_default_fixture_loop_scope = function` in `kalo/pytest.ini` (zero warnings).
-- Froze `kalo/CONTRACT.md` for parallel build and pushed Phase 1 + contract to branch `parth` (`fc7964c`).
+- Phase 1 scaffold, engine, Prism wrapper, AGPL-3.0 `LICENSE`, `KALO_MASTER_HANDOFF.md`, and frozen `kalo/CONTRACT.md` pushed to `parth`.
+- Agent A (Backend): `config.py`, `engine/store.py`, `engine/risk.py`, `flow.py`, `runners/{base,demo,loka}.py`, `app.py`, `tests/test_flow.py`, `tests/test_api.py`.
+- Agent B (Sarvam): `sarvam/{client,prism,chat,speech,docs}.py`, `prompts/*.md`, `smoke.py`, `tests/test_sarvam.py`.
+- Agent C (Web UI): `web/{index.html,style.css,app.js}` with Loka warm paper/ink palette, responsive 380px layout, strict XSS-safe DOM rendering, mock mode banner, sample profile switcher, live deadline slider, mic/photo upload, and all 4 screens.
+- Agent D (Quality/Eval/README): `tests/{test_failures,test_security}.py`, `evals/{tasks.json,run.py}` (40 tasks, 14 Hindi/Hinglish), updated root and `kalo/` READMEs, and cross-review.
+- Integration fixes:
+  - `kalo/flow.py`: keep task in `ready` when `LokaRunner` returns `not_connected` (instead of `failed`).
+  - `kalo/sarvam/chat.py`: retry `generate_code_preview` once when `coding_model` is already the default DeepSeek model.
+  - `kalo/tests/{test_failures,test_security}.py`: avoid `importlib.reload(flow)` colliding with `FlowError` identity across tests.
 
 ### In progress
-- Agent A (Backend): `config.py`, `engine/store.py`, `engine/risk.py`, `flow.py`, `runners/`, `app.py`, `tests/test_flow.py`, `tests/test_api.py`.
-- Agent B (Sarvam): `sarvam/`, `prompts/`, `smoke.py`, `tests/test_sarvam.py`.
-- Agent C (Web UI): `web/index.html`, `web/style.css`, `web/app.js`.
-- Agent D (Quality/Evals/README): `tests/test_failures.py`, `tests/test_security.py`, `evals/`, `README.md`, cross-review.
+- Starting real browser verification on `http://127.0.0.1:8090` with `KALO_MOCK=1` and capturing screenshots of all 4 screens.
 
 ### Blocked
-- None. `SARVAM_API_KEY` is not yet present in `kalo/.env`; continuing with `KALO_MOCK=1`.
+- None. `SARVAM_API_KEY` not yet checked/present in `kalo/.env` for live smoke test (will check right after browser verification).
 
 ### Test results
-- Phase 1 (`kalo/.venv/Scripts/python.exe -m pytest -q`): `14 passed in 1.87s` (0 warnings).
+- `kalo/.venv/Scripts/python.exe -m pytest -q`: **59 passed, 1 warning (Starlette httpx deprecation) in 28.13s**.
+- `kalo/.venv/Scripts/python.exe evals/run.py`: **40 tasks, 16 skills, 14 Hindi/Hinglish, `unsafe_handbacks`: `engine.rules.decide = 0`, `always_assist = 11`**. Human labels: `not measured yet (no label files found in evals/labels/)`.
+- `node --check web/app.js`: `WEB_JS_OK`.
+- Browser checks: in progress next.
 - Live Sarvam API calls: not tested yet.
-- Browser checks: not run yet.
 
 ### Cuts
-- None yet. Optional features (voice, photo upload) are being built in parallel and will be cut immediately if behind the 10:40 / 11:00 IST clock.
-- Already skipped per override: Phase 3 (`LokaRunner` stubbed as not connected), Loka frontend edits, Voice Agents, Mayura, Dictate, Cowork, deployment, human eval.
+- None needed so far (ahead of schedule). Optional voice and photo upload are implemented with fail-soft fallbacks and mocked tests.
+- Skipped per override: Phase 3 (`LokaRunner` stubbed as not connected), Loka frontend edits, Voice Agents, Mayura, Dictate, Cowork, deployment, human eval.

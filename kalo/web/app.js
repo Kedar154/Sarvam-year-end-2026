@@ -1,0 +1,2396 @@
+(function () {
+  "use strict";
+
+  var ALL_SKILLS = [
+    { id: "sql", label: "SQL" },
+    { id: "db_migrations", label: "DB Migrations" },
+    { id: "async_concurrency", label: "Async & Concurrency" },
+    { id: "rest_api", label: "REST API" },
+    { id: "auth_security", label: "Auth & Security" },
+    { id: "testing", label: "Testing" },
+    { id: "debugging", label: "Debugging" },
+    { id: "regex_parsing", label: "Regex & Parsing" },
+    { id: "frontend_state", label: "Frontend State" },
+    { id: "css_layout", label: "CSS & Layout" },
+    { id: "caching", label: "Caching" },
+    { id: "queues", label: "Queues" },
+    { id: "deployment_ci", label: "Deployment & CI" },
+    { id: "data_processing", label: "Data Processing" },
+    { id: "system_design", label: "System Design" },
+    { id: "error_handling", label: "Error Handling" }
+  ];
+
+  var CHECKLIST_LABELS = [
+    { key: "main_parts", label: "Main parts" },
+    { key: "data_flow", label: "Data flow" },
+    { key: "edge_case", label: "Edge case" },
+    { key: "done_criteria", label: "Done criteria" }
+  ];
+
+  var MODE_LABELS = {
+    direct: "Direct",
+    assist: "Assist",
+    lead: "You lead",
+    ask_skill: "Pick a skill",
+    ask_level: "Quick check"
+  };
+
+  var MAX_RECORD_SECONDS = 25;
+  var MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+  var POLL_INTERVAL_MS = 3000;
+  var STORAGE_TASK_KEY = "kalo_active_task_id";
+
+  var appState = {
+    health: null,
+    profile: "default",
+    profileLabel: "default",
+    skills: [],
+    task: null,
+    preview: null,
+    previewSeq: 0,
+    previewTimer: null,
+    deadlineHours: 144,
+    activeTab: "new",
+    pollTimer: null,
+    busy: false,
+    mockShown: false,
+    draftAnswer: "",
+    draftTaskId: null,
+    draftTaskState: null,
+    voiceError: "",
+    docError: "",
+    docThinTip: false,
+    taskError: "",
+    recorder: null,
+    recorderStream: null,
+    recorderTimer: null,
+    recorderSecondsLeft: MAX_RECORD_SECONDS,
+    recorderTarget: null,
+    audioPlayer: null,
+    audioUrl: null,
+    audioPlayingBtn: null
+  };
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function el(tag, attrs, children) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (key) {
+        var val = attrs[key];
+        if (val === null || val === undefined || val === false) {
+          return;
+        }
+        if (key === "className") {
+          node.className = String(val);
+        } else if (key === "text") {
+          node.textContent = String(val);
+        } else if (key === "checked") {
+          node.checked = Boolean(val);
+        } else if (key === "disabled") {
+          node.disabled = Boolean(val);
+        } else if (key === "hidden") {
+          node.hidden = Boolean(val);
+        } else if (key === "value") {
+          node.value = String(val);
+        } else if (key.indexOf("on") === 0 && typeof val === "function") {
+          node.addEventListener(key.slice(2).toLowerCase(), val);
+        } else {
+          node.setAttribute(key, val === true ? "" : String(val));
+        }
+      });
+    }
+    if (Array.isArray(children)) {
+      children.forEach(function (child) {
+        if (child === null || child === undefined || child === false) {
+          return;
+        }
+        if (typeof child === "string" || typeof child === "number") {
+          node.appendChild(document.createTextNode(String(child)));
+        } else {
+          node.appendChild(child);
+        }
+      });
+    } else if (children !== null && children !== undefined && children !== false) {
+      if (typeof children === "string" || typeof children === "number") {
+        node.appendChild(document.createTextNode(String(children)));
+      } else {
+        node.appendChild(children);
+      }
+    }
+    return node;
+  }
+
+  function clearNode(node) {
+    if (!node) {
+      return;
+    }
+    while (node.firstChild) {
+      node.removeChild(node.firstChild);
+    }
+  }
+
+  function showToast(message, isError) {
+    var region = byId("toast-region");
+    if (!region) {
+      return;
+    }
+    clearNode(region);
+    if (!message) {
+      return;
+    }
+    var box = el("div", {
+      className: isError ? "toast toast-error" : "toast",
+      text: message
+    });
+    region.appendChild(box);
+  }
+
+  function setInlineError(id, message) {
+    var node = byId(id);
+    if (!node) {
+      return;
+    }
+    if (!message) {
+      node.hidden = true;
+      node.textContent = "";
+    } else {
+      node.hidden = false;
+      node.textContent = message;
+    }
+  }
+
+  function updateMockBanner(isMock) {
+    if (isMock) {
+      appState.mockShown = true;
+    }
+    var banner = byId("mock-banner");
+    if (banner) {
+      banner.hidden = !appState.mockShown;
+    }
+  }
+
+  function modeLabel(mode) {
+    return MODE_LABELS[mode] || String(mode || "Direct");
+  }
+
+  function modePillClass(mode) {
+    if (mode === "direct") {
+      return "pill pill-direct";
+    }
+    if (mode === "assist") {
+      return "pill pill-assist";
+    }
+    if (mode === "lead") {
+      return "pill pill-lead";
+    }
+    return "pill pill-sand";
+  }
+
+  function formatHours(hours) {
+    if (hours === null || hours === undefined || hours === "") {
+      return "No deadline";
+    }
+    var h = Number(hours);
+    if (Number.isNaN(h)) {
+      return "No deadline";
+    }
+    if (h < 1) {
+      return "Less than 1 hour";
+    }
+    if (h === 1) {
+      return "1 hour";
+    }
+    if (h < 48) {
+      var rounded = Math.round(h);
+      return rounded + (rounded === 1 ? " hour" : " hours");
+    }
+    var days = Math.round(h / 24);
+    if (h % 24 !== 0 && days < 7) {
+      return (h / 24).toFixed(1).replace(/\.0$/, "") + " days";
+    }
+    return days + (days === 1 ? " day" : " days");
+  }
+
+  function formatDaysSince(days) {
+    if (days === null || days === undefined) {
+      return "Never";
+    }
+    var d = Math.round(Number(days));
+    if (Number.isNaN(d)) {
+      return "Never";
+    }
+    if (d <= 0) {
+      return "today";
+    }
+    return d + (d === 1 ? " day ago" : " days ago");
+  }
+
+  function formatRuleName(rule) {
+    if (!rule) {
+      return "rule";
+    }
+    return "rule: " + String(rule).replace(/_/g, " ");
+  }
+
+  function safeStorageGet(key) {
+    try {
+      return window.sessionStorage.getItem(key);
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function safeStorageSet(key, val) {
+    try {
+      if (val) {
+        window.sessionStorage.setItem(key, val);
+      } else {
+        window.sessionStorage.removeItem(key);
+      }
+    } catch (_err) {
+      return;
+    }
+  }
+
+  async function apiJson(path, options) {
+    var opts = options || {};
+    var headers = Object.assign({}, opts.headers || {});
+    if (opts.json !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    var fetchOpts = {
+      method: opts.method || "GET",
+      credentials: "same-origin",
+      headers: headers
+    };
+    if (opts.json !== undefined) {
+      fetchOpts.body = JSON.stringify(opts.json);
+    } else if (opts.body !== undefined) {
+      fetchOpts.body = opts.body;
+    }
+    var resp;
+    try {
+      resp = await fetch(path, fetchOpts);
+    } catch (_err) {
+      throw new Error("Could not reach the Kalo server. Please try again.");
+    }
+    var text = await resp.text();
+    var data = null;
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch (_err) {
+        data = null;
+      }
+    }
+    if (!resp.ok) {
+      var msg = (data && data.error) ? data.error : ("Request failed (HTTP " + resp.status + ").");
+      var err = new Error(msg);
+      err.status = resp.status;
+      err.code = data && data.code ? data.code : null;
+      throw err;
+    }
+    return data;
+  }
+
+  function stopAudioPlayback() {
+    if (appState.audioPlayer) {
+      try {
+        appState.audioPlayer.pause();
+        appState.audioPlayer.currentTime = 0;
+      } catch (_err) {
+        /* ignore */
+      }
+      appState.audioPlayer = null;
+    }
+    if (appState.audioUrl) {
+      try {
+        URL.revokeObjectURL(appState.audioUrl);
+      } catch (_err) {
+        /* ignore */
+      }
+      appState.audioUrl = null;
+    }
+    if (appState.audioPlayingBtn) {
+      appState.audioPlayingBtn.textContent = "Play AI voice";
+      appState.audioPlayingBtn.setAttribute("aria-pressed", "false");
+      appState.audioPlayingBtn = null;
+    }
+  }
+
+  function stopRecording(cancelOnly) {
+    if (appState.recorderTimer) {
+      clearInterval(appState.recorderTimer);
+      appState.recorderTimer = null;
+    }
+    var rec = appState.recorder;
+    if (rec && rec.state !== "inactive") {
+      try {
+        if (cancelOnly) {
+          rec._kaloCancelled = true;
+        }
+        rec.stop();
+      } catch (_err) {
+        /* ignore */
+      }
+    }
+    if (cancelOnly && appState.recorderStream) {
+      appState.recorderStream.getTracks().forEach(function (t) {
+        t.stop();
+      });
+      appState.recorderStream = null;
+      appState.recorder = null;
+      appState.recorderTarget = null;
+    }
+  }
+
+  function clearPolling() {
+    if (appState.pollTimer) {
+      clearInterval(appState.pollTimer);
+      appState.pollTimer = null;
+    }
+  }
+
+  function syncPolling() {
+    clearPolling();
+    if (appState.task && appState.task.state === "running") {
+      var taskId = appState.task.id;
+      appState.pollTimer = setInterval(async function () {
+        if (!appState.task || appState.task.id !== taskId || appState.task.state !== "running") {
+          clearPolling();
+          return;
+        }
+        try {
+          var updated = await apiJson("/tasks/" + encodeURIComponent(taskId));
+          setTask(updated, { preservePreview: false, silentDraftReset: true });
+          if (updated.state === "explain" || updated.state === "done") {
+            loadSkills({ silent: true });
+          }
+        } catch (_err) {
+          /* keep polling gently */
+        }
+      }, POLL_INTERVAL_MS);
+    }
+  }
+
+  function switchTab(tabId, focusTab) {
+    appState.activeTab = tabId;
+    var tabs = ["new", "current", "skills"];
+    tabs.forEach(function (id) {
+      var btn = byId("tab-" + id);
+      var panel = byId("panel-" + id);
+      var active = id === tabId;
+      if (btn) {
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+        btn.setAttribute("tabindex", active ? "0" : "-1");
+        if (active && focusTab) {
+          btn.focus();
+        }
+      }
+      if (panel) {
+        panel.hidden = !active;
+      }
+    });
+    if (tabId === "skills") {
+      loadSkills({ silent: true });
+    }
+  }
+
+  function setupTabs() {
+    var tabs = ["new", "current", "skills"];
+    tabs.forEach(function (id, index) {
+      var btn = byId("tab-" + id);
+      if (!btn) {
+        return;
+      }
+      btn.addEventListener("click", function () {
+        switchTab(id, false);
+      });
+      btn.addEventListener("keydown", function (ev) {
+        var nextIdx = -1;
+        if (ev.key === "ArrowRight") {
+          nextIdx = (index + 1) % tabs.length;
+        } else if (ev.key === "ArrowLeft") {
+          nextIdx = (index - 1 + tabs.length) % tabs.length;
+        } else if (ev.key === "Home") {
+          nextIdx = 0;
+        } else if (ev.key === "End") {
+          nextIdx = tabs.length - 1;
+        }
+        if (nextIdx >= 0) {
+          ev.preventDefault();
+          switchTab(tabs[nextIdx], true);
+        }
+      });
+    });
+  }
+
+  function setDeadlinePreset(hoursVal) {
+    appState.deadlineHours = hoursVal === "" || hoursVal === null || hoursVal === undefined ? null : Number(hoursVal);
+    var btns = document.querySelectorAll(".deadline-pills .pill-btn");
+    btns.forEach(function (btn) {
+      var raw = btn.getAttribute("data-hours");
+      var matches = (raw === "" && appState.deadlineHours === null) ||
+        (raw !== "" && appState.deadlineHours !== null && Number(raw) === appState.deadlineHours);
+      btn.setAttribute("aria-pressed", matches ? "true" : "false");
+    });
+  }
+
+  function updateProfileButtons() {
+    var btns = document.querySelectorAll("[data-profile]");
+    btns.forEach(function (btn) {
+      var id = btn.getAttribute("data-profile");
+      btn.setAttribute("aria-pressed", id === appState.profile ? "true" : "false");
+    });
+    var label = byId("active-profile-label");
+    if (label) {
+      label.textContent = appState.profileLabel || appState.profile || "default";
+    }
+  }
+
+  async function loadHealth() {
+    var pill = byId("runner-status-pill");
+    var pubPill = byId("public-mode-pill");
+    var charHint = byId("task-char-hint");
+    try {
+      var data = await apiJson("/health");
+      appState.health = data;
+      updateMockBanner(Boolean(data.mock));
+      if (pill) {
+        if (data.runner === "loka" && data.runner_status === "not_connected") {
+          pill.textContent = "Loka not connected";
+          pill.className = "pill pill-rose";
+        } else if (data.runner === "loka") {
+          pill.textContent = "Loka ready";
+          pill.className = "pill pill-ok";
+        } else {
+          pill.textContent = "Demo runner ready";
+          pill.className = "pill pill-ok";
+        }
+      }
+      if (pubPill) {
+        pubPill.hidden = !data.public_mode;
+      }
+      if (charHint) {
+        charHint.textContent = data.public_mode
+          ? "Public demo limit: 500 characters max"
+          : "Up to 500 chars in public mode";
+      }
+    } catch (_err) {
+      if (pill) {
+        pill.textContent = "Server unreachable";
+        pill.className = "pill pill-rose";
+      }
+    }
+  }
+
+  async function loadSkills(opts) {
+    var silent = opts && opts.silent;
+    setInlineError("skills-error", "");
+    try {
+      var data = await apiJson("/skills");
+      updateMockBanner(Boolean(data.mock));
+      appState.skills = Array.isArray(data.skills) ? data.skills : [];
+      if (data.profile) {
+        appState.profile = data.profile;
+        if (!appState.profileLabel || appState.profile === "default") {
+          appState.profileLabel = data.profile === "beginner"
+            ? "Beginner (sample)"
+            : data.profile === "rusty_expert"
+              ? "Rusty expert (sample)"
+              : "default";
+        }
+      }
+      updateProfileButtons();
+      renderSkills();
+    } catch (err) {
+      if (!silent) {
+        setInlineError("skills-error", err.message || "Could not load skills.");
+      }
+    }
+  }
+
+  async function switchProfile(profileId) {
+    if (appState.busy) {
+      return;
+    }
+    appState.busy = true;
+    try {
+      var data = await apiJson("/profile", {
+        method: "POST",
+        json: { id: profileId }
+      });
+      updateMockBanner(Boolean(data.mock));
+      appState.profile = data.profile || profileId;
+      appState.profileLabel = data.label || (
+        profileId === "beginner"
+          ? "Sample profile: Beginner"
+          : profileId === "rusty_expert"
+            ? "Sample profile: Rusty expert"
+            : "default"
+      );
+      if (Array.isArray(data.skills)) {
+        appState.skills = data.skills;
+      } else {
+        await loadSkills({ silent: true });
+      }
+      updateProfileButtons();
+      renderSkills();
+      var toastText = profileId === "reset"
+        ? "Skills reset to a clean slate."
+        : ("Loaded " + appState.profileLabel + ".");
+      showToast(toastText, false);
+    } catch (err) {
+      showToast(err.message || "Could not switch profile.", true);
+    } finally {
+      appState.busy = false;
+    }
+  }
+
+  async function toggleSkillKeep(skillId, keepVal, checkbox) {
+    try {
+      var updated = await apiJson("/skills/" + encodeURIComponent(skillId), {
+        method: "PATCH",
+        json: { keep: keepVal }
+      });
+      appState.skills = appState.skills.map(function (item) {
+        return item.skill === skillId ? updated : item;
+      });
+      renderSkills();
+      showToast(
+        updated.label + ": keep sharp turned " + (updated.keep ? "on" : "off") + ".",
+        false
+      );
+    } catch (err) {
+      if (checkbox) {
+        checkbox.checked = !keepVal;
+      }
+      showToast(err.message || "Could not update skill setting.", true);
+    }
+  }
+
+  function createSkillBar(skillObj, labelText) {
+    var score = Math.max(0, Math.min(100, Number(skillObj.score || 0)));
+    var conf = Number(skillObj.confidence || 0);
+    var lowConf = Boolean(skillObj.low_confidence || conf < 0.4);
+    var fillClass = "skill-bar-fill " + (
+      score < 40 ? "skill-bar-fill-low" : (score < 70 ? "skill-bar-fill-mid" : "skill-bar-fill-strong")
+    );
+    var track = el("div", {
+      className: lowConf ? "skill-bar-track low-confidence" : "skill-bar-track",
+      role: "progressbar",
+      "aria-label": labelText || (skillObj.label + " score"),
+      "aria-valuemin": "0",
+      "aria-valuemax": "100",
+      "aria-valuenow": String(Math.round(score))
+    }, [
+      el("div", {
+        className: fillClass,
+        style: "width: " + score.toFixed(1) + "%;"
+      })
+    ]);
+    return track;
+  }
+
+  function renderSkills() {
+    var root = byId("skills-root");
+    if (!root) {
+      return;
+    }
+    clearNode(root);
+    if (!appState.skills.length) {
+      root.appendChild(el("div", { className: "card-subtle empty-state" }, [
+        el("p", { className: "hint-text", text: "No skills loaded yet. Try Refresh or pick a sample profile above." })
+      ]));
+      return;
+    }
+
+    appState.skills.forEach(function (sk) {
+      var lowConf = Boolean(sk.low_confidence || Number(sk.confidence || 0) < 0.4);
+      var switchId = "keep-" + sk.skill;
+      var switchInput = el("input", {
+        type: "checkbox",
+        id: switchId,
+        className: "switch-input",
+        role: "switch",
+        checked: Boolean(sk.keep),
+        "aria-label": "Keep " + sk.label + " sharp",
+        onChange: function () {
+          toggleSkillKeep(sk.skill, switchInput.checked, switchInput);
+        }
+      });
+
+      var badges = el("div", { className: "meta-row" });
+      if (sk.rusty) {
+        badges.appendChild(el("span", { className: "pill pill-warn", text: "Rusty" }));
+      }
+      if (!sk.keep) {
+        badges.appendChild(el("span", { className: "pill pill-sand", text: "Keep off" }));
+      }
+
+      var card = el("article", { className: "skill-card" }, [
+        el("div", { className: "skill-card-top" }, [
+          el("div", { className: "stack-sm" }, [
+            el("h3", { className: "skill-name", text: sk.label }),
+            badges
+          ]),
+          el("label", { className: "switch-label", for: switchId }, [
+            switchInput,
+            el("span", { text: "Keep sharp" })
+          ])
+        ]),
+        createSkillBar(sk, sk.label + " skill score"),
+        el("div", { className: "skill-stats" }, [
+          el("span", { text: "Score: " + Math.round(Number(sk.score || 0)) + "/100" }),
+          el("span", { text: "Conf: " + Number(sk.confidence || 0).toFixed(2) }),
+          el("span", { text: "Done: " + Number(sk.times_done || 0) }),
+          el("span", { text: "Last: " + formatDaysSince(sk.days_since) })
+        ]),
+        lowConf ? el("p", { className: "low-conf-note", text: "still learning about you" }) : null
+      ]);
+      root.appendChild(card);
+    });
+  }
+
+  function pickAudioMimeType() {
+    if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+      return "";
+    }
+    var candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+      "audio/ogg;codecs=opus"
+    ];
+    for (var i = 0; i < candidates.length; i++) {
+      if (MediaRecorder.isTypeSupported(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    return "";
+  }
+
+  async function toggleMicRecording(options) {
+    var btn = options.button;
+    var statusNode = options.statusNode;
+    var onTranscript = options.onTranscript;
+    var targetKey = options.targetKey;
+    var idleText = options.idleText || "Record voice (max 25s)";
+
+    if (appState.recorder && appState.recorder.state === "recording") {
+      var wasSame = appState.recorderTarget === targetKey;
+      stopRecording(false);
+      if (wasSame) {
+        return;
+      }
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      if (statusNode) {
+        statusNode.textContent = "Microphone recording is not supported in this browser. Type your text instead.";
+      }
+      showToast("Microphone recording is not supported in this browser.", true);
+      return;
+    }
+
+    var stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (err) {
+      var msg = err && err.name === "NotAllowedError"
+        ? "Microphone permission denied. Type your answer instead."
+        : "Could not access microphone. Type your answer instead.";
+      if (statusNode) {
+        statusNode.textContent = msg;
+      }
+      showToast(msg, true);
+      return;
+    }
+
+    var mimeType = pickAudioMimeType();
+    var chunks = [];
+    var recorder;
+    try {
+      recorder = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
+    } catch (_err) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      if (statusNode) {
+        statusNode.textContent = "Audio recording failed to start. Type your text instead.";
+      }
+      return;
+    }
+
+    appState.recorder = recorder;
+    appState.recorderStream = stream;
+    appState.recorderTarget = targetKey;
+    appState.recorderSecondsLeft = MAX_RECORD_SECONDS;
+
+    function updateRecBtn() {
+      if (btn) {
+        btn.textContent = "Stop (" + appState.recorderSecondsLeft + "s)";
+        btn.classList.add("btn-recording");
+      }
+      if (statusNode) {
+        statusNode.textContent = "Listening... auto-stops in " + appState.recorderSecondsLeft + "s.";
+      }
+    }
+
+    updateRecBtn();
+
+    recorder.ondataavailable = function (ev) {
+      if (ev.data && ev.data.size > 0) {
+        chunks.push(ev.data);
+      }
+    };
+
+    recorder.onstop = async function () {
+      if (appState.recorderTimer) {
+        clearInterval(appState.recorderTimer);
+        appState.recorderTimer = null;
+      }
+      stream.getTracks().forEach(function (t) { t.stop(); });
+      var cancelled = Boolean(recorder._kaloCancelled);
+      appState.recorder = null;
+      appState.recorderStream = null;
+      appState.recorderTarget = null;
+
+      if (btn) {
+        btn.textContent = idleText;
+        btn.classList.remove("btn-recording");
+      }
+      if (cancelled) {
+        if (statusNode) {
+          statusNode.textContent = "";
+        }
+        return;
+      }
+      if (!chunks.length) {
+        if (statusNode) {
+          statusNode.textContent = "No audio captured. Please try again or type.";
+        }
+        return;
+      }
+
+      var actualMime = mimeType || (chunks[0] && chunks[0].type) || "audio/webm";
+      var ext = actualMime.indexOf("mp4") >= 0 ? "mp4" : (actualMime.indexOf("ogg") >= 0 ? "ogg" : "webm");
+      var blob = new Blob(chunks, { type: actualMime });
+      var fd = new FormData();
+      fd.append("file", blob, "recording." + ext);
+      fd.append("mode", "codemix");
+
+      if (statusNode) {
+        statusNode.textContent = "Transcribing audio...";
+      }
+      try {
+        var res = await apiJson("/speech/transcribe", {
+          method: "POST",
+          body: fd
+        });
+        updateMockBanner(Boolean(res.mock));
+        if (!res.ok || !res.text) {
+          var sttErr = res.error || "Could not transcribe audio. Please type your text.";
+          if (statusNode) {
+            statusNode.textContent = sttErr;
+          }
+          showToast(sttErr, true);
+          return;
+        }
+        onTranscript(res.text);
+        if (statusNode) {
+          statusNode.textContent = "Transcript ready to edit before submitting." + (res.mock ? " (mock)" : "");
+        }
+      } catch (err) {
+        var errMsg = err.message || "Speech transcription failed. Please type your text.";
+        if (statusNode) {
+          statusNode.textContent = errMsg;
+        }
+        showToast(errMsg, true);
+      }
+    };
+
+    recorder.start();
+    appState.recorderTimer = setInterval(function () {
+      appState.recorderSecondsLeft -= 1;
+      if (appState.recorderSecondsLeft <= 0) {
+        stopRecording(false);
+      } else {
+        updateRecBtn();
+      }
+    }, 1000);
+  }
+
+  async function uploadDocForText(file, options) {
+    var statusNode = options.statusNode;
+    var onText = options.onText;
+    var onThin = options.onThin;
+    if (!file) {
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      var sizeMsg = "File is too large (max 10 MB).";
+      if (statusNode) {
+        statusNode.textContent = sizeMsg;
+      }
+      showToast(sizeMsg, true);
+      return;
+    }
+    var fd = new FormData();
+    fd.append("file", file, file.name || "design.png");
+    if (statusNode) {
+      statusNode.textContent = "Reading upload...";
+    }
+    try {
+      var res = await apiJson("/docs/parse", {
+        method: "POST",
+        body: fd
+      });
+      updateMockBanner(Boolean(res.mock));
+      if (!res.ok) {
+        var failMsg = res.error || "Document AI could not read this file. Please type the details.";
+        if (statusNode) {
+          statusNode.textContent = failMsg;
+        }
+        if (onThin) {
+          onThin(false);
+        }
+        showToast(failMsg, true);
+        return;
+      }
+      if (res.text) {
+        onText(res.text);
+      }
+      if (onThin) {
+        onThin(Boolean(res.thin));
+      }
+      if (statusNode) {
+        statusNode.textContent = res.thin
+          ? "Parsed with thin text. Please review and add details."
+          : ("Text added to editor." + (res.mock ? " (mock)" : ""));
+      }
+    } catch (err) {
+      var errMsg = err.message || "Document upload failed. Please type the details.";
+      if (statusNode) {
+        statusNode.textContent = errMsg;
+      }
+      if (onThin) {
+        onThin(false);
+      }
+      showToast(errMsg, true);
+    }
+  }
+
+  async function playAiVoice(text, btn, statusNode) {
+    if (!text) {
+      return;
+    }
+    if (appState.audioPlayingBtn === btn) {
+      stopAudioPlayback();
+      if (statusNode) {
+        statusNode.textContent = "";
+      }
+      return;
+    }
+    stopAudioPlayback();
+    btn.disabled = true;
+    btn.textContent = "Loading AI voice...";
+    if (statusNode) {
+      statusNode.textContent = "";
+    }
+    try {
+      var resp = await fetch("/speech/speak", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: text, language_code: "en-IN" })
+      });
+      if (!resp.ok) {
+        var msg = "AI voice is unavailable right now.";
+        try {
+          var errJson = await resp.json();
+          if (errJson && errJson.error) {
+            msg = errJson.error;
+          }
+        } catch (_err) {
+          /* ignore */
+        }
+        throw new Error(msg);
+      }
+      var blob = await resp.blob();
+      var url = URL.createObjectURL(blob);
+      var audio = new Audio(url);
+      appState.audioUrl = url;
+      appState.audioPlayer = audio;
+      appState.audioPlayingBtn = btn;
+      btn.textContent = "Stop AI voice";
+      btn.setAttribute("aria-pressed", "true");
+      audio.addEventListener("ended", function () {
+        stopAudioPlayback();
+      });
+      audio.addEventListener("error", function () {
+        stopAudioPlayback();
+        if (statusNode) {
+          statusNode.textContent = "Could not play audio clip.";
+        }
+      });
+      await audio.play();
+    } catch (err) {
+      stopAudioPlayback();
+      btn.textContent = "Play AI voice";
+      btn.setAttribute("aria-pressed", "false");
+      if (statusNode) {
+        statusNode.textContent = err.message || "AI voice is unavailable.";
+      }
+      showToast(err.message || "AI voice is unavailable.", true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function appendTranscriptToTextarea(ta, text) {
+    if (!ta) {
+      return text;
+    }
+    var current = ta.value.trim();
+    var next = current ? (current + "\n" + text.trim()) : text.trim();
+    ta.value = next;
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    return next;
+  }
+
+  function setTask(task, opts) {
+    var options = opts || {};
+    var prevId = appState.task ? appState.task.id : null;
+    var prevState = appState.task ? appState.task.state : null;
+    appState.task = task;
+    if (task && task.id) {
+      safeStorageSet(STORAGE_TASK_KEY, task.id);
+      updateMockBanner(Boolean(task.mock));
+    } else {
+      safeStorageSet(STORAGE_TASK_KEY, "");
+    }
+    if (!options.preservePreview) {
+      appState.preview = null;
+    }
+    if (!options.silentDraftReset && (!task || task.id !== prevId || task.state !== prevState)) {
+      appState.draftAnswer = "";
+      appState.draftTaskId = task ? task.id : null;
+      appState.draftTaskState = task ? task.state : null;
+      appState.docThinTip = false;
+      appState.docError = "";
+      appState.voiceError = "";
+      appState.taskError = "";
+      stopAudioPlayback();
+      stopRecording(true);
+    }
+    syncPolling();
+    renderCurrentTask();
+  }
+
+  async function requestTaskPreview(taskId, hoursLeft) {
+    var seq = ++appState.previewSeq;
+    try {
+      var data = await apiJson("/tasks/" + encodeURIComponent(taskId) + "/preview", {
+        method: "POST",
+        json: { hours_left: hoursLeft }
+      });
+      if (seq !== appState.previewSeq || !appState.task || appState.task.id !== taskId) {
+        return;
+      }
+      appState.preview = data;
+      updateDecisionPreviewUI();
+    } catch (_err) {
+      /* fail soft for live preview */
+    }
+  }
+
+  function schedulePreview(taskId, hoursLeft) {
+    if (appState.previewTimer) {
+      clearTimeout(appState.previewTimer);
+    }
+    appState.previewTimer = setTimeout(function () {
+      requestTaskPreview(taskId, hoursLeft);
+    }, 100);
+  }
+
+  function updateDecisionPreviewUI() {
+    var task = appState.task;
+    if (!task || task.state !== "decided") {
+      return;
+    }
+    var active = appState.preview || {
+      mode: task.mode,
+      outcome: task.mode,
+      rule: task.rule,
+      reason: task.reason,
+      hours_left: task.hours_left
+    };
+    var displayMode = active.outcome || active.mode || task.mode;
+    var hero = byId("decision-hero-box");
+    if (hero) {
+      hero.className = "decision-hero decision-hero-" + (
+        displayMode === "direct" || displayMode === "assist" || displayMode === "lead" ? displayMode : "direct"
+      );
+    }
+    var headline = byId("decision-mode-headline");
+    if (headline) {
+      headline.textContent = modeLabel(displayMode);
+    }
+    var rulePill = byId("decision-rule-pill");
+    if (rulePill) {
+      rulePill.textContent = formatRuleName(active.rule || task.rule);
+    }
+    var reasonNode = byId("decision-reason-text");
+    if (reasonNode) {
+      reasonNode.textContent = active.reason || task.reason || "";
+    }
+    var previewBadge = byId("decision-preview-badge");
+    var applyBtn = byId("apply-deadline-new-btn");
+    var deadlineTile = byId("input-deadline-value");
+    var sliderVal = byId("slider-hours-label");
+    var hoursDiff = active.hours_left !== undefined && Number(active.hours_left) !== Number(task.hours_left);
+    if (previewBadge) {
+      previewBadge.hidden = !hoursDiff;
+    }
+    if (applyBtn) {
+      applyBtn.hidden = !hoursDiff;
+    }
+    if (deadlineTile && active.hours_left !== undefined) {
+      deadlineTile.textContent = formatHours(active.hours_left) + (hoursDiff ? " (preview)" : "");
+    }
+    if (sliderVal && active.hours_left !== undefined) {
+      sliderVal.textContent = formatHours(active.hours_left);
+    }
+  }
+
+  async function runTaskAction(fn) {
+    if (appState.busy) {
+      return;
+    }
+    appState.busy = true;
+    appState.taskError = "";
+    try {
+      await fn();
+    } catch (err) {
+      appState.taskError = err.message || "Action failed. Please try again.";
+      showToast(appState.taskError, true);
+      renderCurrentTask();
+    } finally {
+      appState.busy = false;
+    }
+  }
+
+  function prefillNewTaskWithDeadline(taskText, hoursLeft, highRisk) {
+    var ta = byId("task-text");
+    if (ta) {
+      ta.value = taskText || "";
+    }
+    var riskCb = byId("task-high-risk");
+    if (riskCb) {
+      riskCb.checked = Boolean(highRisk);
+    }
+    setDeadlinePreset(hoursLeft === null || hoursLeft === undefined ? "" : String(hoursLeft));
+    switchTab("new", false);
+    var submitBtn = byId("submit-task-btn");
+    if (submitBtn) {
+      submitBtn.focus();
+    }
+  }
+
+  function renderDialogueHistory(dialogue, title) {
+    if (!Array.isArray(dialogue) || !dialogue.length) {
+      return null;
+    }
+    var list = el("div", { className: "dialogue-list" });
+    dialogue.forEach(function (entry) {
+      var role = entry.role || "system";
+      var cls = role === "coach"
+        ? "dialogue-item dialogue-coach"
+        : role === "user"
+          ? "dialogue-item dialogue-user"
+          : "dialogue-item";
+      var metaChildren = [
+        el("span", { text: role + (entry.kind ? " (" + entry.kind + ")" : "") })
+      ];
+      if (entry.score !== null && entry.score !== undefined) {
+        metaChildren.push(el("span", {
+          className: "pill pill-sand",
+          text: "score: " + Number(entry.score).toFixed(2)
+        }));
+      }
+      list.appendChild(el("div", { className: cls }, [
+        el("div", { className: "dialogue-meta" }, metaChildren),
+        el("p", { className: "dialogue-text", text: entry.text || "" })
+      ]));
+    });
+    if (title) {
+      return el("details", { className: "details-box" }, [
+        el("summary", { text: title + " (" + dialogue.length + ")" }),
+        el("div", { className: "stack-sm" }, [list])
+      ]);
+    }
+    return list;
+  }
+
+  function buildAiVoiceRow(textToSpeak) {
+    var statusNode = el("span", { className: "hint-text", role: "status", "aria-live": "polite" });
+    var btn = el("button", {
+      type: "button",
+      className: "btn btn-secondary btn-sm",
+      "aria-pressed": "false",
+      text: "Play AI voice",
+      onClick: function () {
+        playAiVoice(textToSpeak, btn, statusNode);
+      }
+    });
+    return el("div", { className: "audio-controls" }, [
+      btn,
+      el("span", { className: "pill pill-sand", text: "AI voice" }),
+      statusNode
+    ]);
+  }
+
+  function buildAnswerControls(options) {
+    var task = options.task;
+    var textarea = el("textarea", {
+      id: options.textareaId,
+      className: "textarea",
+      rows: options.rows || "4",
+      placeholder: options.placeholder || "Type your answer or use the microphone...",
+      value: appState.draftAnswer
+    });
+    textarea.addEventListener("input", function () {
+      appState.draftAnswer = textarea.value;
+    });
+
+    var micStatus = el("span", { className: "hint-text", role: "status", "aria-live": "polite" });
+    var micBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary btn-sm",
+      text: "Record voice (max 25s)",
+      onClick: function () {
+        toggleMicRecording({
+          button: micBtn,
+          statusNode: micStatus,
+          targetKey: options.targetKey,
+          idleText: "Record voice (max 25s)",
+          onTranscript: function (txt) {
+            appState.draftAnswer = appendTranscriptToTextarea(textarea, txt);
+          }
+        });
+      }
+    });
+
+    var toolsRow = el("div", { className: "input-tools-row" }, [
+      el("div", { className: "tool-control" }, [micBtn, micStatus])
+    ]);
+
+    var thinTip = null;
+    if (options.allowPhoto) {
+      var docStatus = el("span", { className: "hint-text", role: "status", "aria-live": "polite" });
+      var docInputId = options.textareaId + "-doc";
+      thinTip = el("div", {
+        className: "notice notice-warn",
+        role: "note",
+        hidden: !appState.docThinTip,
+        text: "Thin text detected from this upload. Please review and add missing details."
+      });
+      var docInput = el("input", {
+        id: docInputId,
+        type: "file",
+        accept: "image/*,.pdf",
+        className: "visually-hidden",
+        onChange: function () {
+          var file = docInput.files && docInput.files[0];
+          if (file) {
+            uploadDocForText(file, {
+              statusNode: docStatus,
+              onText: function (txt) {
+                appState.draftAnswer = appendTranscriptToTextarea(textarea, txt);
+              },
+              onThin: function (isThin) {
+                appState.docThinTip = isThin;
+                thinTip.hidden = !isThin;
+              }
+            });
+          }
+          docInput.value = "";
+        }
+      });
+      toolsRow.appendChild(el("div", { className: "tool-control" }, [
+        el("label", {
+          for: docInputId,
+          className: "btn btn-secondary btn-sm file-label-btn",
+          text: "Upload design photo"
+        }),
+        docInput,
+        docStatus
+      ]));
+    }
+
+    var box = el("div", { className: "stack-sm" }, [
+      el("label", { for: options.textareaId, className: "field-label", text: options.label }),
+      textarea,
+      toolsRow,
+      thinTip
+    ]);
+
+    return {
+      container: box,
+      textarea: textarea,
+      getText: function () {
+        return textarea.value;
+      },
+      setText: function (val) {
+        textarea.value = val;
+        appState.draftAnswer = val;
+      }
+    };
+  }
+
+  function buildJustDoItButton(task) {
+    return el("button", {
+      type: "button",
+      className: "btn btn-just-do-it",
+      text: "Just do it",
+      onClick: function () {
+        runTaskAction(async function () {
+          var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/mode", {
+            method: "POST",
+            json: { mode: "direct", just_do_it: true }
+          });
+          setTask(updated);
+          showToast("Switched to Direct mode.", false);
+        });
+      }
+    });
+  }
+
+  function renderTaskHeader(task, allowJustDoIt) {
+    var badges = [
+      el("span", { className: modePillClass(task.mode), text: modeLabel(task.mode) })
+    ];
+    if (task.skill_label) {
+      badges.push(el("span", { className: "pill pill-sand", text: task.skill_label }));
+    }
+    if (task.high_risk) {
+      badges.push(el("span", { className: "pill pill-rose", text: "High risk" }));
+    }
+    if (task.rule) {
+      badges.push(el("span", { className: "pill", text: formatRuleName(task.rule) }));
+    }
+    return el("div", { className: "card card-compact stack-sm" }, [
+      el("div", { className: "task-summary-bar" }, [
+        el("div", { className: "stack-sm" }, [
+          el("p", { className: "task-summary-text", text: task.text }),
+          el("div", { className: "meta-row" }, badges)
+        ]),
+        allowJustDoIt ? buildJustDoItButton(task) : null
+      ]),
+      task.notice ? el("div", { className: "notice notice-warn", role: "note", text: task.notice }) : null,
+      appState.taskError ? el("div", { className: "notice notice-danger", role: "alert", text: appState.taskError }) : null
+    ]);
+  }
+
+  function renderNeedsSkill(task) {
+    var prompt = task.prompt || {};
+    var topOptions = Array.isArray(prompt.options) && prompt.options.length
+      ? prompt.options
+      : (Array.isArray(task.top_skills) ? task.top_skills.slice(0, 3) : []);
+
+    var optGrid = el("div", { className: "option-grid" });
+    topOptions.forEach(function (opt) {
+      var skillId = typeof opt === "string" ? opt : opt.skill;
+      var label = typeof opt === "string" ? opt : (opt.label || opt.skill);
+      var probText = (opt && typeof opt === "object" && opt.probability !== undefined)
+        ? Math.round(Number(opt.probability) * 100) + "% match"
+        : "";
+      optGrid.appendChild(el("button", {
+        type: "button",
+        className: "option-btn",
+        onClick: function () {
+          runTaskAction(async function () {
+            var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/skill", {
+              method: "POST",
+              json: { skill: skillId }
+            });
+            setTask(updated);
+          });
+        }
+      }, [
+        el("span", { text: label }),
+        probText ? el("span", { className: "option-btn-meta", text: probText }) : null
+      ]));
+    });
+
+    var selectId = "other-skill-select";
+    var selectEl = el("select", { id: selectId, className: "select" }, [
+      el("option", { value: "", text: "Choose from all 16 skills..." })
+    ]);
+    ALL_SKILLS.forEach(function (s) {
+      selectEl.appendChild(el("option", { value: s.id, text: s.label }));
+    });
+
+    var submitOther = el("button", {
+      type: "button",
+      className: "btn btn-primary",
+      text: "Use selected skill",
+      onClick: function () {
+        if (!selectEl.value) {
+          showToast("Please pick a skill from the list first.", true);
+          selectEl.focus();
+          return;
+        }
+        runTaskAction(async function () {
+          var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/skill", {
+            method: "POST",
+            json: { skill: selectEl.value }
+          });
+          setTask(updated);
+        });
+      }
+    });
+
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "card-header" }, [
+        el("h2", { className: "card-title", text: prompt.question || "Which skill matters most for this task?" }),
+        el("p", {
+          className: "card-subtitle",
+          text: task.reason || "Picking the skill lets Kalo check the right history before choosing a mode."
+        })
+      ]),
+      topOptions.length ? optGrid : null,
+      el("div", { className: "card-subtle stack-sm" }, [
+        el("label", { for: selectId, className: "field-label", text: "Something else" }),
+        el("div", { className: "inline-select-row" }, [selectEl, submitOther])
+      ]),
+      el("div", { className: "action-bar" }, [
+        el("span", { className: "hint-text", text: "Want to skip learning checks?" }),
+        buildJustDoItButton(task)
+      ])
+    ]);
+  }
+
+  function renderNeedsLevel(task) {
+    var prompt = task.prompt || {};
+    if (task.needs_self_rating || prompt.kind === "self_rating") {
+      var levels = [
+        { level: 1, label: "New", desc: "Never or rarely used it" },
+        { level: 2, label: "Some", desc: "Used it before, need reminders" },
+        { level: 3, label: "Confident", desc: "Comfortable doing it solo" }
+      ];
+      var grid = el("div", { className: "option-grid" });
+      levels.forEach(function (item) {
+        grid.appendChild(el("button", {
+          type: "button",
+          className: "option-btn",
+          onClick: function () {
+            runTaskAction(async function () {
+              var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/rating", {
+                method: "POST",
+                json: { level: item.level }
+              });
+              setTask(updated);
+              loadSkills({ silent: true });
+            });
+          }
+        }, [
+          el("span", { text: item.label }),
+          el("span", { className: "option-btn-meta", text: item.desc })
+        ]));
+      });
+
+      return el("div", { className: "card stack-md" }, [
+        el("div", { className: "card-header" }, [
+          el("h2", { className: "card-title", text: prompt.question || ("How familiar are you with " + task.skill_label + " right now?") }),
+          el("p", { className: "card-subtitle", text: "One click sets a low-confidence starting point. You can update it anytime." })
+        ]),
+        grid,
+        el("div", { className: "action-bar" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost",
+            text: "Skip",
+            onClick: function () {
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+                  method: "POST",
+                  json: { text: "", skip: true }
+                });
+                setTask(updated);
+              });
+            }
+          }),
+          buildJustDoItButton(task)
+        ])
+      ]);
+    }
+
+    var questionText = prompt.question || "Explain one core concept for this skill.";
+    var ans = buildAnswerControls({
+      task: task,
+      textareaId: "level-answer-text",
+      targetKey: "level",
+      label: "Your answer (editable before submitting)",
+      placeholder: "Write or record a brief answer..."
+    });
+
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "card-header" }, [
+        el("span", { className: "pill pill-aqua", text: "Quick level check" }),
+        el("h2", { className: "card-title", text: questionText }),
+        el("p", { className: "card-subtitle", text: "One short question helps Kalo calibrate your current confidence." })
+      ]),
+      buildAiVoiceRow(questionText),
+      ans.container,
+      el("div", { className: "action-bar" }, [
+        el("div", { className: "action-group" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Submit answer",
+            onClick: function () {
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+                  method: "POST",
+                  json: { text: ans.getText(), skip: false }
+                });
+                setTask(updated);
+                loadSkills({ silent: true });
+              });
+            }
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost",
+            text: "Skip check",
+            onClick: function () {
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+                  method: "POST",
+                  json: { text: "", skip: true }
+                });
+                setTask(updated);
+              });
+            }
+          })
+        ]),
+        buildJustDoItButton(task)
+      ])
+    ]);
+  }
+
+  function renderDecisionCard(task) {
+    var active = appState.preview || {
+      mode: task.mode,
+      outcome: task.mode,
+      rule: task.rule,
+      reason: task.reason,
+      hours_left: task.hours_left
+    };
+    var displayMode = active.outcome || active.mode || task.mode;
+    var inputs = task.inputs || {};
+    var scoreVal = inputs.score !== undefined ? Number(inputs.score) : 0;
+    var confVal = inputs.confidence !== undefined ? Number(inputs.confidence) : 0;
+    var daysVal = inputs.days_since;
+    var isRusty = daysVal !== null && daysVal !== undefined && Number(daysVal) > 28;
+    var timesDone = inputs.times_done !== undefined ? Number(inputs.times_done) : 0;
+    var initialHours = active.hours_left !== null && active.hours_left !== undefined
+      ? Math.max(1, Math.min(168, Math.round(Number(active.hours_left))))
+      : 1;
+    var hoursDiff = active.hours_left !== undefined && Number(active.hours_left) !== Number(task.hours_left);
+
+    var sliderInput = el("input", {
+      id: "live-deadline-slider",
+      type: "range",
+      className: "deadline-range",
+      min: "1",
+      max: "168",
+      step: "1",
+      value: String(initialHours),
+      "aria-label": "Preview deadline in hours"
+    });
+    var sliderLabel = el("span", {
+      id: "slider-hours-label",
+      className: "slider-value",
+      text: formatHours(active.hours_left !== undefined ? active.hours_left : task.hours_left)
+    });
+
+    function onSliderChange(val) {
+      var h = Math.max(1, Math.min(168, Number(val)));
+      sliderInput.value = String(h);
+      sliderLabel.textContent = formatHours(h);
+      schedulePreview(task.id, h);
+    }
+
+    sliderInput.addEventListener("input", function () {
+      onSliderChange(sliderInput.value);
+    });
+
+    var applyDeadlineBtn = el("button", {
+      id: "apply-deadline-new-btn",
+      type: "button",
+      className: "btn btn-secondary btn-sm",
+      hidden: !hoursDiff,
+      text: "Start new task with this deadline",
+      onClick: function () {
+        var h = appState.preview && appState.preview.hours_left !== undefined
+          ? appState.preview.hours_left
+          : Number(sliderInput.value);
+        prefillNewTaskWithDeadline(task.text, h, task.high_risk);
+      }
+    });
+
+    var skillMatchText = task.tag_probability >= 0.999
+      ? "Confirmed by you"
+      : (Math.round(Number(task.tag_probability || 0) * 100) + "% tag match");
+
+    var riskToggleBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary btn-sm",
+      text: task.high_risk ? "Lower risk" : "Mark high risk",
+      onClick: function () {
+        runTaskAction(async function () {
+          var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/risk", {
+            method: "POST",
+            json: { high_risk: !task.high_risk }
+          });
+          setTask(updated);
+          showToast(updated.high_risk ? "Marked as high risk." : "Risk lowered (logged).", false);
+        });
+      }
+    });
+
+    var modeButtons = ["direct", "assist", "lead"].map(function (m) {
+      return el("button", {
+        type: "button",
+        className: "btn btn-sm",
+        "aria-pressed": task.mode === m ? "true" : "false",
+        text: modeLabel(m),
+        onClick: function () {
+          runTaskAction(async function () {
+            var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/mode", {
+              method: "POST",
+              json: { mode: m, just_do_it: false }
+            });
+            setTask(updated);
+            showToast("Mode changed to " + modeLabel(m) + ".", false);
+          });
+        }
+      });
+    });
+
+    return el("div", { className: "card stack-lg" }, [
+      el("div", {
+        id: "decision-hero-box",
+        className: "decision-hero decision-hero-" + (
+          displayMode === "direct" || displayMode === "assist" || displayMode === "lead" ? displayMode : "direct"
+        )
+      }, [
+        el("div", { className: "decision-hero-top" }, [
+          el("h2", { id: "decision-mode-headline", className: "mode-headline", text: modeLabel(displayMode) }),
+          el("span", { id: "decision-rule-pill", className: "pill", text: formatRuleName(active.rule || task.rule) }),
+          el("span", {
+            id: "decision-preview-badge",
+            className: "pill pill-sand",
+            hidden: !hoursDiff,
+            text: "Live preview"
+          })
+        ]),
+        el("p", { id: "decision-reason-text", className: "decision-reason", text: active.reason || task.reason || "" })
+      ]),
+
+      el("div", { className: "slider-box" }, [
+        el("div", { className: "slider-header" }, [
+          el("label", { for: "live-deadline-slider", className: "field-label", text: "Live deadline slider" }),
+          sliderLabel
+        ]),
+        el("div", { className: "slider-row" }, [
+          sliderInput,
+          el("div", { className: "slider-presets" }, [
+            el("button", {
+              type: "button",
+              className: "btn btn-sm btn-secondary",
+              text: "1 hour",
+              onClick: function () { onSliderChange(1); }
+            }),
+            el("button", {
+              type: "button",
+              className: "btn btn-sm btn-secondary",
+              text: "6 days",
+              onClick: function () { onSliderChange(144); }
+            })
+          ])
+        ]),
+        el("div", { className: "action-bar" }, [
+          el("p", { className: "hint-text", text: "Preview only: moving the slider runs the rules locally, no AI call." }),
+          applyDeadlineBtn
+        ])
+      ]),
+
+      el("div", { className: "stack-sm" }, [
+        el("h3", { className: "card-title", text: "The 5 inputs" }),
+        el("div", { className: "inputs-grid" }, [
+          el("div", { className: "input-tile" }, [
+            el("span", { className: "input-tile-label", text: "1. Skill" }),
+            el("span", { className: "input-tile-value", text: task.skill_label || task.skill || "Unknown" }),
+            el("span", { className: "input-tile-sub", text: skillMatchText })
+          ]),
+          el("div", { className: "input-tile" }, [
+            el("span", { className: "input-tile-label", text: "2. Skill score" }),
+            el("span", { className: "input-tile-value", text: Math.round(scoreVal) + " / 100" }),
+            el("span", {
+              className: "input-tile-sub",
+              text: "Confidence " + confVal.toFixed(2) + (confVal < 0.4 ? " (still learning)" : "")
+            })
+          ]),
+          el("div", { className: "input-tile" }, [
+            el("span", { className: "input-tile-label", text: "3. Familiarity" }),
+            el("span", { className: "input-tile-value", text: timesDone + (timesDone === 1 ? " time done" : " times done") }),
+            el("span", {
+              className: "input-tile-sub",
+              text: "Last: " + formatDaysSince(daysVal) + (isRusty ? " (Rusty)" : "")
+            })
+          ]),
+          el("div", { className: "input-tile" }, [
+            el("span", { className: "input-tile-label", text: "4. Risk" }),
+            el("span", {
+              className: "input-tile-value",
+              text: task.high_risk ? "High risk" : "Low risk"
+            }),
+            task.risk_reason ? el("span", { className: "input-tile-sub", text: task.risk_reason }) : null,
+            riskToggleBtn
+          ]),
+          el("div", { className: "input-tile" }, [
+            el("span", { className: "input-tile-label", text: "5. Deadline" }),
+            el("span", {
+              id: "input-deadline-value",
+              className: "input-tile-value",
+              text: formatHours(active.hours_left !== undefined ? active.hours_left : task.hours_left)
+            }),
+            el("span", {
+              className: "input-tile-sub",
+              text: task.hours_left === null ? "Unknown treated as urgent" : "Saved: " + formatHours(task.hours_left)
+            })
+          ])
+        ])
+      ]),
+
+      el("div", { className: "action-bar" }, [
+        el("div", { className: "action-group" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-primary btn-lg",
+            text: "Start",
+            onClick: function (ev) {
+              ev.currentTarget.disabled = true;
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/start", {
+                  method: "POST"
+                });
+                setTask(updated);
+                if (updated.state === "explain" || updated.state === "done") {
+                  loadSkills({ silent: true });
+                }
+              });
+            }
+          }),
+          buildJustDoItButton(task)
+        ]),
+        el("div", { className: "action-group", role: "group", "aria-label": "Change mode" }, [
+          el("span", { className: "muted-label", text: "Change mode:" })
+        ].concat(modeButtons))
+      ])
+    ]);
+  }
+
+  function renderCollectingAssist(task) {
+    var prompt = task.prompt || {};
+    var questionText = prompt.question || "Which approach fits this task best?";
+    var ans = buildAnswerControls({
+      task: task,
+      textareaId: "assist-answer-text",
+      targetKey: "assist",
+      label: "Your key decision (or edit an option above)",
+      placeholder: "Pick an option above or write your own decision..."
+    });
+
+    var optBlock = null;
+    if (Array.isArray(prompt.options) && prompt.options.length) {
+      var grid = el("div", { className: "option-grid" });
+      prompt.options.forEach(function (optText) {
+        grid.appendChild(el("button", {
+          type: "button",
+          className: "option-btn",
+          text: String(optText),
+          onClick: function () {
+            ans.setText(String(optText));
+            ans.textarea.focus();
+          }
+        }));
+      });
+      optBlock = el("div", { className: "stack-sm" }, [
+        el("span", { className: "field-label", text: "Options" }),
+        grid
+      ]);
+    }
+
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "card-header" }, [
+        el("span", { className: "pill pill-assist", text: "Assist: key decision" }),
+        el("h2", { className: "card-title", text: questionText }),
+        el("p", { className: "card-subtitle", text: "Make the key decision and Kalo handles the rest." })
+      ]),
+      buildAiVoiceRow(questionText),
+      optBlock,
+      ans.container,
+      el("div", { className: "action-bar" }, [
+        el("div", { className: "action-group" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Submit decision",
+            onClick: function () {
+              if (!ans.getText().trim()) {
+                showToast("Pick an option or enter your decision first.", true);
+                ans.textarea.focus();
+                return;
+              }
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+                  method: "POST",
+                  json: { text: ans.getText(), skip: false }
+                });
+                setTask(updated);
+                loadSkills({ silent: true });
+              });
+            }
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost",
+            text: "Skip",
+            onClick: function () {
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+                  method: "POST",
+                  json: { text: "", skip: true }
+                });
+                setTask(updated);
+              });
+            }
+          })
+        ]),
+        buildJustDoItButton(task)
+      ]),
+      renderDialogueHistory(task.dialogue, "Conversation so far")
+    ]);
+  }
+
+  function renderCollectingLead(task) {
+    var prompt = task.prompt || {};
+    var questionText = prompt.question || "Describe your design: main parts, data flow, one edge case, and how you will know it is done.";
+    var checklist = prompt.checklist || {};
+    var checklistGrid = el("div", { className: "checklist-grid", "aria-label": "Design checklist" });
+    CHECKLIST_LABELS.forEach(function (item) {
+      var covered = Boolean(checklist[item.key]);
+      checklistGrid.appendChild(el("div", {
+        className: covered ? "checklist-item checklist-covered" : "checklist-item checklist-missing"
+      }, [
+        el("span", { text: item.label }),
+        el("span", {
+          className: covered ? "pill pill-ok" : "pill pill-rose",
+          text: covered ? "Covered" : "Missing"
+        })
+      ]));
+    });
+
+    var ans = buildAnswerControls({
+      task: task,
+      textareaId: "lead-design-text",
+      targetKey: "lead",
+      rows: "5",
+      allowPhoto: true,
+      label: "Your design (type, record voice, or upload a photo)",
+      placeholder: "Describe the main parts, data flow, one edge case, and done criteria..."
+    });
+
+    var fillGapsBtn = prompt.can_fill_gaps ? el("button", {
+      type: "button",
+      className: "btn btn-secondary",
+      text: "Fill the gaps for me",
+      onClick: function () {
+        runTaskAction(async function () {
+          var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+            method: "POST",
+            json: { text: ans.getText(), skip: false, fill_gaps: true }
+          });
+          setTask(updated);
+          loadSkills({ silent: true });
+        });
+      }
+    }) : null;
+
+    var hintsHistory = Array.isArray(task.dialogue) && task.dialogue.length
+      ? el("div", { className: "stack-sm" }, [
+          el("h3", { className: "card-title", text: "Hints and attempts" }),
+          renderDialogueHistory(task.dialogue, null)
+        ])
+      : null;
+
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "card-header" }, [
+        el("div", { className: "meta-row" }, [
+          el("span", { className: "pill pill-lead", text: "You lead: design" }),
+          el("span", { className: "pill pill-sand", text: "Hints used: " + Number(task.hints_used || 0) })
+        ]),
+        el("h2", { className: "card-title", text: questionText }),
+        el("p", { className: "card-subtitle", text: "Cover all four parts below. Kalo builds only what you describe." })
+      ]),
+      buildAiVoiceRow(questionText),
+      checklistGrid,
+      hintsHistory,
+      ans.container,
+      el("div", { className: "action-bar" }, [
+        el("div", { className: "action-group" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Check design",
+            onClick: function () {
+              if (!ans.getText().trim()) {
+                showToast("Write, record, or upload your design first.", true);
+                ans.textarea.focus();
+                return;
+              }
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+                  method: "POST",
+                  json: { text: ans.getText(), skip: false }
+                });
+                setTask(updated);
+                loadSkills({ silent: true });
+              });
+            }
+          }),
+          fillGapsBtn
+        ]),
+        buildJustDoItButton(task)
+      ])
+    ]);
+  }
+
+  function renderReady(task) {
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "card-header" }, [
+        el("h2", { className: "card-title", text: "Ready to run" }),
+        el("p", { className: "card-subtitle", text: "Your brief is prepared. Start the runner to generate the result." })
+      ]),
+      task.runner_status ? el("p", { className: "hint-text", text: "Runner status: " + task.runner_status }) : null,
+      el("div", { className: "action-bar" }, [
+        el("button", {
+          type: "button",
+          className: "btn btn-primary",
+          text: "Retry start",
+          onClick: function () {
+            runTaskAction(async function () {
+              var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/start", {
+                method: "POST"
+              });
+              setTask(updated);
+              if (updated.state === "explain" || updated.state === "done") {
+                loadSkills({ silent: true });
+              }
+            });
+          }
+        }),
+        buildJustDoItButton(task)
+      ])
+    ]);
+  }
+
+  function renderRunning(task) {
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "running-box", role: "status", "aria-live": "polite" }, [
+        el("div", { className: "spinner", "aria-hidden": "true" }),
+        el("div", { className: "stack-sm" }, [
+          el("strong", { text: "Generating result..." }),
+          el("span", { className: "hint-text", text: "Polling status every 3 seconds." })
+        ])
+      ]),
+      el("div", { className: "action-bar" }, [
+        el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          text: "Check status now",
+          onClick: function () {
+            runTaskAction(async function () {
+              var updated = await apiJson("/tasks/" + encodeURIComponent(task.id));
+              setTask(updated, { silentDraftReset: true });
+              if (updated.state === "explain" || updated.state === "done") {
+                loadSkills({ silent: true });
+              }
+            });
+          }
+        })
+      ])
+    ]);
+  }
+
+  function renderResultCard(task) {
+    var result = task.result;
+    if (!result) {
+      return null;
+    }
+    var codeText = typeof result.code === "string" ? result.code : "";
+    var copyBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary btn-sm",
+      text: "Copy code",
+      onClick: async function () {
+        if (!navigator.clipboard || !navigator.clipboard.writeText) {
+          showToast("Copy is not available in this browser.", true);
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(codeText);
+          copyBtn.textContent = "Copied";
+          setTimeout(function () {
+            copyBtn.textContent = "Copy code";
+          }, 1500);
+        } catch (_err) {
+          showToast("Could not copy to clipboard.", true);
+        }
+      }
+    });
+
+    var badges = [];
+    if (result.label) {
+      badges.push(el("span", { className: "pill pill-lemon", text: result.label }));
+    }
+    if (result.model) {
+      badges.push(el("span", { className: "pill pill-sand", text: result.model }));
+    }
+    if (result.mock) {
+      badges.push(el("span", { className: "pill pill-sand", text: "mock" }));
+    }
+
+    var codeEl = el("code");
+    codeEl.textContent = codeText;
+    var preEl = el("pre", { className: "code-preview" }, [codeEl]);
+
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "code-card-head" }, [
+        el("div", { className: "stack-sm" }, [
+          el("h2", { className: "card-title", text: result.filename || "Result" }),
+          badges.length ? el("div", { className: "meta-row" }, badges) : null
+        ]),
+        codeText ? copyBtn : null
+      ]),
+      codeText ? preEl : null,
+      result.explanation ? el("div", { className: "card-subtle stack-sm" }, [
+        el("strong", { text: "Explanation" }),
+        el("p", { className: "dialogue-text", text: result.explanation })
+      ]) : null
+    ]);
+  }
+
+  function renderExplainCard(task) {
+    if (task.state !== "explain" || !task.prompt) {
+      return null;
+    }
+    var questionText = task.prompt.question || "In your own words, why did this design work this way?";
+    var ans = buildAnswerControls({
+      task: task,
+      textareaId: "explain-answer-text",
+      targetKey: "explain",
+      label: "Your explanation (optional, never blocks viewing the result)",
+      placeholder: "Explain briefly by typing or speaking..."
+    });
+
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "card-header" }, [
+        el("span", { className: "pill pill-aqua", text: "Optional explain-back" }),
+        el("h2", { className: "card-title", text: questionText }),
+        el("p", { className: "card-subtitle", text: "A short explanation updates your skill bar. You can skip anytime." })
+      ]),
+      buildAiVoiceRow(questionText),
+      ans.container,
+      el("div", { className: "action-bar" }, [
+        el("div", { className: "action-group" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Submit explanation",
+            onClick: function () {
+              if (!ans.getText().trim()) {
+                showToast("Write or record a short explanation, or click Skip.", true);
+                ans.textarea.focus();
+                return;
+              }
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+                  method: "POST",
+                  json: { text: ans.getText(), skip: false }
+                });
+                setTask(updated);
+                loadSkills({ silent: true });
+                showToast("Explanation saved.", false);
+              });
+            }
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost",
+            text: "Skip",
+            onClick: function () {
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+                  method: "POST",
+                  json: { text: "", skip: true }
+                });
+                setTask(updated);
+              });
+            }
+          })
+        ])
+      ])
+    ]);
+  }
+
+  function renderSkillComparison(task) {
+    var before = task.skill_before;
+    var after = task.skill_after;
+    if (!before && !after) {
+      return null;
+    }
+
+    function buildCol(title, sk) {
+      if (!sk) {
+        return null;
+      }
+      var lowConf = Boolean(sk.low_confidence || Number(sk.confidence || 0) < 0.4);
+      return el("div", { className: "card-subtle stack-sm" }, [
+        el("div", { className: "label-row" }, [
+          el("strong", { text: title }),
+          el("span", { className: "pill pill-sand", text: Math.round(Number(sk.score || 0)) + " / 100" })
+        ]),
+        createSkillBar(sk, title + " " + (sk.label || "skill") + " score"),
+        el("div", { className: "skill-stats" }, [
+          el("span", { text: "Conf: " + Number(sk.confidence || 0).toFixed(2) }),
+          el("span", { text: "Done: " + Number(sk.times_done || 0) })
+        ]),
+        lowConf ? el("p", { className: "low-conf-note", text: "still learning about you" }) : null
+      ]);
+    }
+
+    var deltaPill = null;
+    if (before && after) {
+      var delta = Number(after.score || 0) - Number(before.score || 0);
+      var sign = delta > 0 ? "+" : "";
+      deltaPill = el("span", {
+        className: delta > 0 ? "pill pill-ok" : "pill pill-sand",
+        text: "Change: " + sign + delta.toFixed(1) + " pts"
+      });
+    }
+
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "label-row" }, [
+        el("h3", { className: "card-title", text: "Skill update: " + ((after && after.label) || (before && before.label) || task.skill_label || "Skill") }),
+        deltaPill
+      ]),
+      el("div", { className: "compare-grid" }, [
+        buildCol("Before", before),
+        buildCol("After", after)
+      ])
+    ]);
+  }
+
+  function renderFailed(task) {
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "card-header" }, [
+        el("h2", { className: "card-title", text: "Task failed" }),
+        el("p", { className: "card-subtitle", text: "You can retry this step or switch to Direct mode." })
+      ]),
+      el("div", {
+        className: "notice notice-danger",
+        role: "alert",
+        text: task.error || "Something went wrong while running this task."
+      }),
+      el("div", { className: "action-bar" }, [
+        el("div", { className: "action-group" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Retry",
+            onClick: function () {
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/start", {
+                  method: "POST"
+                });
+                setTask(updated);
+              });
+            }
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-just-do-it",
+            text: "Switch to Direct (Just do it)",
+            onClick: function () {
+              runTaskAction(async function () {
+                var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/mode", {
+                  method: "POST",
+                  json: { mode: "direct", just_do_it: true }
+                });
+                setTask(updated);
+              });
+            }
+          })
+        ])
+      ])
+    ]);
+  }
+
+  function renderCurrentTask() {
+    var root = byId("current-task-root");
+    if (!root) {
+      return;
+    }
+    clearNode(root);
+    var task = appState.task;
+    if (!task) {
+      root.appendChild(el("div", { className: "card empty-state stack-md" }, [
+        el("h2", { className: "card-title", text: "No active task yet" }),
+        el("p", { className: "card-subtitle", text: "Create a task in the New task tab to see Kalo's decision and workflow." }),
+        el("div", {}, [
+          el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Go to New task",
+            onClick: function () {
+              switchTab("new", false);
+            }
+          })
+        ])
+      ]));
+      return;
+    }
+
+    var canJustDoIt = task.state !== "running" && task.state !== "explain" && task.state !== "done";
+    root.appendChild(renderTaskHeader(task, canJustDoIt && task.state !== "decided"));
+
+    if (task.state === "needs_skill") {
+      root.appendChild(renderNeedsSkill(task));
+    } else if (task.state === "needs_level") {
+      root.appendChild(renderNeedsLevel(task));
+    } else if (task.state === "decided") {
+      root.appendChild(renderDecisionCard(task));
+    } else if (task.state === "collecting" && task.mode === "assist") {
+      root.appendChild(renderCollectingAssist(task));
+    } else if (task.state === "collecting" && task.mode === "lead") {
+      root.appendChild(renderCollectingLead(task));
+    } else if (task.state === "ready") {
+      root.appendChild(renderReady(task));
+    } else if (task.state === "running") {
+      root.appendChild(renderRunning(task));
+    } else if (task.state === "explain" || task.state === "done") {
+      var resCard = renderResultCard(task);
+      var expCard = renderExplainCard(task);
+      var cmpCard = renderSkillComparison(task);
+      var dlgBox = renderDialogueHistory(task.dialogue, "Full dialogue log");
+      if (resCard) {
+        root.appendChild(resCard);
+      }
+      if (expCard) {
+        root.appendChild(expCard);
+      }
+      if (cmpCard) {
+        root.appendChild(cmpCard);
+      }
+      if (dlgBox) {
+        root.appendChild(dlgBox);
+      }
+      root.appendChild(el("div", { className: "action-bar" }, [
+        el("button", {
+          type: "button",
+          className: "btn btn-primary",
+          text: "Start another task",
+          onClick: function () {
+            switchTab("new", false);
+          }
+        })
+      ]));
+    } else if (task.state === "failed") {
+      root.appendChild(renderFailed(task));
+    } else {
+      root.appendChild(el("div", { className: "card" }, [
+        el("p", { text: "Task state: " + String(task.state) })
+      ]));
+    }
+  }
+
+  function setupNewTaskForm() {
+    var form = byId("new-task-form");
+    var ta = byId("task-text");
+    var micBtn = byId("new-mic-btn");
+    var micStatus = byId("new-mic-status");
+    var docInput = byId("new-doc-input");
+    var docStatus = byId("new-doc-status");
+    var docTip = byId("new-doc-tip");
+    var submitBtn = byId("submit-task-btn");
+
+    document.querySelectorAll("[data-task-chip]").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        if (ta) {
+          ta.value = chip.getAttribute("data-task-chip") || "";
+          ta.focus();
+          setInlineError("new-task-error", "");
+        }
+      });
+    });
+
+    document.querySelectorAll(".deadline-pills .pill-btn").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setDeadlinePreset(btn.getAttribute("data-hours"));
+      });
+    });
+
+    if (micBtn) {
+      micBtn.addEventListener("click", function () {
+        toggleMicRecording({
+          button: micBtn,
+          statusNode: micStatus,
+          targetKey: "new_task",
+          idleText: "Record voice (max 25s)",
+          onTranscript: function (txt) {
+            appendTranscriptToTextarea(ta, txt);
+          }
+        });
+      });
+    }
+
+    if (docInput) {
+      docInput.addEventListener("change", function () {
+        var file = docInput.files && docInput.files[0];
+        if (file) {
+          uploadDocForText(file, {
+            statusNode: docStatus,
+            onText: function (txt) {
+              appendTranscriptToTextarea(ta, txt);
+            },
+            onThin: function (isThin) {
+              if (docTip) {
+                docTip.hidden = !isThin;
+              }
+            }
+          });
+        }
+        docInput.value = "";
+      });
+    }
+
+    if (form) {
+      form.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        setInlineError("new-task-error", "");
+        var text = ta ? ta.value.trim() : "";
+        if (!text) {
+          setInlineError("new-task-error", "Please enter, record, or upload a coding task first.");
+          if (ta) {
+            ta.focus();
+          }
+          return;
+        }
+        if (appState.health && appState.health.public_mode && text.length > 500) {
+          setInlineError("new-task-error", "In public demo mode, task text must be 500 characters or fewer.");
+          if (ta) {
+            ta.focus();
+          }
+          return;
+        }
+        var highRiskCb = byId("task-high-risk");
+        var payload = {
+          text: text,
+          hours_left: appState.deadlineHours,
+          high_risk: Boolean(highRiskCb && highRiskCb.checked)
+        };
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Deciding...";
+        }
+        try {
+          var task = await apiJson("/tasks", {
+            method: "POST",
+            json: payload
+          });
+          setTask(task);
+          switchTab("current", false);
+          showToast("Task analyzed.", false);
+        } catch (err) {
+          setInlineError("new-task-error", err.message || "Could not create task.");
+        } finally {
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Decide mode";
+          }
+        }
+      });
+    }
+  }
+
+  function setupProfileBar() {
+    document.querySelectorAll("[data-profile]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        switchProfile(btn.getAttribute("data-profile"));
+      });
+    });
+    var refreshBtn = byId("refresh-skills-btn");
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", function () {
+        loadSkills({ silent: false });
+      });
+    }
+  }
+
+  async function restoreSavedTask() {
+    var savedId = safeStorageGet(STORAGE_TASK_KEY);
+    if (!savedId) {
+      renderCurrentTask();
+      return;
+    }
+    try {
+      var task = await apiJson("/tasks/" + encodeURIComponent(savedId));
+      setTask(task);
+    } catch (_err) {
+      safeStorageSet(STORAGE_TASK_KEY, "");
+      renderCurrentTask();
+    }
+  }
+
+  async function init() {
+    setupTabs();
+    setupProfileBar();
+    setupNewTaskForm();
+    setDeadlinePreset("144");
+    renderCurrentTask();
+    await Promise.all([
+      loadHealth(),
+      loadSkills({ silent: true }),
+      restoreSavedTask()
+    ]);
+  }
+
+  window.addEventListener("beforeunload", function () {
+    clearPolling();
+    stopAudioPlayback();
+    stopRecording(true);
+  });
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

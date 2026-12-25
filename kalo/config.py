@@ -29,13 +29,15 @@ class Settings:
     coding_model: str = "deepseekv4.1-flash-1017"
     coding_model_final: str = "glm5.3"
     coach_model: str = "sarvam-105b"
-    runner: str = "loka"
+    runner: str = "demo"
     loka_mcp_url: str = "http://127.0.0.1:8081/mcp"
     loka_token: str = field(default="", repr=False)
     loka_agent: str = ""
     loka_web_url: str = "http://localhost:3000"
     kalo_db: str = "kalo.db"
     kalo_public: bool = False
+    kalo_mock: bool = False
+    kalo_mock_prism_fail: bool = False
     port: int = 8090
     prism_timeout: float = PRISM_TIMEOUT
     coach_timeout: float = COACH_TIMEOUT
@@ -58,6 +60,7 @@ class Settings:
             "has_loka_token": self.has_loka_token,
             "runner": self.runner,
             "kalo_public": self.kalo_public,
+            "mock": self.kalo_mock,
             "coding_model": self.coding_model,
             "coach_model": self.coach_model,
             "port": self.port,
@@ -69,8 +72,15 @@ def get_settings(*, reload_env: bool = False) -> Settings:
         load_dotenv(ENV_PATH, override=reload_env)
 
     kalo_public = _as_bool(os.getenv("KALO_PUBLIC", "0"))
-    runner = "demo" if kalo_public else (os.getenv("RUNNER") or "loka").strip().lower()
-    if runner not in {"loka", "demo"}:
+    kalo_mock = _as_bool(os.getenv("KALO_MOCK", "0"))
+    kalo_mock_prism_fail = _as_bool(os.getenv("KALO_MOCK_PRISM_FAIL", "0"))
+
+    raw_runner = (os.getenv("RUNNER") or "").strip().lower()
+    if kalo_public or not raw_runner:
+        runner = "demo"
+    elif raw_runner in {"loka", "demo"}:
+        runner = raw_runner
+    else:
         runner = "demo"
 
     raw_port = (os.getenv("PORT") or "8090").strip()
@@ -92,5 +102,7 @@ def get_settings(*, reload_env: bool = False) -> Settings:
         loka_web_url=(os.getenv("LOKA_WEB_URL") or "http://localhost:3000").strip().rstrip("/"),
         kalo_db=(os.getenv("KALO_DB") or "kalo.db").strip(),
         kalo_public=kalo_public,
+        kalo_mock=kalo_mock,
+        kalo_mock_prism_fail=kalo_mock_prism_fail,
         port=port,
     )

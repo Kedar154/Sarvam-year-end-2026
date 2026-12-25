@@ -1,0 +1,1434 @@
+"""Task flow state machine, reason templates, brief builder, and sample profiles."""
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from config import Settings, get_settings
+from engine.risk import combine_risk
+from engine.rules import RUSTY_AFTER_DAYS, Task as RuleTask, decide
+from engine.skills import SELF_RATING
+from engine.store import Store, format_utc
+from runners import Runner, get_runner
+from sarvam import prism as sarvam_prism
+
+SKILL_LABELS: dict[str, str] = {
+    "sql": "SQL",
+    "db_migrations": "DB Migrations",
+    "async_concurrency": "Async & Concurrency",
+    "rest_api": "REST API",
+    "auth_security": "Auth & Security",
+    "testing": "Testing",
+    "debugging": "Debugging",
+    "regex_parsing": "Regex & Parsing",
+    "frontend_state": "Frontend State",
+    "css_layout": "CSS & Layout",
+    "caching": "Caching",
+    "queues": "Queues",
+    "deployment_ci": "Deployment & CI",
+    "data_processing": "Data Processing",
+    "system_design": "System Design",
+    "error_handling": "Error Handling",
+    "other": "Other",
+}
+
+SKILL_ORDER: list[str] = [k for k in SKILL_LABELS if k != "other"]
+
+DESIGN_KEYS: list[str] = ["main_parts", "data_flow", "edge_case", "done_criteria"]
+
+VALID_MODES = {"direct", "assist", "lead"}
+PRE_RUN_STATES = {"new", "needs_skill", "needs_level", "decided", "collecting", "ready", "failed"}
+
+MAX_PUBLIC_TASKS_PER_USER = 20
+MAX_PUBLIC_TASKS_TOTAL = 300
+MAX_PUBLIC_TEXT_CHARS = 500
+
+MODE_LABELS = {
+    "direct": "Direct",
+    "assist": "Assist",
+    "lead": "You lead",
+}
+
+PROFILE_LABELS = {
+    "beginner": "Sample profile: Beginner (simulated)",
+    "rusty_expert": "Sample profile: Rusty Expert (simulated)",
+    "reset": "Default profile (cleared)",
+}
+
+PROFILE_SEEDS: dict[str, list[dict[str, Any]]] = {
+    "beginner": [
+        # caching: score ~25, conf ~0.52, days_since 1.0 -> 1h=direct, 144h=lead
+        {"skill": "caching", "kind": "self_rating", "result": 0.2, "age_days": 5},
+        {"skill": "caching", "kind": "explain", "result": 0.26, "age_days": 4},
+        {"skill": "caching", "kind": "explain", "result": 0.26, "age_days": 3},
+        {"skill": "caching", "kind": "explain", "result": 0.26, "age_days": 2},
+        {"skill": "caching", "kind": "explain", "result": 0.26, "age_days": 1},
+        # rest_api: score ~55, conf ~0.52, days_since 1.0 -> 144h=assist
+        {"skill": "rest_api", "kind": "self_rating", "result": 0.5, "age_days": 5},
+        {"skill": "rest_api", "kind": "explain", "result": 0.56, "age_days": 4},
+        {"skill": "rest_api", "kind": "explain", "result": 0.56, "age_days": 3},
+        {"skill": "rest_api", "kind": "explain", "result": 0.56, "age_days": 2},
+        {"skill": "rest_api", "kind": "explain", "result": 0.56, "age_days": 1},
+        # testing: score ~82, conf ~0.52, days_since 1.0 -> 144h=direct (strong)
+        {"skill": "testing", "kind": "self_rating", "result": 0.8, "age_days": 5},
+        {"skill": "testing", "kind": "explain", "result": 0.83, "age_days": 4},
+        {"skill": "testing", "kind": "explain", "result": 0.83, "age_days": 3},
+        {"skill": "testing", "kind": "explain", "result": 0.83, "age_days": 2},
+        {"skill": "testing", "kind": "explain", "result": 0.83, "age_days": 1},
+        # sql: intentionally empty -> triggers needs_self_rating + ask_level
+    ],
+    "rusty_expert": [
+        # caching: score ~85, conf > 0.40, days_since 40.0 -> rusty -> 144h=assist
+        {"skill": "caching", "kind": "self_rating", "result": 0.8, "age_days": 48},
+        {"skill": "caching", "kind": "explain", "result": 0.86, "age_days": 46},
+        {"skill": "caching", "kind": "explain", "result": 0.86, "age_days": 45},
+        {"skill": "caching", "kind": "explain", "result": 0.86, "age_days": 44},
+        {"skill": "caching", "kind": "explain", "result": 0.86, "age_days": 42},
+        {"skill": "caching", "kind": "explain", "result": 0.86, "age_days": 41},
+        {"skill": "caching", "kind": "explain", "result": 0.86, "age_days": 40},
+        # sql: score ~85, conf ~0.52, days_since 2.0 -> 144h=direct
+        {"skill": "sql", "kind": "self_rating", "result": 0.8, "age_days": 6},
+        {"skill": "sql", "kind": "explain", "result": 0.86, "age_days": 5},
+        {"skill": "sql", "kind": "explain", "result": 0.86, "age_days": 4},
+        {"skill": "sql", "kind": "explain", "result": 0.86, "age_days": 3},
+        {"skill": "sql", "kind": "explain", "result": 0.86, "age_days": 2},
+        # regex_parsing: score ~22, conf ~0.52, days_since 1.0 -> 144h=lead
+        {"skill": "regex_parsing", "kind": "self_rating", "result": 0.2, "age_days": 5},
+        {"skill": "regex_parsing", "kind": "explain", "result": 0.22, "age_days": 4},
+        {"skill": "regex_parsing", "kind": "explain", "result": 0.22, "age_days": 3},
+        {"skill": "regex_parsing", "kind": "explain", "result": 0.22, "age_days": 2},
+        {"skill": "regex_parsing", "kind": "explain", "result": 0.22, "age_days": 1},
+    ],
+    "reset": [],
+}
+
+LEVEL_FALLBACKS: dict[str, tuple[str, str]] = {
+    "caching": (
+        "When would you invalidate a cache entry after data changes?",
+        "Invalidate or update the cache on write so reads do not stay stale.",
+    ),
+    "sql": (
+        "Why can adding an index speed up reads while slowing down writes?",
+        "Indexes avoid full table scans on reads but must be updated on each write.",
+    ),
+    "rest_api": (
+        "When should an HTTP endpoint return 404 instead of 400?",
+        "Use 400 for invalid client input and 404 when the requested resource does not exist.",
+    ),
+}
+
+UNSCORED_NOTICE = "Answer saved, could not score automatically."
+PRISM_UNAVAILABLE_NOTICE = "Prism unavailable, please pick the skill below."
+
+
+class FlowError(Exception):
+    """Structured error raised by FlowService for API translation."""
+
+    def __init__(self, message: str, code: str = "bad_request", status_code: int = 400) -> None:
+        super().__init__(message)
+        self.message = message
+        self.code = code
+        self.status_code = status_code
+
+
+def skill_label(skill_id: str | None) -> str:
+    if not skill_id:
+        return "Other"
+    return SKILL_LABELS.get(skill_id, skill_id.replace("_", " ").title())
+
+
+def format_time(hours_left: float | None) -> str:
+    if hours_left is None:
+        return "unknown"
+    h = float(hours_left)
+    if h < 1.0:
+        mins = max(1, int(round(h * 60)))
+        return "1 minute" if mins == 1 else f"{mins} minutes"
+    if h == 1.0:
+        return "1 hour"
+    if h < 48.0:
+        rounded = int(h) if h.is_integer() else round(h, 1)
+        return f"{rounded} hours"
+    days = h / 24.0
+    if abs(days - round(days)) < 0.05:
+        d = int(round(days))
+        return "1 day" if d == 1 else f"{d} days"
+    return f"{round(days, 1)} days"
+
+
+def format_reason(
+    rule: str,
+    *,
+    skill: str | None,
+    hours_left: float | None,
+    risk_reason: str | None,
+    days_since: float | None,
+) -> str:
+    label = skill_label(skill)
+    rusty = days_since is not None and days_since > RUSTY_AFTER_DAYS
+    if rule == "override":
+        return "You asked me to just do it."
+    if rule == "high_risk":
+        reason = risk_reason or "high risk"
+        return f"A mistake here is costly ({reason}), so I'll do it and you approve."
+    if rule == "urgent":
+        if hours_left is None:
+            return "No deadline is set, so I'll treat it as urgent."
+        return f"It's due in {format_time(hours_left)}, so I'll do it."
+    if rule == "not_kept":
+        return f"You're not trying to keep {label}."
+    if rule == "strong":
+        return f"You're already strong at {label}."
+    if rule == "learn":
+        return f"{label} is new to you, the risk is low and you have {format_time(hours_left)}."
+    if rule == "practise":
+        if rusty and days_since is not None:
+            days = int(round(days_since))
+            return f"You haven't done {label} yourself in {days} days."
+        return f"You know some {label}. You make the key decision and I'll do the rest."
+    if rule == "skipped_question":
+        return "You skipped the check, so I'll do it."
+    if rule == "unsure_skill":
+        return "I'm not sure which skill this task tests. Pick one to continue."
+    if rule == "low_confidence":
+        return f"I'm still learning your level in {label}. One quick check helps calibrate this."
+    return "I'll adjust how much you do based on your skill and deadline."
+
+
+def _format_top_skills(raw: list[tuple[str, float]] | list[dict[str, Any]]) -> list[dict[str, Any]]:
+    formatted: list[dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, dict):
+            sid = str(item.get("skill") or "")
+            prob = float(item.get("probability") or 0.0)
+        else:
+            sid, prob = str(item[0]), float(item[1])
+        if sid in SKILL_LABELS and sid != "other":
+            formatted.append({"skill": sid, "label": skill_label(sid), "probability": round(prob, 4)})
+    return formatted[:3]
+
+
+def _append_dialogue(
+    dialogue: list[dict[str, Any]],
+    role: str,
+    kind: str,
+    text: str,
+    *,
+    score: float | None = None,
+) -> list[dict[str, Any]]:
+    out = list(dialogue or [])
+    out.append(
+        {
+            "role": role,
+            "kind": kind,
+            "text": text,
+            "score": score,
+            "created_at": format_utc(),
+        }
+    )
+    return out
+
+
+def build_brief(
+    mode: str,
+    task_text: str,
+    *,
+    design_text: str = "",
+    decision_text: str = "",
+    high_risk: bool = False,
+) -> str:
+    done_line = "Finish by running the relevant tests and listing what you ran and the result. Never merge."
+    risk_line = "\nDo not deploy. Leave the change for the user to approve." if high_risk else ""
+
+    if mode == "lead":
+        design_block = design_text.strip() or "(User requested Kalo to fill the remaining gaps.)"
+        return (
+            "[KALO MODE: YOU LEAD]\n"
+            f"Task: {task_text}\n"
+            "The user designed this. Build exactly this design. Do not add features or swap the approach.\n"
+            "If the design cannot work, stop and say why instead of replacing it.\n\n"
+            "User's design:\n"
+            f"{design_block}\n\n"
+            "Done means:\n"
+            "Follow the verification steps in the design.\n\n"
+            f"{done_line}{risk_line}"
+        )
+
+    if mode == "assist":
+        decision_block = decision_text.strip() or "(No decision specified; use the simplest clear approach.)"
+        return (
+            "[KALO MODE: ASSIST]\n"
+            f"Task: {task_text}\n"
+            f"Key decision made by the user: {decision_block}\n\n"
+            "Done means:\n"
+            "Implement the task respecting the user's decision.\n\n"
+            f"{done_line}{risk_line}"
+        )
+
+    return (
+        "[KALO MODE: DIRECT]\n"
+        f"Task: {task_text}\n\n"
+        "Done means:\n"
+        "Complete the task cleanly with minimal changes.\n\n"
+        f"{done_line}{risk_line}"
+    )
+
+
+class FlowService:
+    """Orchestrates task lifecycle using pure engine rules, SQLite store, Sarvam helpers, and runners."""
+
+    def __init__(
+        self,
+        store: Store,
+        settings: Settings | None = None,
+        *,
+        runner: Runner | None = None,
+    ) -> None:
+        self.store = store
+        self.settings = settings or get_settings()
+        self._runner = runner
+
+    def _usage_hook(self, product: str, model: str, ms: int, ok: bool, detail: str) -> None:
+        self.store.log_usage(product, model, ms, ok, detail)
+
+    def _get_runner(self) -> Runner:
+        if self._runner is not None:
+            return self._runner
+        return get_runner(self.settings, usage_hook=self._usage_hook)
+
+    # ------------------------------------------------------------------
+    # Skill helpers & profiles
+    # ------------------------------------------------------------------
+    def get_skill_object(self, user_id: str, skill_id: str) -> dict[str, Any]:
+        metrics = self.store.assess_skill(user_id, skill_id)
+        keep = self.store.get_skill_keep(user_id, skill_id)
+        days_since = metrics["days_since"]
+        conf = float(metrics["confidence"])
+        return {
+            "skill": skill_id,
+            "label": skill_label(skill_id),
+            "score": float(metrics["score"]),
+            "confidence": conf,
+            "times_done": int(metrics["times_done"]),
+            "days_since": days_since,
+            "keep": keep,
+            "rusty": days_since is not None and days_since > RUSTY_AFTER_DAYS,
+            "low_confidence": conf < 0.4,
+        }
+
+    def list_skills(self, user_id: str) -> dict[str, Any]:
+        skills = [self.get_skill_object(user_id, sid) for sid in SKILL_ORDER]
+        return {
+            "skills": skills,
+            "profile": self.store.get_profile(user_id),
+            "mock": self.settings.kalo_mock,
+        }
+
+    def set_skill_keep(self, user_id: str, skill_id: str, keep: bool) -> dict[str, Any]:
+        if skill_id not in SKILL_LABELS or skill_id == "other":
+            raise FlowError(f"Unknown skill: {skill_id}", "not_found", 404)
+        self.store.set_skill_keep(user_id, skill_id, keep)
+        return self.get_skill_object(user_id, skill_id)
+
+    def load_profile(self, user_id: str, profile_id: str) -> dict[str, Any]:
+        if profile_id not in PROFILE_SEEDS:
+            raise FlowError(
+                "Profile must be 'beginner', 'rusty_expert', or 'reset'.",
+                "bad_request",
+                400,
+            )
+        profile_name = "default" if profile_id == "reset" else profile_id
+        self.store.replace_user_profile_data(user_id, profile_name, PROFILE_SEEDS[profile_id])
+        skills = [self.get_skill_object(user_id, sid) for sid in SKILL_ORDER]
+        return {
+            "profile": profile_name,
+            "label": PROFILE_LABELS[profile_id],
+            "sample": profile_id != "reset",
+            "skills": skills,
+            "mock": self.settings.kalo_mock,
+        }
+
+    # ------------------------------------------------------------------
+    # Response shaping
+    # ------------------------------------------------------------------
+    def _build_inputs(self, user_id: str, row: dict[str, Any]) -> dict[str, Any]:
+        sid = row.get("skill") or "other"
+        if sid in SKILL_LABELS and sid != "other":
+            s_obj = self.get_skill_object(user_id, sid)
+            score = s_obj["score"]
+            confidence = s_obj["confidence"]
+            days_since = s_obj["days_since"]
+            times_done = s_obj["times_done"]
+            keep = s_obj["keep"]
+        else:
+            score = 0.0
+            confidence = 0.0
+            days_since = None
+            times_done = 0
+            keep = True
+        return {
+            "skill": sid,
+            "skill_label": skill_label(sid),
+            "score": score,
+            "confidence": confidence,
+            "days_since": days_since,
+            "times_done": times_done,
+            "high_risk": bool(row.get("high_risk")),
+            "hours_left": row.get("hours_left"),
+            "keep": keep,
+        }
+
+    def format_task(self, user_id: str, row: dict[str, Any]) -> dict[str, Any]:
+        sid = row.get("skill") or "other"
+        return {
+            "id": row["id"],
+            "text": row["text"],
+            "state": row["state"],
+            "skill": sid,
+            "skill_label": skill_label(sid),
+            "tag_probability": float(row.get("tag_probability") or 0.0),
+            "top_skills": row.get("top_skills") or [],
+            "needs_self_rating": bool(row.get("needs_self_rating")),
+            "hours_left": row.get("hours_left"),
+            "high_risk": bool(row.get("high_risk")),
+            "risk_reason": row.get("risk_reason"),
+            "user_lowered_risk": bool(row.get("user_lowered_risk")),
+            "mode": row.get("mode"),
+            "rule": row.get("rule"),
+            "reason": row.get("reason"),
+            "suggested_mode": row.get("suggested_mode"),
+            "inputs": self._build_inputs(user_id, row),
+            "prompt": row.get("prompt"),
+            "hints_used": int(row.get("hints_used") or 0),
+            "dialogue": row.get("dialogue") or [],
+            "brief": row.get("brief"),
+            "runner": row.get("runner") or self.settings.runner,
+            "runner_ref": row.get("runner_ref"),
+            "runner_status": row.get("runner_status"),
+            "runner_url": row.get("runner_url"),
+            "result": row.get("result"),
+            "skill_before": row.get("skill_before"),
+            "skill_after": row.get("skill_after"),
+            "notice": row.get("notice"),
+            "error": row.get("error"),
+            "mock": self.settings.kalo_mock,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def get_task(self, user_id: str, task_id: str) -> dict[str, Any]:
+        row = self._require_task(user_id, task_id)
+        return self.format_task(user_id, row)
+
+    def _require_task(self, user_id: str, task_id: str) -> dict[str, Any]:
+        row = self.store.get_task(user_id, task_id)
+        if row is None:
+            raise FlowError("Task not found.", "not_found", 404)
+        return row
+
+    # ------------------------------------------------------------------
+    # Coach question helpers (fail-soft with templates)
+    # ------------------------------------------------------------------
+    async def _level_prompt(self, skill_id: str, task_text: str) -> dict[str, Any]:
+        label = skill_label(skill_id)
+        default_q, default_key = LEVEL_FALLBACKS.get(
+            skill_id,
+            (
+                f"In one sentence, what is the main thing to get right with {label} here?",
+                f"Clear, accurate core concept for {label}.",
+            ),
+        )
+        question, key_point, is_mock = default_q, default_key, self.settings.kalo_mock
+        try:
+            from sarvam import chat as sarvam_chat
+
+            cq = await sarvam_chat.generate_level_question(
+                skill_id,
+                task_text,
+                settings=self.settings,
+                usage_hook=self._usage_hook,
+            )
+            if cq and cq.question:
+                question = cq.question
+                key_point = cq.expected_key_point or default_key
+                is_mock = bool(cq.mock)
+        except Exception:
+            pass
+        return {
+            "kind": "level",
+            "question": question,
+            "options": [],
+            "expected_key_point": key_point,
+            "missing_items": [],
+            "checklist": None,
+            "can_fill_gaps": False,
+            "can_skip": True,
+            "mock": is_mock,
+        }
+
+    async def _assist_prompt(self, skill_id: str, task_text: str) -> dict[str, Any]:
+        label = skill_label(skill_id)
+        question = f"Which {label} approach fits this task best?"
+        options = [
+            "Simplest clear approach first",
+            "Extra safety checks and validation",
+            "Let me describe my own choice",
+        ]
+        key_point = "Trade-off between simplicity and safety."
+        is_mock = self.settings.kalo_mock
+        try:
+            from sarvam import chat as sarvam_chat
+
+            cq = await sarvam_chat.generate_assist_question(
+                skill_id,
+                task_text,
+                settings=self.settings,
+                usage_hook=self._usage_hook,
+            )
+            if cq and cq.question:
+                question = cq.question
+                options = list(cq.options) if cq.options else options
+                key_point = cq.expected_key_point or key_point
+                is_mock = bool(cq.mock)
+        except Exception:
+            pass
+        return {
+            "kind": "assist",
+            "question": question,
+            "options": options,
+            "expected_key_point": key_point,
+            "missing_items": [],
+            "checklist": None,
+            "can_fill_gaps": False,
+            "can_skip": True,
+            "mock": is_mock,
+        }
+
+    def _lead_prompt(
+        self,
+        *,
+        question: str | None = None,
+        checklist: dict[str, bool] | None = None,
+        missing_items: list[str] | None = None,
+        hints_used: int = 0,
+        is_mock: bool | None = None,
+    ) -> dict[str, Any]:
+        missing = list(missing_items) if missing_items is not None else list(DESIGN_KEYS)
+        return {
+            "kind": "lead",
+            "question": question
+            or "Describe your design: main parts, data flow, one edge case, and how you will know it is done.",
+            "options": [],
+            "expected_key_point": "main_parts, data_flow, edge_case, done_criteria",
+            "missing_items": missing,
+            "checklist": checklist,
+            "can_fill_gaps": hints_used >= 2 and bool(missing),
+            "can_skip": False,
+            "mock": self.settings.kalo_mock if is_mock is None else bool(is_mock),
+        }
+
+    async def _lead_hint(
+        self,
+        skill_id: str,
+        task_text: str,
+        design_text: str,
+        missing_items: list[str],
+    ) -> tuple[str, bool]:
+        pretty_missing = ", ".join(item.replace("_", " ") for item in missing_items)
+        fallback = f"Your design is missing: {pretty_missing}. What would you add for that?"
+        try:
+            from sarvam import chat as sarvam_chat
+
+            ch = await sarvam_chat.generate_lead_hint(
+                skill_id,
+                task_text,
+                design_text,
+                missing_items,
+                settings=self.settings,
+                usage_hook=self._usage_hook,
+            )
+            if ch and ch.hint:
+                return ch.hint, bool(ch.mock)
+        except Exception:
+            pass
+        return fallback, self.settings.kalo_mock
+
+    async def _explain_prompt(self, skill_id: str, task_text: str, result_summary: str) -> dict[str, Any]:
+        label = skill_label(skill_id)
+        question = f"In your own words, why does this {label} solution work for the task?"
+        key_point = "Clear causal explanation of the approach and trade-off."
+        is_mock = self.settings.kalo_mock
+        try:
+            from sarvam import chat as sarvam_chat
+
+            cq = await sarvam_chat.generate_explain_question(
+                skill_id,
+                task_text,
+                result_summary,
+                settings=self.settings,
+                usage_hook=self._usage_hook,
+            )
+            if cq and cq.question:
+                question = cq.question
+                key_point = cq.expected_key_point or key_point
+                is_mock = bool(cq.mock)
+        except Exception:
+            pass
+        return {
+            "kind": "explain",
+            "question": question,
+            "options": [],
+            "expected_key_point": key_point,
+            "missing_items": [],
+            "checklist": None,
+            "can_fill_gaps": False,
+            "can_skip": True,
+            "mock": is_mock,
+        }
+
+    # ------------------------------------------------------------------
+    # Decision evaluation helper
+    # ------------------------------------------------------------------
+    def _evaluate_rule(self, user_id: str, row: dict[str, Any], *, hours_left_override: Any = "__unset__") -> tuple[str, str, str, dict[str, Any]]:
+        sid = row.get("skill") or "other"
+        hours_left = row.get("hours_left") if hours_left_override == "__unset__" else hours_left_override
+        if sid in SKILL_LABELS and sid != "other":
+            s_obj = self.get_skill_object(user_id, sid)
+            score = s_obj["score"]
+            confidence = s_obj["confidence"]
+            days_since = s_obj["days_since"]
+            keep = s_obj["keep"]
+        else:
+            score = 0.0
+            confidence = 0.0
+            days_since = None
+            keep = True
+
+        rule_input = RuleTask(
+            just_do_it=bool(row.get("just_do_it")),
+            high_risk=bool(row.get("high_risk")),
+            hours_left=hours_left,
+            tag_probability=float(row.get("tag_probability") or 0.0),
+            keep=keep,
+            score=score,
+            confidence=confidence,
+            days_since=days_since,
+            skipped_question=bool(row.get("skipped_question")),
+            answered_question=bool(row.get("answered_question")),
+        )
+        outcome, rule = decide(rule_input)
+        reason = format_reason(
+            rule,
+            skill=sid,
+            hours_left=hours_left,
+            risk_reason=row.get("risk_reason"),
+            days_since=days_since,
+        )
+        inputs = {
+            "skill": sid,
+            "skill_label": skill_label(sid),
+            "tag_probability": float(row.get("tag_probability") or 0.0),
+            "score": score,
+            "confidence": confidence,
+            "days_since": days_since,
+            "keep": keep,
+            "high_risk": bool(row.get("high_risk")),
+            "hours_left": hours_left,
+            "just_do_it": bool(row.get("just_do_it")),
+            "skipped_question": bool(row.get("skipped_question")),
+            "answered_question": bool(row.get("answered_question")),
+        }
+        return outcome, rule, reason, inputs
+
+    async def _apply_decision(
+        self,
+        user_id: str,
+        row: dict[str, Any],
+        *,
+        extra_updates: dict[str, Any] | None = None,
+        overridden_to: str | None = None,
+    ) -> dict[str, Any]:
+        outcome, rule, reason, inputs = self._evaluate_rule(user_id, row)
+        sid = row.get("skill") or "other"
+        updates: dict[str, Any] = dict(extra_updates or {})
+        updates.update({"rule": rule, "reason": reason})
+
+        if outcome == "ask_skill":
+            top_options = row.get("top_skills") or []
+            if not top_options:
+                top_options = [
+                    {"skill": s, "label": skill_label(s), "probability": 0.0}
+                    for s in ("caching", "rest_api", "sql")
+                ]
+            updates.update(
+                {
+                    "state": "needs_skill",
+                    "mode": None,
+                    "suggested_mode": None,
+                    "needs_self_rating": False,
+                    "prompt": {
+                        "kind": "skill",
+                        "question": "Which skill matters most for this task?",
+                        "options": top_options,
+                        "expected_key_point": None,
+                        "missing_items": [],
+                        "checklist": None,
+                        "can_fill_gaps": False,
+                        "can_skip": False,
+                        "mock": self.settings.kalo_mock,
+                    },
+                }
+            )
+        elif outcome == "ask_level":
+            has_rating = self.store.has_self_rating(user_id, sid)
+            times_done = int(self.store.assess_skill(user_id, sid)["times_done"])
+            if not has_rating and times_done == 0:
+                updates.update(
+                    {
+                        "state": "needs_level",
+                        "mode": None,
+                        "suggested_mode": None,
+                        "needs_self_rating": True,
+                        "prompt": {
+                            "kind": "self_rating",
+                            "question": f"How familiar are you with {skill_label(sid)} right now?",
+                            "options": ["New", "Some", "Confident"],
+                            "expected_key_point": None,
+                            "missing_items": [],
+                            "checklist": None,
+                            "can_fill_gaps": False,
+                            "can_skip": True,
+                            "mock": False,
+                        },
+                    }
+                )
+            else:
+                level_prompt = await self._level_prompt(sid, row["text"])
+                updates.update(
+                    {
+                        "state": "needs_level",
+                        "mode": None,
+                        "suggested_mode": None,
+                        "needs_self_rating": False,
+                        "prompt": level_prompt,
+                    }
+                )
+        else:
+            updates.update(
+                {
+                    "state": "decided",
+                    "mode": outcome,
+                    "suggested_mode": outcome,
+                    "needs_self_rating": False,
+                    "prompt": None,
+                }
+            )
+            if sid in SKILL_LABELS and sid != "other" and row.get("skill_before") is None:
+                updates["skill_before"] = self.get_skill_object(user_id, sid)
+
+        updated = self.store.update_task(user_id, row["id"], updates)
+        self.store.log_decision(row["id"], inputs, outcome, rule, overridden_to=overridden_to)
+        return self.format_task(user_id, updated)
+
+    # ------------------------------------------------------------------
+    # Public task operations
+    # ------------------------------------------------------------------
+    async def create_task(
+        self,
+        user_id: str,
+        text: str,
+        hours_left: float | None = None,
+        high_risk: bool = False,
+    ) -> dict[str, Any]:
+        clean_text = (text or "").strip()
+        if not clean_text:
+            raise FlowError("Task text cannot be empty.", "bad_request", 400)
+
+        if self.settings.kalo_public:
+            if len(clean_text) > MAX_PUBLIC_TEXT_CHARS:
+                raise FlowError(
+                    f"Task text must be {MAX_PUBLIC_TEXT_CHARS} characters or fewer in public demo mode.",
+                    "bad_request",
+                    400,
+                )
+            if self.store.count_tasks_today_for_user(user_id) >= MAX_PUBLIC_TASKS_PER_USER:
+                raise FlowError(
+                    "Daily limit reached for your browser session (20 tasks per UTC day).",
+                    "rate_limited",
+                    429,
+                )
+            if self.store.count_tasks_today_total() >= MAX_PUBLIC_TASKS_TOTAL:
+                raise FlowError(
+                    "Public demo daily limit reached (300 tasks per UTC day).",
+                    "rate_limited",
+                    429,
+                )
+
+        if hours_left is not None and hours_left < 0:
+            hours_left = 0.0
+
+        task_id = f"tsk_{uuid.uuid4().hex[:12]}"
+        notice: str | None = None
+        prism_high_risk = False
+        skill = "other"
+        tag_probability = 0.0
+        top_skills: list[dict[str, Any]] = []
+
+        try:
+            tag = await sarvam_prism.tag_and_risk(
+                clean_text,
+                settings=self.settings,
+                usage_hook=self._usage_hook,
+            )
+            if not tag.ok:
+                notice = PRISM_UNAVAILABLE_NOTICE
+            else:
+                skill = tag.skill if tag.skill in SKILL_LABELS else "other"
+                tag_probability = float(tag.tag_probability or 0.0)
+                top_skills = _format_top_skills(tag.top_skills)
+                prism_high_risk = bool(tag.prism_high_risk)
+        except Exception:
+            notice = PRISM_UNAVAILABLE_NOTICE
+
+        final_high_risk, risk_reason = combine_risk(
+            user_risk=bool(high_risk),
+            text=clean_text,
+            prism_high_risk=prism_high_risk,
+            user_lowered=False,
+        )
+
+        skill_before = self.get_skill_object(user_id, skill) if skill != "other" else None
+
+        row = self.store.create_task(
+            {
+                "id": task_id,
+                "user_id": user_id,
+                "text": clean_text,
+                "state": "new",
+                "skill": skill,
+                "tag_probability": tag_probability,
+                "top_skills": top_skills,
+                "hours_left": hours_left,
+                "high_risk": final_high_risk,
+                "risk_reason": risk_reason,
+                "user_lowered_risk": False,
+                "runner": self.settings.runner,
+                "notice": notice,
+                "skill_before": skill_before,
+                "dialogue": [],
+            }
+        )
+        return await self._apply_decision(user_id, row)
+
+    async def select_skill(self, user_id: str, task_id: str, skill: str) -> dict[str, Any]:
+        row = self._require_task(user_id, task_id)
+        if row["state"] not in PRE_RUN_STATES:
+            raise FlowError("Cannot change the skill after the task has started.", "invalid_transition", 400)
+        if skill not in SKILL_LABELS or skill == "other":
+            raise FlowError(f"Please choose a specific valid skill (got '{skill}').", "bad_request", 400)
+
+        row["skill"] = skill
+        row["tag_probability"] = 1.0
+        row["skill_before"] = self.get_skill_object(user_id, skill)
+        if row.get("notice") == PRISM_UNAVAILABLE_NOTICE:
+            row["notice"] = None
+
+        return await self._apply_decision(
+            user_id,
+            row,
+            extra_updates={
+                "skill": skill,
+                "tag_probability": 1.0,
+                "skill_before": row["skill_before"],
+                "notice": row.get("notice"),
+            },
+        )
+
+    async def set_self_rating(self, user_id: str, task_id: str, level: int) -> dict[str, Any]:
+        row = self._require_task(user_id, task_id)
+        if level not in SELF_RATING:
+            raise FlowError("Self-rating level must be 1, 2, or 3.", "bad_request", 400)
+        sid = row.get("skill") or "other"
+        if sid == "other":
+            raise FlowError("Pick a skill before setting a self-rating.", "invalid_transition", 400)
+
+        if not self.store.has_self_rating(user_id, sid):
+            self.store.add_evidence(
+                user_id,
+                sid,
+                "self_rating",
+                SELF_RATING[level],
+                hints=0,
+                task_id=task_id,
+                note=f"level_{level}",
+            )
+
+        row["needs_self_rating"] = False
+        row["skill_before"] = self.get_skill_object(user_id, sid)
+        return await self._apply_decision(
+            user_id,
+            row,
+            extra_updates={
+                "needs_self_rating": False,
+                "skill_before": row["skill_before"],
+            },
+        )
+
+    async def start_task(self, user_id: str, task_id: str) -> dict[str, Any]:
+        row = self._require_task(user_id, task_id)
+        state = row["state"]
+
+        # Idempotent guard: never double-run when already running, explain, or done.
+        if state in {"running", "explain", "done"}:
+            return self.format_task(user_id, row)
+
+        if state == "collecting":
+            return self.format_task(user_id, row)
+
+        if state not in {"decided", "ready", "failed"}:
+            raise FlowError(f"Task cannot start from state '{state}'.", "invalid_transition", 400)
+
+        mode = row.get("mode") or "direct"
+        sid = row.get("skill") or "other"
+
+        if state == "decided" and mode in {"assist", "lead"}:
+            skill_before = row.get("skill_before")
+            if skill_before is None and sid != "other":
+                skill_before = self.get_skill_object(user_id, sid)
+            if mode == "assist":
+                prompt = await self._assist_prompt(sid, row["text"])
+            else:
+                prompt = self._lead_prompt(hints_used=int(row.get("hints_used") or 0))
+            updated = self.store.update_task(
+                user_id,
+                task_id,
+                {
+                    "state": "collecting",
+                    "prompt": prompt,
+                    "skill_before": skill_before,
+                    "error": None,
+                },
+            )
+            return self.format_task(user_id, updated)
+
+        brief = row.get("brief") or build_brief(
+            mode,
+            row["text"],
+            design_text=row.get("design_text") or "",
+            high_risk=bool(row.get("high_risk")),
+        )
+        return await self._execute_runner(user_id, row, brief)
+
+    async def _execute_runner(
+        self,
+        user_id: str,
+        row: dict[str, Any],
+        brief: str,
+        *,
+        extra_updates: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        task_id = row["id"]
+        sid = row.get("skill") or "other"
+
+        if extra_updates:
+            self.store.update_task(user_id, task_id, extra_updates)
+
+        claimed = self.store.claim_task_for_run(
+            user_id,
+            task_id,
+            allowed_states=("decided", "collecting", "ready", "failed"),
+        )
+        if not claimed:
+            current = self._require_task(user_id, task_id)
+            return self.format_task(user_id, current)
+
+        current = self._require_task(user_id, task_id)
+        skill_before = current.get("skill_before")
+        if skill_before is None and sid != "other":
+            skill_before = self.get_skill_object(user_id, sid)
+
+        self.store.update_task(
+            user_id,
+            task_id,
+            {"brief": brief, "skill_before": skill_before},
+        )
+
+        runner = self._get_runner()
+        run_res = await runner.start(current, brief)
+
+        if not run_res.ok:
+            if run_res.runner_status == "not_connected":
+                updated = self.store.update_task(
+                    user_id,
+                    task_id,
+                    {
+                        "state": "ready",
+                        "runner": run_res.runner,
+                        "runner_ref": run_res.runner_ref,
+                        "runner_status": run_res.runner_status,
+                        "runner_url": run_res.runner_url,
+                        "error": run_res.error or "Loka isn't running.",
+                        "notice": "Loka isn't running. Retry when Loka is connected.",
+                        "prompt": None,
+                    },
+                )
+                return self.format_task(user_id, updated)
+            updated = self.store.update_task(
+                user_id,
+                task_id,
+                {
+                    "state": "failed",
+                    "runner": run_res.runner,
+                    "runner_ref": run_res.runner_ref,
+                    "runner_status": run_res.runner_status,
+                    "runner_url": run_res.runner_url,
+                    "error": run_res.error or "Runner failed.",
+                    "prompt": None,
+                },
+            )
+            return self.format_task(user_id, updated)
+
+        result_summary = ""
+        if isinstance(run_res.result, dict):
+            result_summary = str(run_res.result.get("explanation") or run_res.result.get("filename") or "")
+
+        explain_prompt = await self._explain_prompt(sid, current["text"], result_summary)
+        updated = self.store.update_task(
+            user_id,
+            task_id,
+            {
+                "state": "explain",
+                "runner": run_res.runner,
+                "runner_ref": run_res.runner_ref,
+                "runner_status": run_res.runner_status,
+                "runner_url": run_res.runner_url,
+                "result": run_res.result,
+                "error": None,
+                "prompt": explain_prompt,
+            },
+        )
+        return self.format_task(user_id, updated)
+
+    async def submit_answer(
+        self,
+        user_id: str,
+        task_id: str,
+        text: str = "",
+        *,
+        skip: bool = False,
+        fill_gaps: bool = False,
+    ) -> dict[str, Any]:
+        row = self._require_task(user_id, task_id)
+        state = row["state"]
+        sid = row.get("skill") or "other"
+        dialogue = list(row.get("dialogue") or [])
+        prompt = row.get("prompt") or {}
+        clean_text = (text or "").strip()
+
+        # 1. Level check (or self-rating skip)
+        if state == "needs_level":
+            if skip:
+                dialogue = _append_dialogue(dialogue, "system", "note", "Skipped the quick check.")
+                row["skipped_question"] = True
+                row["needs_self_rating"] = False
+                return await self._apply_decision(
+                    user_id,
+                    row,
+                    extra_updates={
+                        "skipped_question": True,
+                        "needs_self_rating": False,
+                        "dialogue": dialogue,
+                    },
+                )
+
+            if not clean_text:
+                raise FlowError("Please enter an answer or click skip.", "bad_request", 400)
+
+            question = str(prompt.get("question") or "")
+            expected = str(prompt.get("expected_key_point") or "")
+            score: float | None = None
+            notice = row.get("notice")
+            try:
+                score = await sarvam_prism.score_answer(
+                    question,
+                    expected,
+                    clean_text,
+                    settings=self.settings,
+                    usage_hook=self._usage_hook,
+                )
+            except Exception:
+                score = None
+
+            if score is None:
+                notice = UNSCORED_NOTICE
+            elif sid != "other":
+                self.store.add_evidence(
+                    user_id,
+                    sid,
+                    "explain",
+                    score,
+                    hints=0,
+                    task_id=task_id,
+                    note="level_check",
+                )
+
+            dialogue = _append_dialogue(dialogue, "user", "level", clean_text, score=score)
+            row["answered_question"] = True
+            row["needs_self_rating"] = False
+            return await self._apply_decision(
+                user_id,
+                row,
+                extra_updates={
+                    "answered_question": True,
+                    "needs_self_rating": False,
+                    "dialogue": dialogue,
+                    "notice": notice,
+                },
+            )
+
+        # 2. Collecting (assist)
+        if state == "collecting" and row.get("mode") == "assist":
+            if skip:
+                dialogue = _append_dialogue(dialogue, "system", "note", "Skipped the decision question.")
+                brief = build_brief("assist", row["text"], decision_text="", high_risk=bool(row.get("high_risk")))
+                return await self._execute_runner(user_id, row, brief, extra_updates={"dialogue": dialogue})
+
+            if not clean_text:
+                raise FlowError("Please enter your decision or click skip.", "bad_request", 400)
+
+            question = str(prompt.get("question") or "")
+            expected = str(prompt.get("expected_key_point") or "")
+            score = None
+            notice = row.get("notice")
+            try:
+                score = await sarvam_prism.score_answer(
+                    question,
+                    expected,
+                    clean_text,
+                    settings=self.settings,
+                    usage_hook=self._usage_hook,
+                )
+            except Exception:
+                score = None
+
+            if score is None:
+                notice = UNSCORED_NOTICE
+            elif sid != "other":
+                self.store.add_evidence(
+                    user_id,
+                    sid,
+                    "design",
+                    score,
+                    hints=0,
+                    task_id=task_id,
+                    note="assist_decision",
+                )
+
+            dialogue = _append_dialogue(dialogue, "user", "assist", clean_text, score=score)
+            brief = build_brief("assist", row["text"], decision_text=clean_text, high_risk=bool(row.get("high_risk")))
+            return await self._execute_runner(
+                user_id,
+                row,
+                brief,
+                extra_updates={"dialogue": dialogue, "notice": notice},
+            )
+
+        # 3. Collecting (lead)
+        if state == "collecting" and row.get("mode") == "lead":
+            hints_used = int(row.get("hints_used") or 0)
+            checklist = row.get("checklist")
+            prev_design = (row.get("design_text") or "").strip()
+
+            if fill_gaps:
+                if hints_used < 2:
+                    raise FlowError(
+                        "Fill the gaps is offered after 2 hints.",
+                        "invalid_transition",
+                        400,
+                    )
+                if isinstance(checklist, dict) and sid != "other":
+                    covered = sum(1 for k in DESIGN_KEYS if checklist.get(k))
+                    self.store.add_evidence(
+                        user_id,
+                        sid,
+                        "design",
+                        covered / 4.0,
+                        hints=hints_used,
+                        task_id=task_id,
+                        note="lead_fill_gaps",
+                    )
+                dialogue = _append_dialogue(
+                    dialogue,
+                    "system",
+                    "note",
+                    "Kalo filled the remaining design gaps and started the task.",
+                )
+                filled_design = (
+                    f"{prev_design}\n\n[Remaining gaps filled by Kalo based on task requirements.]"
+                    if prev_design
+                    else "[Kalo filled the design gaps based on task requirements.]"
+                )
+                brief = build_brief(
+                    "lead",
+                    row["text"],
+                    design_text=filled_design,
+                    high_risk=bool(row.get("high_risk")),
+                )
+                return await self._execute_runner(
+                    user_id,
+                    row,
+                    brief,
+                    extra_updates={
+                        "dialogue": dialogue,
+                        "design_text": filled_design,
+                        "prompt": None,
+                    },
+                )
+
+            if skip:
+                raise FlowError(
+                    "Use 'Just do it' to switch out of You lead mode.",
+                    "invalid_transition",
+                    400,
+                )
+
+            if not clean_text:
+                raise FlowError("Please describe your design.", "bad_request", 400)
+
+            combined_design = f"{prev_design}\n{clean_text}".strip() if prev_design else clean_text
+            dialogue = _append_dialogue(dialogue, "user", "lead", clean_text)
+
+            new_checklist: dict[str, bool] | None = None
+            try:
+                new_checklist = await sarvam_prism.check_design(
+                    row["text"],
+                    combined_design,
+                    settings=self.settings,
+                    usage_hook=self._usage_hook,
+                )
+            except Exception:
+                new_checklist = None
+
+            if new_checklist is None:
+                # Fail soft: do not score as 0, do not block the task.
+                brief = build_brief(
+                    "lead",
+                    row["text"],
+                    design_text=combined_design,
+                    high_risk=bool(row.get("high_risk")),
+                )
+                return await self._execute_runner(
+                    user_id,
+                    row,
+                    brief,
+                    extra_updates={
+                        "dialogue": dialogue,
+                        "design_text": combined_design,
+                        "notice": UNSCORED_NOTICE,
+                        "prompt": None,
+                    },
+                )
+
+            missing = [k for k in DESIGN_KEYS if not new_checklist.get(k)]
+            if not missing:
+                if sid != "other":
+                    self.store.add_evidence(
+                        user_id,
+                        sid,
+                        "design",
+                        1.0,
+                        hints=hints_used,
+                        task_id=task_id,
+                        note="lead_complete",
+                    )
+                brief = build_brief(
+                    "lead",
+                    row["text"],
+                    design_text=combined_design,
+                    high_risk=bool(row.get("high_risk")),
+                )
+                return await self._execute_runner(
+                    user_id,
+                    row,
+                    brief,
+                    extra_updates={
+                        "dialogue": dialogue,
+                        "design_text": combined_design,
+                        "checklist": new_checklist,
+                        "prompt": None,
+                    },
+                )
+
+            if hints_used < 2:
+                hints_used += 1
+            hint_text, hint_mock = await self._lead_hint(sid, row["text"], combined_design, missing)
+            dialogue = _append_dialogue(dialogue, "coach", "hint", hint_text)
+            lead_prompt = self._lead_prompt(
+                question=hint_text,
+                checklist=new_checklist,
+                missing_items=missing,
+                hints_used=hints_used,
+                is_mock=hint_mock,
+            )
+            updated = self.store.update_task(
+                user_id,
+                task_id,
+                {
+                    "state": "collecting",
+                    "hints_used": hints_used,
+                    "design_text": combined_design,
+                    "checklist": new_checklist,
+                    "dialogue": dialogue,
+                    "prompt": lead_prompt,
+                },
+            )
+            return self.format_task(user_id, updated)
+
+        # 4. Explain-back after result
+        if state == "explain":
+            skill_after = self.get_skill_object(user_id, sid) if sid != "other" else None
+            if skip:
+                dialogue = _append_dialogue(dialogue, "system", "note", "Skipped explain-back.")
+                updated = self.store.update_task(
+                    user_id,
+                    task_id,
+                    {
+                        "state": "done",
+                        "dialogue": dialogue,
+                        "prompt": None,
+                        "skill_after": skill_after,
+                    },
+                )
+                return self.format_task(user_id, updated)
+
+            if not clean_text:
+                raise FlowError("Please enter your explanation or click skip.", "bad_request", 400)
+
+            question = str(prompt.get("question") or "")
+            expected = str(prompt.get("expected_key_point") or "")
+            score = None
+            notice = row.get("notice")
+            try:
+                score = await sarvam_prism.score_answer(
+                    question,
+                    expected,
+                    clean_text,
+                    settings=self.settings,
+                    usage_hook=self._usage_hook,
+                )
+            except Exception:
+                score = None
+
+            if score is None:
+                notice = UNSCORED_NOTICE
+            elif sid != "other":
+                self.store.add_evidence(
+                    user_id,
+                    sid,
+                    "explain",
+                    score,
+                    hints=0,
+                    task_id=task_id,
+                    note="explain_back",
+                )
+                skill_after = self.get_skill_object(user_id, sid)
+
+            dialogue = _append_dialogue(dialogue, "user", "explain", clean_text, score=score)
+            updated = self.store.update_task(
+                user_id,
+                task_id,
+                {
+                    "state": "done",
+                    "dialogue": dialogue,
+                    "prompt": None,
+                    "notice": notice,
+                    "skill_after": skill_after,
+                },
+            )
+            return self.format_task(user_id, updated)
+
+        raise FlowError(f"Cannot submit an answer in state '{state}'.", "invalid_transition", 400)
+
+    def set_mode(
+        self,
+        user_id: str,
+        task_id: str,
+        mode: str | None = None,
+        *,
+        just_do_it: bool = False,
+    ) -> dict[str, Any]:
+        row = self._require_task(user_id, task_id)
+        if row["state"] not in PRE_RUN_STATES:
+            raise FlowError("Cannot change mode once the task is running or finished.", "invalid_transition", 400)
+
+        target_mode = "direct" if just_do_it else (mode or "").strip().lower()
+        if target_mode not in VALID_MODES:
+            raise FlowError("Mode must be 'direct', 'assist', or 'lead'.", "bad_request", 400)
+
+        is_just_do_it = bool(just_do_it or target_mode == "direct")
+        reason = (
+            "You asked me to just do it."
+            if is_just_do_it
+            else f"You switched this task to {MODE_LABELS[target_mode]}."
+        )
+        inputs = self._build_inputs(user_id, row)
+        inputs["just_do_it"] = bool(just_do_it)
+
+        updated = self.store.update_task(
+            user_id,
+            task_id,
+            {
+                "state": "decided",
+                "mode": target_mode,
+                "rule": "override",
+                "reason": reason,
+                "just_do_it": bool(just_do_it),
+                "prompt": None,
+                "needs_self_rating": False,
+                "error": None,
+            },
+        )
+        self.store.log_decision(task_id, inputs, target_mode, "override", overridden_to=target_mode)
+        return self.format_task(user_id, updated)
+
+    async def set_risk(self, user_id: str, task_id: str, high_risk: bool) -> dict[str, Any]:
+        row = self._require_task(user_id, task_id)
+        if row["state"] not in PRE_RUN_STATES:
+            raise FlowError("Cannot change risk after the task has started.", "invalid_transition", 400)
+
+        if high_risk:
+            row["high_risk"] = True
+            row["risk_reason"] = "marked high risk by you"
+            row["user_lowered_risk"] = False
+        else:
+            row["high_risk"] = False
+            row["risk_reason"] = None
+            row["user_lowered_risk"] = True
+
+        return await self._apply_decision(
+            user_id,
+            row,
+            extra_updates={
+                "high_risk": row["high_risk"],
+                "risk_reason": row["risk_reason"],
+                "user_lowered_risk": row["user_lowered_risk"],
+            },
+        )
+
+    def preview_deadline(self, user_id: str, task_id: str, hours_left: float | None) -> dict[str, Any]:
+        """Pure rule preview: NO SQLite writes, NO model calls."""
+        row = self._require_task(user_id, task_id)
+        checked_hours = None if hours_left is None else max(0.0, float(hours_left))
+        outcome, rule, reason, _inputs = self._evaluate_rule(
+            user_id,
+            row,
+            hours_left_override=checked_hours,
+        )
+        return {
+            "task_id": task_id,
+            "hours_left": checked_hours,
+            "outcome": outcome,
+            "mode": outcome,
+            "rule": rule,
+            "reason": reason,
+        }

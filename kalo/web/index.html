@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kalo - Skill Layer for Coding Agents</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <div id="mock-banner" class="banner banner-mock" role="note" hidden>
+    <strong>Mock mode (KALO_MOCK=1):</strong> AI labels, questions, audio, and code previews are simulated fixtures, not live Sarvam calls.
+  </div>
+
+  <div class="app-shell">
+    <header class="site-header">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">K</div>
+        <div>
+          <h1 class="site-title">Kalo</h1>
+          <p class="site-tagline">Decides how much of each coding task you should do yourself.</p>
+        </div>
+      </div>
+      <div class="status-pills" aria-label="Workspace status">
+        <span id="runner-status-pill" class="pill pill-sand">Checking server...</span>
+        <span id="public-mode-pill" class="pill pill-lemon" hidden>Public demo</span>
+      </div>
+    </header>
+
+    <section class="profile-bar card card-compact" aria-label="Sample profile switcher">
+      <div class="profile-bar-inner">
+        <span class="profile-bar-label" id="profile-group-label">Start as (sample profiles):</span>
+        <div class="profile-buttons" role="group" aria-labelledby="profile-group-label">
+          <button type="button" class="btn btn-sm" data-profile="beginner" aria-pressed="false">Beginner (sample)</button>
+          <button type="button" class="btn btn-sm" data-profile="rusty_expert" aria-pressed="false">Rusty expert (sample)</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-profile="reset" aria-pressed="false">Reset</button>
+        </div>
+      </div>
+      <div class="profile-active-row">
+        <span class="muted-label">Active profile:</span>
+        <span id="active-profile-label" class="pill pill-aqua">default</span>
+      </div>
+    </section>
+
+    <nav class="tab-bar" aria-label="Kalo navigation">
+      <div class="tablist" role="tablist" aria-label="Kalo workspace">
+        <button type="button" id="tab-new" class="tab-btn" role="tab" aria-selected="true" aria-controls="panel-new" tabindex="0">New task</button>
+        <button type="button" id="tab-current" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-current" tabindex="-1">Current task</button>
+        <button type="button" id="tab-skills" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-skills" tabindex="-1">My skills</button>
+      </div>
+    </nav>
+
+    <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <main id="main-content" class="main-content">
+      <section id="panel-new" class="tab-panel" role="tabpanel" aria-labelledby="tab-new">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">New task</h2>
+            <p class="card-subtitle">Describe a coding task by typing, speaking, or uploading a design photo. Fixed rules choose the mode; AI never chooses it for you.</p>
+          </div>
+
+          <form id="new-task-form" class="stack-lg" novalidate>
+            <div class="field-group">
+              <div class="label-row">
+                <label for="task-text" class="field-label">Task description</label>
+                <span id="task-char-hint" class="hint-text">Up to 500 chars in public mode</span>
+              </div>
+              <textarea
+                id="task-text"
+                name="text"
+                class="textarea"
+                rows="4"
+                placeholder="Example: Add a cache to the product list endpoint"
+                aria-describedby="task-char-hint task-chips-label"
+              ></textarea>
+              <div class="chips-block">
+                <span id="task-chips-label" class="hint-text">Try a ready-made task:</span>
+                <div class="chips-row">
+                  <button type="button" class="chip" data-task-chip="Add a cache to the product list endpoint">Add a cache to the product list endpoint</button>
+                  <button type="button" class="chip" data-task-chip="Add input validation to the REST API endpoint">Add input validation to the REST API endpoint</button>
+                  <button type="button" class="chip" data-task-chip="Fix slow SQL query on the orders report">Fix slow SQL query on the orders report</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="input-tools-row">
+              <div class="tool-control">
+                <button type="button" id="new-mic-btn" class="btn btn-secondary btn-sm">
+                  Record voice (max 25s)
+                </button>
+                <span id="new-mic-status" class="hint-text" role="status" aria-live="polite"></span>
+              </div>
+              <div class="tool-control">
+                <label for="new-doc-input" class="btn btn-secondary btn-sm file-label-btn">
+                  Upload photo or PDF
+                </label>
+                <input id="new-doc-input" class="visually-hidden" type="file" accept="image/*,.pdf">
+                <span id="new-doc-status" class="hint-text" role="status" aria-live="polite"></span>
+              </div>
+            </div>
+            <div id="new-doc-tip" class="notice notice-warn" role="note" hidden>
+              Thin text detected from this upload. Please review and add missing details before continuing.
+            </div>
+
+            <div class="field-group">
+              <span id="deadline-group-label" class="field-label">Deadline</span>
+              <div class="deadline-pills" role="group" aria-labelledby="deadline-group-label">
+                <button type="button" class="pill-btn" data-hours="1" aria-pressed="false">1 hour</button>
+                <button type="button" class="pill-btn" data-hours="8" aria-pressed="false">Today</button>
+                <button type="button" class="pill-btn" data-hours="72" aria-pressed="false">This week</button>
+                <button type="button" class="pill-btn" data-hours="144" aria-pressed="true">Next week</button>
+                <button type="button" class="pill-btn" data-hours="" aria-pressed="false">No deadline</button>
+              </div>
+              <p class="hint-text">Under 4 hours or no deadline stays in Direct mode.</p>
+            </div>
+
+            <div class="field-group">
+              <label class="checkbox-card" for="task-high-risk">
+                <input type="checkbox" id="task-high-risk" class="checkbox-input">
+                <span class="checkbox-copy">
+                  <span class="checkbox-title">Mark as high risk / production</span>
+                  <span class="hint-text">High-risk tasks always stay in Direct mode so you review and approve the result.</span>
+                </span>
+              </label>
+            </div>
+
+            <div id="new-task-error" class="notice notice-danger" role="alert" hidden></div>
+
+            <div class="form-actions">
+              <button type="submit" id="submit-task-btn" class="btn btn-primary btn-lg">Decide mode</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <section id="panel-current" class="tab-panel" role="tabpanel" aria-labelledby="tab-current" hidden>
+        <div id="current-task-root" class="stack-lg"></div>
+      </section>
+
+      <section id="panel-skills" class="tab-panel" role="tabpanel" aria-labelledby="tab-skills" hidden>
+        <div class="card">
+          <div class="card-header skills-header">
+            <div>
+              <h2 class="card-title">My skills</h2>
+              <p class="card-subtitle">Scores come from your own explanations, designs, and self-ratings. AI-written code never raises a skill.</p>
+            </div>
+            <button type="button" id="refresh-skills-btn" class="btn btn-secondary btn-sm">Refresh</button>
+          </div>
+          <div id="skills-error" class="notice notice-danger" role="alert" hidden></div>
+          <div id="skills-root" class="skills-grid"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <p>
+        Built on <a href="https://github.com/Warlord-K/loka" target="_blank" rel="noopener noreferrer">Loka</a>
+        (<a href="https://github.com/Warlord-K/loka/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0 license</a>).
+        Source code: <a href="https://github.com/Kedar154/Sarvam-year-end-2026" target="_blank" rel="noopener noreferrer">Kedar154/Sarvam-year-end-2026</a>.
+      </p>
+      <p class="hint-text">Generated code previews in demo mode are never executed on the server.</p>
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

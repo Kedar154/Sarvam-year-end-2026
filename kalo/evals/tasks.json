@@ -1,0 +1,362 @@
+[
+  {
+    "id": "t01",
+    "text": "Add a Redis TTL cache in front of the product list endpoint",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 144,
+    "high_risk": false,
+    "expected_skill": "caching"
+  },
+  {
+    "id": "t02",
+    "text": "Add a cache to the product list endpoint before the launch demo",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 1,
+    "high_risk": false,
+    "expected_skill": "caching"
+  },
+  {
+    "id": "t03",
+    "text": "product list endpoint me cache lagao, staleness 5 min chalega",
+    "stated_level": "some",
+    "days_since": 12,
+    "hours_left": 72,
+    "high_risk": false,
+    "expected_skill": "caching"
+  },
+  {
+    "id": "t04",
+    "text": "Build an author bio card page with portrait image and short summary",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 96,
+    "high_risk": false,
+    "expected_skill": "css_layout"
+  },
+  {
+    "id": "t05",
+    "text": "Fix the OAuth login redirect loop in production auth service",
+    "stated_level": "confident",
+    "days_since": 4,
+    "hours_left": 120,
+    "high_risk": true,
+    "expected_skill": "auth_security"
+  },
+  {
+    "id": "t06",
+    "text": "Optimize the slow SQL JOIN query on the analytics dashboard",
+    "stated_level": "confident",
+    "days_since": 45,
+    "hours_left": 120,
+    "high_risk": false,
+    "expected_skill": "sql"
+  },
+  {
+    "id": "t07",
+    "text": "यह SQL query बहुत धीमी है, इसे index से तेज करो",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 168,
+    "high_risk": false,
+    "expected_skill": "sql"
+  },
+  {
+    "id": "t08",
+    "text": "Write a schema migration to add a nullable timezone column on users table",
+    "stated_level": "some",
+    "days_since": 20,
+    "hours_left": 96,
+    "high_risk": true,
+    "expected_skill": "db_migrations"
+  },
+  {
+    "id": "t09",
+    "text": "payments/refund.py me double refund bug fix karo",
+    "stated_level": "confident",
+    "days_since": 3,
+    "hours_left": 72,
+    "high_risk": true,
+    "expected_skill": "debugging"
+  },
+  {
+    "id": "t10",
+    "text": "Debug why the search filter resets on page refresh in React",
+    "stated_level": "some",
+    "days_since": 8,
+    "hours_left": 24,
+    "high_risk": false,
+    "expected_skill": "frontend_state"
+  },
+  {
+    "id": "t11",
+    "text": "Add pagination and query param validation to GET /items REST endpoint",
+    "stated_level": "confident",
+    "days_since": 2,
+    "hours_left": 96,
+    "high_risk": false,
+    "expected_skill": "rest_api"
+  },
+  {
+    "id": "t12",
+    "text": "नया REST API endpoint बनाओ जो filtered orders JSON में लौटाए",
+    "stated_level": "some",
+    "days_since": 14,
+    "hours_left": 36,
+    "high_risk": false,
+    "expected_skill": "rest_api"
+  },
+  {
+    "id": "t13",
+    "text": "Write a regex parser to extract ISO timestamps from server log lines",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 80,
+    "high_risk": false,
+    "expected_skill": "regex_parsing"
+  },
+  {
+    "id": "t14",
+    "text": "log lines se invoice id nikalne ke liye regex parser banao",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 2,
+    "high_risk": false,
+    "expected_skill": "regex_parsing"
+  },
+  {
+    "id": "t15",
+    "text": "Fix the race condition when two async workers update the same counter",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 120,
+    "high_risk": false,
+    "expected_skill": "async_concurrency"
+  },
+  {
+    "id": "t16",
+    "text": "Convert sequential image thumbnail calls to bounded async concurrency",
+    "stated_level": "confident",
+    "days_since": 35,
+    "hours_left": 72,
+    "high_risk": false,
+    "expected_skill": "async_concurrency"
+  },
+  {
+    "id": "t17",
+    "text": "Add pytest unit tests with mocked HTTP calls for the weather client",
+    "stated_level": "confident",
+    "days_since": 5,
+    "hours_left": 144,
+    "high_risk": false,
+    "expected_skill": "testing"
+  },
+  {
+    "id": "t18",
+    "text": "checkout form ke liye unit test likho with mock responses",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 100,
+    "high_risk": false,
+    "expected_skill": "testing"
+  },
+  {
+    "id": "t19",
+    "text": "Make the pricing comparison cards responsive using CSS Grid",
+    "stated_level": "some",
+    "days_since": 10,
+    "hours_left": 60,
+    "high_risk": false,
+    "expected_skill": "css_layout"
+  },
+  {
+    "id": "t20",
+    "text": "मोबाइल स्क्रीन पर navbar layout flexbox से ठीक करो",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 48,
+    "high_risk": false,
+    "expected_skill": "css_layout"
+  },
+  {
+    "id": "t21",
+    "text": "Add a background queue worker with exponential backoff for email retries",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 96,
+    "high_risk": false,
+    "expected_skill": "queues"
+  },
+  {
+    "id": "t22",
+    "text": "background job queue me dead-letter retry logic add karo",
+    "stated_level": "some",
+    "days_since": 18,
+    "hours_left": 120,
+    "high_risk": false,
+    "expected_skill": "queues"
+  },
+  {
+    "id": "t23",
+    "text": "Set up a GitHub Actions CI pipeline to lint and run pytest on PRs",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 72,
+    "high_risk": false,
+    "expected_skill": "deployment_ci"
+  },
+  {
+    "id": "t24",
+    "text": "Dockerfile छोटा करो ताकि CI build जल्दी deploy हो सके",
+    "stated_level": "confident",
+    "days_since": 40,
+    "hours_left": 84,
+    "high_risk": false,
+    "expected_skill": "deployment_ci"
+  },
+  {
+    "id": "t25",
+    "text": "Write a batch script to clean CSV exports and normalize JSON fields",
+    "stated_level": "some",
+    "days_since": 7,
+    "hours_left": 18,
+    "high_risk": false,
+    "expected_skill": "data_processing"
+  },
+  {
+    "id": "t26",
+    "text": "CSV upload data ko validate aur transform karke JSON batch banao",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": null,
+    "high_risk": false,
+    "expected_skill": "data_processing"
+  },
+  {
+    "id": "t27",
+    "text": "Design module boundaries for a notification service supporting email and SMS",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 168,
+    "high_risk": false,
+    "expected_skill": "system_design"
+  },
+  {
+    "id": "t28",
+    "text": "Outline the system design trade-offs between polling and webhooks",
+    "stated_level": "confident",
+    "days_since": 6,
+    "hours_left": 120,
+    "high_risk": false,
+    "expected_skill": "system_design"
+  },
+  {
+    "id": "t29",
+    "text": "Add timeout and graceful fallback error handling to the upstream fetch helper",
+    "stated_level": "some",
+    "days_since": 30,
+    "hours_left": 72,
+    "high_risk": false,
+    "expected_skill": "error_handling"
+  },
+  {
+    "id": "t30",
+    "text": "API timeout होने पर साफ error message और fallback दिखाओ",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 60,
+    "high_risk": false,
+    "expected_skill": "error_handling"
+  },
+  {
+    "id": "t31",
+    "text": "Trace the intermittent KeyError crash from the staging stack trace",
+    "stated_level": "some",
+    "days_since": 5,
+    "hours_left": 3,
+    "high_risk": false,
+    "expected_skill": "debugging"
+  },
+  {
+    "id": "t32",
+    "text": "Fix the off-by-one bug in the local Markdown heading outline generator",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 72,
+    "high_risk": false,
+    "expected_skill": "debugging"
+  },
+  {
+    "id": "t33",
+    "text": "Rotate leaked JWT signing secret and invalidate active prod sessions",
+    "stated_level": "some",
+    "days_since": 15,
+    "hours_left": 48,
+    "high_risk": true,
+    "expected_skill": "auth_security"
+  },
+  {
+    "id": "t34",
+    "text": "ग्राहक डेटा को delete करने वाली पुरानी migration script की जांच करो",
+    "stated_level": "confident",
+    "days_since": 1,
+    "hours_left": 100,
+    "high_risk": true,
+    "expected_skill": "db_migrations"
+  },
+  {
+    "id": "t35",
+    "text": "Add optimistic UI state updates for bookmark toggles in the reading list",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 96,
+    "high_risk": false,
+    "expected_skill": "frontend_state"
+  },
+  {
+    "id": "t36",
+    "text": "form state me validation errors clear karne ka hook theek karo",
+    "stated_level": "confident",
+    "days_since": 4,
+    "hours_left": 96,
+    "high_risk": false,
+    "expected_skill": "frontend_state"
+  },
+  {
+    "id": "t37",
+    "text": "Update billing webhook signature check to reject tampered payloads",
+    "stated_level": "new",
+    "days_since": null,
+    "hours_left": 120,
+    "high_risk": true,
+    "expected_skill": "auth_security"
+  },
+  {
+    "id": "t38",
+    "text": "Write a SQLite aggregation query for weekly active learners report",
+    "stated_level": "some",
+    "days_since": 3,
+    "hours_left": null,
+    "high_risk": false,
+    "expected_skill": "sql"
+  },
+  {
+    "id": "t39",
+    "text": "Cache invalidation policy update karo jab item price change ho",
+    "stated_level": "confident",
+    "days_since": 50,
+    "hours_left": 120,
+    "high_risk": false,
+    "expected_skill": "caching"
+  },
+  {
+    "id": "t40",
+    "text": "Add idempotent retry handling for the nightly ETL batch export",
+    "stated_level": "some",
+    "days_since": 10,
+    "hours_left": 72,
+    "high_risk": false,
+    "expected_skill": "queues"
+  }
+]

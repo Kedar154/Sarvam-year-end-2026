@@ -1,29 +1,110 @@
 # Kalo
 
-A workspace skill layer on top of [Loka](https://github.com/Warlord-K/loka) that decides how much of each coding task you should do yourself, so AI saves you time without making you forget your skills.
+> A workspace of coding agents that decides how much of each task you should do yourself, so AI saves you time without making you forget your skills.
 
 Built for the Sarvam Year-End Hackathon 2026 (Resolution 04: Learn a New Skill).
 
 ## Credits and licence
 
-Kalo builds on top of **Loka** (`https://github.com/Warlord-K/loka`), which is licensed under **AGPL-3.0**. This repository keeps Loka's `LICENSE` (AGPL-3.0) intact.
+Kalo builds on top of **[Loka](https://github.com/Warlord-K/loka)**, which is licensed under **AGPL-3.0**. This repository keeps Loka's `LICENSE` (AGPL-3.0) intact.
 
-- **What existed (Loka):** the persistent coding agent workspace, Rust API, runner, shared SQL store, desktop app, migrations, and Next.js frontend in `https://github.com/Warlord-K/loka`.
-- **What we are building this week (Kalo):** the `kalo/` skill layer (deterministic rules engine, skill confidence ledger, Sarvam API wrappers, FastAPI server, web UI, failure/security tests, and eval harness).
+- **What existed (Loka):** the persistent coding agent workspace, Rust API (`api/`), runner (`agent/`), shared SQL store (`shared/`), desktop app (`desktop/`), migrations (`migrations/`), and Next.js frontend (`frontend/`) from `https://github.com/Warlord-K/loka`.
+- **What we built this week (Kalo):** the `kalo/` skill layer, including the deterministic rules engine (`engine/rules.py`), skill confidence ledger (`engine/skills.py`), fixed risk detector (`engine/risk.py`), SQLite store (`engine/store.py`), task flow state machine (`flow.py`), Sarvam API wrappers (`sarvam/`), runner interface (`runners/`), FastAPI server (`app.py`), plain HTML/CSS/JS web UI (`web/`), failure and security tests (`tests/`), and eval harness (`evals/`).
 
-## Current status
+## One-line idea
 
-- Phase 1 (committed): `kalo/` scaffold, pure skill confidence and rules engine (`engine/skills.py`, `engine/rules.py`), Sarvam Prism wrapper (`sarvam/prism.py`), unit and mock-transport tests.
-- In progress: FastAPI backend, SQLite ledger, Sarvam chat/speech/docs wrappers, web UI, failure/security tests, and eval harness.
-- Live Sarvam API calls: not tested yet.
+Same task, same person, two deadlines: due in 1 hour, Kalo does it; due next week, you lead.
 
-## Quick start (Phase 1 tests)
+## How it decides
+
+An AI model never picks the mode. Pure deterministic rules in `kalo/engine/rules.py` (`decide`) pick the outcome; first matching rule wins:
+
+| Priority | Condition | Outcome | Rule | Reason shown to user |
+| --- | --- | --- | --- | --- |
+| 1 | `just_do_it` is true | `direct` | `override` | You asked me to just do it. |
+| 2 | `high_risk` is true | `direct` | `high_risk` | A mistake here is costly ({risk_reason}), so I'll do it and you approve. |
+| 3 | `hours_left is None` or `< 4` | `direct` | `urgent` | It's due in {time}, so I'll do it. (Or: No deadline is set, so I'll treat it as urgent.) |
+| 4 | `skipped_question` is true | `direct` | `skipped_question` | You skipped the check, so I'll do it. |
+| 5 | `tag_probability < 0.70` | `ask_skill` | `unsure_skill` | I'm not sure which skill this task tests. Pick one to continue. |
+| 6 | `keep` is false | `direct` | `not_kept` | You're not trying to keep {skill_label}. |
+| 7 | `confidence < 0.40` and not answered | `ask_level` | `low_confidence` | I'm still learning your level in {skill_label}. One quick check helps calibrate this. |
+| 8 | `score >= 70` and not rusty (`<= 28` days) | `direct` | `strong` | You're already strong at {skill_label}. |
+| 9 | `score < 40` and `hours_left >= 48` | `lead` | `learn` | {skill_label} is new to you, the risk is low and you have {time}. |
+| 10 | Otherwise | `assist` | `practise` | You know some {skill_label}. You make the key decision and I'll do the rest. (Or rusty wording after 28 days.) |
+
+## Sarvam products used
+
+| Product | Purpose | Code |
+| --- | --- | --- |
+| Prism Decisions API (`/v2/systemone`) | 17-skill tagging, harm risk flagging, probability-weighted answer scoring, 4-part design completeness check | [sarvam/prism.py](kalo/sarvam/prism.py) |
+| Sarvam 105B (`/v2/chat/completions`) | Short coaching questions and hints in `needs_level`, `assist`, `lead`, and `explain` | [sarvam/chat.py](kalo/sarvam/chat.py) |
+| Token Factory (`deepseekv4.1-flash-1017` / `glm5.3`) | Code preview generation in `DemoRunner` (never executed on the server) | [sarvam/chat.py](kalo/sarvam/chat.py) |
+| Saaras v4 (`/speech-to-text`) | Voice answer transcription and dictation endpoint (`transcribe` and `codemix`) | [sarvam/speech.py](kalo/sarvam/speech.py) |
+| Bulbul v4 Flash (`/text-to-speech`) | Optional AI-labelled audio playback of coach questions (MP3, never autoplayed) | [sarvam/speech.py](kalo/sarvam/speech.py) |
+| Document AI (`/doc-ai/v1/job/parse`) | Parse uploaded design photos/sketches (10 MB max, safe ZIP extraction) | [sarvam/docs.py](kalo/sarvam/docs.py) |
+
+Live Sarvam API calls status: **live calls not tested yet** (requires `SARVAM_API_KEY` in `kalo/.env`).
+
+## Mock mode (`KALO_MOCK=1`)
+
+Set `KALO_MOCK=1` to run the full UI, API, and tests locally without `SARVAM_API_KEY`. Every response clearly sets `"mock": true`. Setting `KALO_MOCK_PRISM_FAIL=1` (or putting `force_prism_fail` in a task text while mock mode is on) simulates a Prism outage so you can verify fail-soft behavior in the browser and tests.
+
+## Evaluation
+
+The eval harness lives in `kalo/evals/tasks.json` (40 varied coding tasks across all 16 non-`other` skills, including 14 Hindi/Hinglish tasks) and `kalo/evals/run.py`.
+
+```bash
+cd kalo
+python evals/run.py
+```
+
+- Deterministic safety check (offline): `engine.rules.decide` produces **0 unsafe hand-backs** across all 40 tasks (vs 11 for an `always_assist` baseline).
+- Human agreement and mode accuracy: **not measured yet (awaiting 3-5 human label files in `kalo/evals/labels/`)**.
+- Live Prism skill-tag accuracy: **not run yet** (run `python evals/run.py --with-prism` with `SARVAM_API_KEY` set).
+
+## Known limits
+
+- Tasks typed directly into Loka bypass Kalo's pre-task decision flow.
+- In SPEED MODE, `LokaRunner` (`RUNNER=loka`) is stubbed as `not_connected`; `RUNNER=demo` (`DemoRunner`) is the default.
+- The hosted demo (`KALO_PUBLIC=1`) never executes generated or user code on the server; outputs are labelled `"code preview, not executed"`.
+- Hosted demo rate/size limits: 20 tasks per visitor per UTC day, 300 tasks total per UTC day, 500-character task text limit, 10 MB upload limit.
+- Live Sarvam calls status: **live calls not tested yet**.
+
+## Setup and tests
+
+### Windows (PowerShell)
 
 ```powershell
 cd kalo
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
 .\.venv\Scripts\python -m pytest -q
+.\.venv\Scripts\python evals/run.py
 ```
 
-Copy `kalo/.env.example` to `kalo/.env` before running any live Sarvam call. Never commit `kalo/.env` or `kalo/*.db`.
+Run the local server in mock mode:
+
+```powershell
+cd kalo
+$env:KALO_MOCK = "1"
+.\.venv\Scripts\python -m uvicorn app:app --host 127.0.0.1 --port 8090
+```
+
+### Linux / macOS
+
+```bash
+cd kalo
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m pytest -q
+.venv/bin/python evals/run.py
+```
+
+Run the local server in mock mode:
+
+```bash
+cd kalo
+KALO_MOCK=1 .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8090
+```
+
+Copy `kalo/.env.example` to `kalo/.env` before running any live Sarvam calls. Never commit `kalo/.env` or `kalo/*.db`.
