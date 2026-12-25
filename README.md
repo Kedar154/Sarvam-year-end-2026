@@ -30,7 +30,7 @@ An AI model never picks the mode. Pure deterministic rules in `kalo/engine/rules
 | 7 | `confidence < 0.40` and not answered | `ask_level` | `low_confidence` | I'm still learning your level in {skill_label}. One quick check helps calibrate this. |
 | 8 | `score >= 70` and not rusty (`<= 28` days) | `direct` | `strong` | You're already strong at {skill_label}. |
 | 9 | `score < 40` and `hours_left >= 48` | `lead` | `learn` | {skill_label} is new to you, the risk is low and you have {time}. |
-| 10 | Otherwise | `assist` | `practise` | You know some {skill_label}. You make the key decision and I'll do the rest. (Or rusty wording after 28 days.) |
+| 10 | Otherwise | `assist` | `practise` | If `score < 40` (not rusty): `{skill_label} is new to you, but you only have {time}. You make the key decision and I'll do the rest.` If `score >= 40` (not rusty): `You know some {skill_label}. You make the key decision and I'll do the rest.` If rusty (`> 28` days): `You haven't done {skill_label} yourself in {days} days.` |
 
 ## Sarvam products used
 
@@ -43,7 +43,14 @@ An AI model never picks the mode. Pure deterministic rules in `kalo/engine/rules
 | Bulbul v4 Flash (`/text-to-speech`) | Optional AI-labelled audio playback of coach questions (MP3, never autoplayed) | [sarvam/speech.py](kalo/sarvam/speech.py) |
 | Document AI (`/doc-ai/v1/job/parse`) | Parse uploaded design photos/sketches (10 MB max, safe ZIP extraction) | [sarvam/docs.py](kalo/sarvam/docs.py) |
 
-Live Sarvam API calls status: **live calls not tested yet** (requires `SARVAM_API_KEY` in `kalo/.env`).
+Live Sarvam API calls status: **live calls not tested** (no `SARVAM_API_KEY` found in `kalo/.env` during this run).
+
+## Verification status
+
+- Automated tests (`kalo/.venv/Scripts/python.exe -m pytest -q`): **62 passed, 1 warning (Starlette httpx deprecation)**.
+- Eval safety check (`kalo/.venv/Scripts/python.exe evals/run.py`): **40 tasks, 16 skills, 14 Hindi/Hinglish, `unsafe_handbacks`: `engine.rules.decide = 0`, `always_assist = 11`**.
+- Browser QA (`http://127.0.0.1:8090` with `KALO_MOCK=1`): **8/8 checks passed** (all 4 screens, live deadline slider, `You lead`, `Assist`, `Just do it`, Prism failure fallback, `My skills` update, and 380px narrow layout with 0 console errors).
+- Live Sarvam API calls: **live calls not tested**.
 
 ## Mock mode (`KALO_MOCK=1`)
 
@@ -68,7 +75,7 @@ python evals/run.py
 - In SPEED MODE, `LokaRunner` (`RUNNER=loka`) is stubbed as `not_connected`; `RUNNER=demo` (`DemoRunner`) is the default.
 - The hosted demo (`KALO_PUBLIC=1`) never executes generated or user code on the server; outputs are labelled `"code preview, not executed"`.
 - Hosted demo rate/size limits: 20 tasks per visitor per UTC day, 300 tasks total per UTC day, 500-character task text limit, 10 MB upload limit.
-- Live Sarvam calls status: **live calls not tested yet**.
+- Live Sarvam calls status: **live calls not tested**.
 
 ## Setup and tests
 
