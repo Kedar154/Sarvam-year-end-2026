@@ -1,0 +1,12 @@
+.env
+kalo/.env
+kalo/*.db
+kalo/*.db-wal
+kalo/*.db-shm
+kalo/.venv/
+kalo/**/__pycache__/
+__pycache__/
+*.pyc
+.pytest_cache/
+**/.pytest_cache/
+*.log
