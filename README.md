@@ -10,6 +10,24 @@ The developer can delegate implementation, contribute a key decision, or define 
 
 [Capabilities](#capabilities) · [Task workflow](#task-workflow) · [Architecture](#architecture) · [Selected validation results](#selected-validation-results) · [Setup and tests](#setup-and-tests)
 
+## Workspace UI
+
+### Pixel town
+
+![KALO pixel town at night with agent houses and an interaction prompt](docs/screenshots/kalo-world.png)
+
+### Task board
+
+Track agent tasks across To do, In progress, Needs you, Done, Stuck, and Cancelled.
+
+![KALO task board showing task status columns and completed agent tasks](docs/screenshots/kalo-task-board.png)
+
+### Agent conversation
+
+Review task progress and completion reports alongside context-window usage and controls.
+
+![KALO agent conversation showing completed tasks and context-window controls](docs/screenshots/kalo-agent-chat.png)
+
 ## Capabilities
 
 | Mode | Developer responsibility | KALO responsibility |
