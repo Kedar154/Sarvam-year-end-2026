@@ -479,7 +479,7 @@ async def test_speak_text_cap_and_target_language_code_fallback():
 
     assert len(bodies) == 2
     assert bodies[0]["model"] == "bulbul:v4-flash"
-    assert bodies[0]["speaker"] == "simran_en_customer"
+    assert bodies[0]["speaker"] == "aparna_hi_customer"
     assert bodies[0]["output_audio_codec"] == "mp3"
     assert len(bodies[0]["text"]) == TTS_MAX_CHARS
     assert bodies[0]["language_code"] == "hi-IN"
