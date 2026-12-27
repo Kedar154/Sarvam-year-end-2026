@@ -162,7 +162,7 @@ async def translate_text(
             ok=True,
         )
 
-    if target_language_code == source_language_code or target_language_code == "en-IN":
+    if target_language_code == source_language_code:
         return TranslateResult(
             text=text,
             source_language_code=source_language_code,

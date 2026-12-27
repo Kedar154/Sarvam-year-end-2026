@@ -476,14 +476,17 @@ class FlowService:
         if isinstance(reason, str) and reason.strip():
             from sarvam.translate import translate_text
 
-            tr = await translate_text(
-                reason,
-                lang,
-                settings=self.settings,
-                usage_hook=self._usage_hook,
-            )
-            out["reason_en"] = reason
-            out["reason"] = tr.text
+            try:
+                tr = await translate_text(
+                    reason,
+                    lang,
+                    settings=self.settings,
+                    usage_hook=self._usage_hook,
+                )
+                out["reason_en"] = reason
+                out["reason"] = tr.text
+            except Exception:
+                out["reason_en"] = reason
         return out
 
     def list_skills(self, user_id: str) -> dict[str, Any]:
@@ -528,7 +531,7 @@ class FlowService:
     def save_past_work(self, user_id: str, estimates: list[dict[str, Any]]) -> dict[str, Any]:
         from sarvam.past_work import PAST_WORK_LEVEL_SCORES, PAST_WORK_SKILLS
 
-        saved: list[str] = []
+        validated: list[tuple[str, str]] = []
         for item in estimates:
             skill_id = str(item.get("skill") or "").strip()
             level = str(item.get("level") or "").strip().lower()
@@ -540,6 +543,9 @@ class FlowService:
                     "bad_request",
                     400,
                 )
+            validated.append((skill_id, level))
+        saved: list[str] = []
+        for skill_id, level in validated:
             self.store.replace_past_work_evidence(
                 user_id,
                 skill_id,
@@ -1178,6 +1184,8 @@ class FlowService:
 
     async def set_self_rating(self, user_id: str, task_id: str, level: int) -> dict[str, Any]:
         row = self._require_task(user_id, task_id)
+        if row["state"] not in PRE_RUN_STATES:
+            raise FlowError("Cannot set a self-rating after the task has started.", "invalid_transition", 400)
         if level not in SELF_RATING:
             raise FlowError("Self-rating level must be 1, 2, or 3.", "bad_request", 400)
         sid = row.get("skill") or "other"
@@ -2073,9 +2081,9 @@ class FlowService:
                 }
                 needs_rating = True
             else:
-                q_text, key_point = LEVEL_TEMPLATES.get(
+                q_text, key_point = LEVEL_FALLBACKS.get(
                     sid,
-                    LEVEL_TEMPLATES.get("other", ("What is the key concept behind this task?", "Core trade-off.")),
+                    LEVEL_FALLBACKS.get("other", ("What is the key concept behind this task?", "Core trade-off.")),
                 )
                 prompt = {
                     "kind": "level",
@@ -2144,7 +2152,7 @@ class FlowService:
             else f"You switched this task to {MODE_LABELS[target_mode]}."
         )
         inputs = self._build_inputs(user_id, row)
-        inputs["just_do_it"] = bool(just_do_it)
+        inputs["just_do_it"] = is_just_do_it
 
         updated = self.store.update_task(
             user_id,
@@ -2154,7 +2162,8 @@ class FlowService:
                 "mode": target_mode,
                 "rule": "override",
                 "reason": reason,
-                "just_do_it": bool(just_do_it),
+                "just_do_it": is_just_do_it,
+                "brief": None,
                 "prompt": None,
                 "needs_self_rating": False,
                 "error": None,

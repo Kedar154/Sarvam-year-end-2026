@@ -78,7 +78,8 @@ class McpRunner:
         return message
 
     def _quest_url(self, quest_id: str) -> str:
-        return f"{self.settings.mcp_web_url.rstrip('/')}/world?quest={quest_id}"
+        from urllib.parse import quote
+        return f"{self.settings.mcp_web_url.rstrip('/')}/world?quest={quote(str(quest_id), safe='')}"
 
     def _build_result(self, data: dict[str, Any]) -> dict[str, Any]:
         pr_url = data.get("pr_url")

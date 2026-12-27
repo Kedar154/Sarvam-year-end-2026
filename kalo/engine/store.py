@@ -226,10 +226,18 @@ class Store:
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
+        self._mem_uri: str | None = None
+        self._mem_anchor: sqlite3.Connection | None = None
+        if self.db_path == ":memory:":
+            self._mem_uri = f"file:kalo_mem_{uuid.uuid4().hex}?mode=memory&cache=shared"
+            self._mem_anchor = sqlite3.connect(self._mem_uri, uri=True, timeout=10.0, check_same_thread=False)
         self.init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
+        if self._mem_uri is not None:
+            conn = sqlite3.connect(self._mem_uri, uri=True, timeout=10.0, check_same_thread=False)
+        else:
+            conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA busy_timeout=5000;")

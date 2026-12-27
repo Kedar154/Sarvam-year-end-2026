@@ -167,6 +167,8 @@ def _decode_base64_audio(raw: str) -> bytes | None:
         return None
     if "," in text and text.lower().startswith("data:"):
         text = text.split(",", 1)[1].strip()
+    if len(text) > ((MAX_UPLOAD_BYTES * 4) // 3) + 16:
+        return None
     try:
         decoded = base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError):
@@ -202,6 +204,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             response.set_cookie(
                 key=COOKIE_NAME,
                 value=uid,
+                max_age=60 * 60 * 24 * 365,
                 httponly=True,
                 secure=(is_https or is_remote_public),
                 samesite="lax",
@@ -279,7 +282,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         }
 
     def _allow_translate(user_id: str) -> bool:
-        if not cfg.kalo_public:
+        if not cfg.kalo_public or flow.get_user_language(user_id) == "en-IN":
             return True
         if store.count_rate_limit_today(user_id, "translate") >= PUBLIC_TRANSLATE_USER_LIMIT:
             return False

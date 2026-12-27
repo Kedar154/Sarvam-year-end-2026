@@ -32,23 +32,48 @@ def sanitize_secret(text: str, secret: str) -> str:
 
 
 def is_mock(cfg: Settings | None = None) -> bool:
-    if cfg is not None and bool(getattr(cfg, "kalo_mock", False)):
-        return True
+    if cfg is not None:
+        return bool(getattr(cfg, "kalo_mock", False))
     return os.getenv("KALO_MOCK", "").strip().lower() in _TRUE_VALUES
 
 
 def is_mock_prism_fail(cfg: Settings | None = None) -> bool:
-    if cfg is not None and bool(getattr(cfg, "kalo_mock_prism_fail", False)):
-        return True
+    if cfg is not None:
+        return bool(getattr(cfg, "kalo_mock_prism_fail", False))
     return os.getenv("KALO_MOCK_PRISM_FAIL", "").strip().lower() in _TRUE_VALUES
 
 
-def is_safe_http_url(url: str) -> bool:
+def is_safe_http_url(url: str, *, resolve_dns: bool = False) -> bool:
+    import ipaddress
+    import socket
+
     try:
         parsed = urlparse(url)
     except ValueError:
         return False
-    return parsed.scheme in {"https", "http"} and bool(parsed.hostname)
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme not in {"https", "http"} or not host:
+        return False
+    if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal")):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+        return not (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast)
+    except ValueError:
+        if not resolve_dns:
+            return True
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+        except OSError:
+            return False
+        for info in infos:
+            try:
+                ip = ipaddress.ip_address(info[4][0])
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                    return False
+            except ValueError:
+                return False
+        return True
 
 
 def _should_retry_status(status_code: int) -> bool:

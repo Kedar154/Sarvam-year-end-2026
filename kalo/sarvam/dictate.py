@@ -202,7 +202,9 @@ def _resolve_tz(tz_name: str | None, tz_offset_minutes: int | None) -> tzinfo:
             return timezone(timedelta(minutes=offset))
 
     if tz_offset_minutes is not None:
-        return timezone(timedelta(minutes=int(tz_offset_minutes)))
+        offset_int = int(tz_offset_minutes)
+        if -1439 <= offset_int <= 1439:
+            return timezone(timedelta(minutes=offset_int))
 
     return _DEFAULT_TZ
 
@@ -254,7 +256,12 @@ def _extract_explicit_time(text: str) -> tuple[bool, tuple[int, int] | None]:
         elif period in {"raat", "रात"}:
             if not (1 <= hour <= 12):
                 return True, None
-            hour24 = 0 if hour == 12 else hour + 12
+            if hour == 12:
+                hour24 = 0
+            elif 1 <= hour <= 4:
+                hour24 = hour
+            else:
+                hour24 = hour + 12
         else:
             if not (0 <= hour <= 23):
                 return True, None
@@ -616,8 +623,8 @@ async def dictate_task(
     out_text = output.get("text") if isinstance(output, dict) else None
 
     if (
-        top_degraded is not None
-        or out_degraded is not None
+        bool(top_degraded)
+        or bool(out_degraded)
         or not isinstance(out_text, str)
         or not out_text.strip()
     ):

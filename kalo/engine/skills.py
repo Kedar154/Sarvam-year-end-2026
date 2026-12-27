@@ -1,4 +1,5 @@
 """Skill score, familiarity and confidence. Pure functions, no AI calls."""
+import math
 from dataclasses import dataclass
 
 HALF_LIFE_DAYS = 45
@@ -25,20 +26,23 @@ class Evidence:
 
     @property
     def value(self) -> float:
-        clamped = max(0.0, min(1.0, self.result))
+        raw_res = self.result if math.isfinite(self.result) else 0.0
+        clamped = max(0.0, min(1.0, raw_res))
         if self.kind == "past_work":
             clamped = min(PAST_WORK_MAX_RESULT, clamped)
-        return clamped * max(0.0, 1 - 0.25 * self.hints)
+        hints = max(0, int(self.hints))
+        return clamped * max(0.0, 1 - 0.25 * hints)
 
 
 def _effective_weights(evidence):
     task_raw = {}
     for e in evidence:
-        if e.task_id is not None and e.kind not in {"self_rating", "past_work"} and WEIGHTS[e.kind] > 0:
-            task_raw[e.task_id] = task_raw.get(e.task_id, 0.0) + WEIGHTS[e.kind]
+        w = WEIGHTS.get(e.kind, 0.0)
+        if e.task_id is not None and e.kind not in {"self_rating", "past_work"} and w > 0:
+            task_raw[e.task_id] = task_raw.get(e.task_id, 0.0) + w
     weights = []
     for e in evidence:
-        raw = WEIGHTS[e.kind]
+        raw = WEIGHTS.get(e.kind, 0.0)
         if e.task_id is not None and e.kind not in {"self_rating", "past_work"} and raw > 0:
             total_raw = task_raw[e.task_id]
             if total_raw > MAX_TASK_WEIGHT:
@@ -57,22 +61,26 @@ def _totals(evidence):
 
 def assess(evidence):
     """evidence is oldest first. Returns score 0-100, confidence 0-1, times_done, days_since."""
-    ev = [e for e in evidence if WEIGHTS[e.kind] > 0]
+    ev = [e for e in evidence if WEIGHTS.get(e.kind, 0.0) > 0 and math.isfinite(e.result)]
     if not ev:
         return {"score": 0.0, "confidence": 0.0, "times_done": 0, "days_since": None}
     n, total = _totals(ev)
+    if n <= 0.0:
+        return {"score": 0.0, "confidence": 0.0, "times_done": 0, "days_since": None}
     misses = []
     for i in range(1, len(ev)):
         pn, pt = _totals(ev[:i])
-        misses.append(abs(ev[i].value - pt / pn))
+        if pn > 0.0:
+            misses.append(abs(ev[i].value - pt / pn))
     recent = misses[-5:]
     agreement = 1 - sum(recent) / len(recent) if recent else 1.0
     done = [e for e in ev if e.kind not in {"self_rating", "past_work"}]
     distinct_tasks = {e.task_id for e in done if e.task_id is not None}
     unlinked_done = sum(1 for e in done if e.task_id is None)
+    raw_days = min((e.age_days for e in done), default=None)
     return {
-        "score": round(100 * total / n, 1),
+        "score": round(max(0.0, min(100.0, 100 * total / n)), 1),
         "confidence": round(n / (n + 4) * agreement, 3),
         "times_done": len(distinct_tasks) + unlinked_done,
-        "days_since": min((e.age_days for e in done), default=None),
+        "days_since": max(0.0, raw_days) if raw_days is not None else None,
     }

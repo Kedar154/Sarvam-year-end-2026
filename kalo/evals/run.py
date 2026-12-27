@@ -225,7 +225,7 @@ def evaluate_core_scenarios(scenarios_data: dict[str, Any] | None = None) -> dic
             Task(
                 just_do_it=False,
                 high_risk=high_risk,
-                hours_left=float(state["deadline_hours"]),
+                hours_left=float(state["deadline_hours"]) if state.get("deadline_hours") is not None else None,
                 tag_probability=1.0,
                 keep=True,
                 score=float(state["skill_level"]),

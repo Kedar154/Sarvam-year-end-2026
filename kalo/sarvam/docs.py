@@ -73,6 +73,8 @@ def extract_safe_markdown(zip_bytes: bytes) -> tuple[str | None, str | None]:
 
     with zf:
         entries = zf.infolist()
+        if len(entries) > 200:
+            return None, "zip_too_large"
         total_declared = 0
         md_candidates: list[zipfile.ZipInfo] = []
         txt_candidates: list[zipfile.ZipInfo] = []
@@ -98,24 +100,27 @@ def extract_safe_markdown(zip_bytes: bytes) -> tuple[str | None, str | None]:
             return None, "no_text_in_zip"
 
         target_list.sort(key=lambda item: item.filename.replace("\\", "/").lower())
-        chosen = target_list[0]
-
-        chunks: list[bytes] = []
+        parts: list[str] = []
         total_read = 0
         try:
-            with zf.open(chosen, "r") as handle:
-                while True:
-                    chunk = handle.read(65536)
-                    if not chunk:
-                        break
-                    total_read += len(chunk)
-                    if total_read > MAX_UNCOMPRESSED_BYTES:
-                        return None, "zip_too_large"
-                    chunks.append(chunk)
+            for chosen in target_list:
+                chunks: list[bytes] = []
+                with zf.open(chosen, "r") as handle:
+                    while True:
+                        chunk = handle.read(65536)
+                        if not chunk:
+                            break
+                        total_read += len(chunk)
+                        if total_read > MAX_UNCOMPRESSED_BYTES:
+                            return None, "zip_too_large"
+                        chunks.append(chunk)
+                part = b"".join(chunks).decode("utf-8", errors="replace").strip()
+                if part:
+                    parts.append(part)
         except (zipfile.BadZipFile, RuntimeError, OSError, ValueError):
             return None, "invalid_zip"
 
-        text = b"".join(chunks).decode("utf-8", errors="replace").strip()
+        text = "\n\n".join(parts).strip()
         return text, None
 
 
