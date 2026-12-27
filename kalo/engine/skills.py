@@ -23,6 +23,7 @@ class Evidence:
     age_days: float
     hints: int = 0
     task_id: str | None = None
+    practice: bool = True   # False for a level check: it shows knowledge, not recent practice
 
     @property
     def value(self) -> float:
@@ -68,13 +69,15 @@ def assess(evidence):
     if n <= 0.0:
         return {"score": 0.0, "confidence": 0.0, "times_done": 0, "days_since": None}
     misses = []
-    for i in range(1, len(ev)):
+    for i in range(len(ev) - 1, 0, -1):    # newest first; only the last 5 are used
+        if len(misses) == 5:
+            break
         pn, pt = _totals(ev[:i])
         if pn > 0.0:
             misses.append(abs(ev[i].value - pt / pn))
-    recent = misses[-5:]
+    recent = misses[::-1]
     agreement = 1 - sum(recent) / len(recent) if recent else 1.0
-    done = [e for e in ev if e.kind not in {"self_rating", "past_work"}]
+    done = [e for e in ev if e.practice and e.kind not in {"self_rating", "past_work"}]
     distinct_tasks = {e.task_id for e in done if e.task_id is not None}
     unlinked_done = sum(1 for e in done if e.task_id is None)
     raw_days = min((e.age_days for e in done), default=None)

@@ -67,6 +67,16 @@ _NUMBER_WORDS: dict[str, float] = {
     "eight": 8.0,
     "nine": 9.0,
     "ten": 10.0,
+    "eleven": 11.0,
+    "twelve": 12.0,
+    "fifteen": 15.0,
+    "twenty": 20.0,
+    "thirty": 30.0,
+    "forty": 40.0,
+    "forty-five": 45.0,
+    "couple": 2.0,
+    "dedh": 1.5,
+    "dhai": 2.5,
     "half": 0.5,
     "ek": 1.0,
     "do": 2.0,
@@ -77,6 +87,10 @@ _NUMBER_WORDS: dict[str, float] = {
     "chhe": 6.0,
     "saat": 7.0,
     "aath": 8.0,
+    "nau": 9.0,
+    "das": 10.0,
+    "gyarah": 11.0,
+    "barah": 12.0,
     "aadha": 0.5,
     "adha": 0.5,
     "एक": 1.0,
@@ -88,6 +102,10 @@ _NUMBER_WORDS: dict[str, float] = {
     "छह": 6.0,
     "सात": 7.0,
     "आठ": 8.0,
+    "नौ": 9.0,
+    "दस": 10.0,
+    "डेढ़": 1.5,
+    "ढाई": 2.5,
     "आधा": 0.5,
 }
 
@@ -132,9 +150,31 @@ _UNCLEAR_EXACT = {
     "jaldi",
 }
 
+# Longest first, so "forty-five" wins over "forty" and "seventeen" is never read as "seven".
+_NUM_PATTERN = "|".join(
+    [r"\d+(?:\.\d+)?"] + sorted((re.escape(w) for w in _NUMBER_WORDS if w.isascii()), key=len, reverse=True)
+)
+_HI_NUM_PATTERN = "|".join(
+    [r"\d+(?:\.\d+)?"] + sorted((re.escape(w) for w in _NUMBER_WORDS if not w.isascii()), key=len, reverse=True)
+)
+_UNIT_PATTERN = r"minutes?|mins?|hours?|hrs?|ghante|ghanta|days?|din|weeks?|hafte|hafta|hafton"
+
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
 _WS_RE = re.compile(r"\s+")
 
+# "two and a half hours", "2 and half days"
+_AND_HALF_UNIT_RE = re.compile(
+    rf"\b(?P<num>{_NUM_PATTERN})\s+and\s+(?:a\s+)?half\s+(?P<unit>{_UNIT_PATTERN})\b"
+)
+# "an hour and a half", "a day and a half"
+_UNIT_AND_HALF_RE = re.compile(
+    rf"\b(?P<num>{_NUM_PATTERN})\s+(?P<unit>{_UNIT_PATTERN})\s+and\s+a\s+half\b"
+)
+# "1 hour 30 minutes", "2 days and 4 hours"
+_COMPOUND_RE = re.compile(
+    rf"\b(?P<num>{_NUM_PATTERN})\s+(?P<unit>{_UNIT_PATTERN}),?\s+(?:and\s+|aur\s+)?"
+    rf"(?P<num2>{_NUM_PATTERN})\s+(?P<unit2>{_UNIT_PATTERN})\b"
+)
 _HALF_UNIT_RE = re.compile(
     r"\b(?:half\s+(?:an?\s+)?|aadha\s+|adha\s+)(?P<unit>hours?|hrs?|ghanta|ghante|days?|din|weeks?|hafte|hafta)\b"
 )
@@ -149,18 +189,22 @@ _AMPM_TIME_RE = re.compile(
 )
 _H24_TIME_RE = re.compile(r"\b(?P<hour>\d{1,2}):(?P<minute>\d{1,2})\b")
 _TIME_HINT_RE = re.compile(
-    r"(?:\d+\s*:\s*\d+|\b\d+\s*(?:a\.?m\.?|p\.?m\.?|baje|o'?clock)\b|\d+\s*बजे|\bat\s+\S+)"
+    r"(?:\d+\s*:\s*\d+|\b\d+\s*(?:a\.?m\.?|p\.?m\.?|baje|o'?clock)\b|\d+\s*बजे|\bat\s+\d{1,2}\b)"
 )
 
 _ASCII_NUM_UNIT_RE = re.compile(
-    r"\b(?P<num>\d+(?:\.\d+)?|a|an|half|one|two|three|four|five|six|seven|eight|nine|ten|"
-    r"ek|do|teen|char|paanch|panch|chhe|saat|aath|aadha|adha)\s+"
-    r"(?P<unit>minutes?|mins?|hours?|hrs?|ghante|ghanta|days?|din|weeks?|hafte|hafta|hafton)\b"
+    rf"\b(?P<num>{_NUM_PATTERN})\s+(?:of\s+)?(?P<unit>{_UNIT_PATTERN})\b"
 )
 _HI_NUM_UNIT_RE = re.compile(
-    r"(?P<num>\d+(?:\.\d+)?|एक|दो|तीन|चार|पांच|पाँच|छह|सात|आठ|आधा)\s*"
-    r"(?P<unit>मिनट|घंटे|घंटा|दिन|हफ्ते|हफ्ता|हफ्तों)"
+    rf"(?P<num>{_HI_NUM_PATTERN})\s*(?P<unit>मिनट|घंटे|घंटा|दिन|हफ्ते|हफ्ता|हफ्तों)"
 )
+
+# Words that name a clock time. Only used with a day or "at"/"by", see _extract_explicit_time.
+_NOON_RE = re.compile(r"\b(?:noon|midday)\b")
+_MIDNIGHT_RE = re.compile(r"\bmidnight\b")
+_TONIGHT_RE = re.compile(r"\b(?:tonight|today\s+night|aaj\s+raat|aaj\s+ki\s+raat)\b|आज रात")
+_DAY_AFTER_TOMORROW_RE = re.compile(r"\b(?:day\s+after\s+tomorrow|parso|parson)\b|परसों")
+_NOT_URGENT_RE = re.compile(r"\b(?:not|isn'?t|no)\s+(?:that\s+|so\s+|very\s+)?(?:urgent|asap|immediate(?:ly)?)\b")
 
 _WEEKDAY_RE = re.compile(
     r"\b(?:next\s+|this\s+|on\s+|by\s+)?"
@@ -234,6 +278,11 @@ def _extract_explicit_time(text: str) -> tuple[bool, tuple[int, int] | None]:
     """Return (has_time_hint, (hour24, minute) or None if unparseable/invalid)."""
     has_hint = bool(_TIME_HINT_RE.search(text))
 
+    if _NOON_RE.search(text):
+        return True, (12, 0)
+    if _MIDNIGHT_RE.search(text):
+        return True, (0, 0)
+
     baje = _BAJE_TIME_RE.search(text)
     if baje:
         hour = int(baje.group("hour"))
@@ -265,7 +314,8 @@ def _extract_explicit_time(text: str) -> tuple[bool, tuple[int, int] | None]:
         else:
             if not (0 <= hour <= 23):
                 return True, None
-            hour24 = hour
+            # A bare "5 baje" is almost always the afternoon. "9 baje" stays the morning.
+            hour24 = hour + 12 if 1 <= hour <= 6 else hour
         return True, (hour24, minute)
 
     ampm = _AMPM_TIME_RE.search(text)
@@ -300,7 +350,8 @@ def _match_tomorrow(
     tz: tzinfo,
     explicit_time: tuple[int, int] | None = None,
 ) -> float | None:
-    tomorrow = local_now.date() + timedelta(days=1)
+    is_day_after = bool(_DAY_AFTER_TOMORROW_RE.search(text))
+    tomorrow = local_now.date() + timedelta(days=2 if is_day_after else 1)
 
     def _at(hour: int, minute: int = 0) -> float:
         if explicit_time is not None:
@@ -308,29 +359,38 @@ def _match_tomorrow(
         target = datetime(tomorrow.year, tomorrow.month, tomorrow.day, hour, minute, tzinfo=tz)
         return _hours_until(target, local_now, past_fallback=1.0)
 
+    says_tomorrow = is_day_after or bool(re.search(r"\b(?:tomorrow|kal)\b", text)) or "कल" in text
+    if not says_tomorrow:
+        return None
+    if explicit_time is not None and explicit_time[0] < 5 and re.search(r"\b(?:night|raat|midnight)\b|रात", text):
+        # "tomorrow night at 12" is the end of that day, not its start.
+        tomorrow += timedelta(days=1)
+        return _at(0)
     if (
-        re.search(r"\b(?:tomorrow\s+morning|kal\s+subah)\b", text)
+        re.search(r"\b(?:tomorrow\s+morning|(?:kal|parso)\s+subah)\b", text)
         or "कल सुबह" in text
+        or "परसों सुबह" in text
     ):
         return _at(9)
     if (
-        re.search(r"\b(?:tomorrow\s+afternoon|kal\s+dopahar)\b", text)
+        re.search(r"\b(?:tomorrow\s+afternoon|(?:kal|parso)\s+dopahar)\b", text)
         or "कल दोपहर" in text
+        or "परसों दोपहर" in text
     ):
         return _at(14)
     if (
-        re.search(r"\b(?:tomorrow\s+evening|kal\s+shaam|kal\s+sham)\b", text)
+        re.search(r"\b(?:tomorrow\s+evening|(?:kal|parso)\s+sha?am|(?:kal|parso)\s+sham)\b", text)
         or "कल शाम" in text
+        or "परसों शाम" in text
     ):
         return _at(18)
     if (
-        re.search(r"\b(?:tomorrow\s+night|kal\s+raat)\b", text)
+        re.search(r"\b(?:tomorrow\s+night|(?:kal|parso)\s+raat)\b", text)
         or "कल रात" in text
+        or "परसों रात" in text
     ):
         return _at(21)
-    if re.search(r"\b(?:tomorrow|kal)\b", text) or "कल" in text:
-        return _at(18)
-    return None
+    return _at(18)
 
 
 def _match_today(
@@ -340,6 +400,11 @@ def _match_today(
     explicit_time: tuple[int, int] | None = None,
 ) -> float | None:
     today = local_now.date()
+    if explicit_time is not None and explicit_time[0] < 5:
+        # "tonight at 12 am" and "aaj raat 2 baje" are after midnight, so they fall on the next date.
+        if _TONIGHT_RE.search(text) or _MIDNIGHT_RE.search(text):
+            if local_now.hour >= 5:
+                today += timedelta(days=1)
 
     def _at(hour: int, minute: int = 0) -> float:
         if explicit_time is not None:
@@ -370,6 +435,17 @@ def _match_today(
 
 
 def _match_relative_numeric(text: str) -> float | None:
+    compound = _COMPOUND_RE.search(text)
+    if compound:
+        first = _to_hours(_parse_number(compound.group("num")) or 0.0, compound.group("unit"))
+        second = _to_hours(_parse_number(compound.group("num2")) or 0.0, compound.group("unit2"))
+        return round((first or 0.0) + (second or 0.0), 2)
+
+    and_half = _AND_HALF_UNIT_RE.search(text) or _UNIT_AND_HALF_RE.search(text)
+    if and_half:
+        whole = _parse_number(and_half.group("num"))
+        return _to_hours((whole or 0.0) + 0.5, and_half.group("unit"))
+
     half_match = _HALF_UNIT_RE.search(text) or _HI_HALF_UNIT_RE.search(text)
     if half_match:
         unit = half_match.group("unit")
@@ -386,7 +462,10 @@ def _match_relative_numeric(text: str) -> float | None:
     val = _parse_number(match.group("num"))
     if val is None or val <= 0:
         return None
-    unit = match.group("unit")
+    return _to_hours(val, match.group("unit"))
+
+
+def _to_hours(val: float, unit: str) -> float | None:
     if unit in {"minute", "minutes", "min", "mins", "मिनट"}:
         return max(0.25, round(val / 60.0, 2))
     if unit in {"hour", "hours", "hr", "hrs", "ghanta", "ghante", "घंटा", "घंटे"}:
@@ -417,8 +496,9 @@ def _match_weekday(
     if days_ahead == 0 and target <= local_now:
         target_date = local_now.date() + timedelta(days=7)
         target = datetime(target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=tz)
-    elif "next " in match.group(0) and days_ahead == 0:
-        target_date = local_now.date() + timedelta(days=7)
+    elif "next " in match.group(0) and target_date <= local_now.date() + timedelta(days=6 - local_now.weekday()):
+        # "next Friday" on a Tuesday is the Friday of next week, not the one in three days.
+        target_date += timedelta(days=7)
         target = datetime(target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=tz)
     return _hours_until(target, local_now, past_fallback=1.0)
 
@@ -449,6 +529,11 @@ def parse_deadline_phrase(
         base_now = base_now.replace(tzinfo=timezone.utc)
     local_now = base_now.astimezone(tz)
 
+    # "not urgent, by friday" is about Friday, not about urgent.
+    text = _normalize_phrase(_NOT_URGENT_RE.sub(" ", text)).strip(" ,.;")
+    if not text or text in _UNCLEAR_EXACT:
+        return None
+
     has_time_hint, explicit_time = _extract_explicit_time(text)
     if has_time_hint and explicit_time is None:
         return None
@@ -463,6 +548,27 @@ def parse_deadline_phrase(
     rel = _match_relative_numeric(text)
     if rel is not None:
         return rel
+
+    weekend = re.search(r"\b(next\s+|agle\s+)?weekend\b", text)
+    if weekend:
+        # Saturday evening. On a weekend, "this weekend" means Sunday evening.
+        hour, minute = explicit_time if explicit_time is not None else (18, 0)
+        days_ahead = (5 - local_now.weekday()) % 7
+        if local_now.weekday() >= 5 and not weekend.group(1):
+            days_ahead = 6 - local_now.weekday()
+        elif weekend.group(1):
+            days_ahead = days_ahead or 7
+            if local_now.weekday() < 5:
+                days_ahead += 7
+        day = local_now.date() + timedelta(days=days_ahead)
+        return _hours_until(datetime(day.year, day.month, day.day, hour, minute, tzinfo=tz), local_now)
+
+    if re.search(r"\b(?:end\s+of\s+(?:the\s+|this\s+)?month|month\s+end|mahine\s+ke\s+(?:end|aakhir|ant))\b", text):
+        first_next = (local_now.date().replace(day=1) + timedelta(days=32)).replace(day=1)
+        day = first_next - timedelta(days=1)
+        return _hours_until(datetime(day.year, day.month, day.day, 18, 0, tzinfo=tz), local_now)
+    if re.search(r"\b(?:next\s+month|agle\s+mahine)\b", text) or "अगले महीने" in text:
+        return 720.0
 
     tomorrow_hours = _match_tomorrow(text, local_now, tz, explicit_time)
     if tomorrow_hours is not None:

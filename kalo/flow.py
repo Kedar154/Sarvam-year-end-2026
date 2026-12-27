@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import uuid
+from collections.abc import Callable
 from typing import Any
+from weakref import WeakValueDictionary
 
 from config import Settings, get_settings
 from engine.risk import combine_risk
@@ -43,6 +46,9 @@ PRE_RUN_STATES = {"new", "needs_skill", "needs_level", "decided", "collecting", 
 MAX_PUBLIC_TASKS_PER_USER = 20
 MAX_PUBLIC_TASKS_TOTAL = 300
 MAX_PUBLIC_TEXT_CHARS = 500
+MAX_PUBLIC_TASKS_PER_IP = 60
+MAX_ANSWER_CHARS = 4000
+MAX_DESIGN_CHARS = 8000
 
 MODE_LABELS = {
     "direct": "Direct",
@@ -119,6 +125,10 @@ LEVEL_FALLBACKS: dict[str, tuple[str, str]] = {
 }
 
 UNSCORED_NOTICE = "Answer saved, could not score automatically."
+AGENT_APPROVAL_NOTICE = (
+    "Saved in Kalo only. Kalo cannot approve or reject work inside your agent, "
+    "so open the task there and do the same."
+)
 PRISM_UNAVAILABLE_NOTICE = "Prism unavailable, please pick the skill below."
 
 
@@ -142,6 +152,8 @@ def format_time(hours_left: float | None) -> str:
     if hours_left is None:
         return "unknown"
     h = float(hours_left)
+    if h <= 0:
+        return "0 minutes"
     if h < 1.0:
         mins = max(1, int(round(h * 60)))
         return "1 minute" if mins == 1 else f"{mins} minutes"
@@ -176,7 +188,14 @@ def format_reason(
     if rule == "urgent":
         if hours_left is None:
             return "No deadline is set, so I'll treat it as urgent."
+        if hours_left <= 0:
+            return "The deadline is here, so I'll do it."
         return f"It's due in {format_time(hours_left)}, so I'll do it."
+    if rule == "risk_unknown":
+        return (
+            "I couldn't check how risky this is, so I'll do it and you approve. "
+            "Mark it as normal risk if a mistake would be easy to undo."
+        )
     if rule == "not_kept":
         return f"You're not trying to keep {label}."
     if rule == "strong":
@@ -281,6 +300,15 @@ def build_brief(
     )
 
 
+def _internal_error(exc: BaseException) -> str:
+    """Never show raw exception text, because it can hold paths, addresses, or keys."""
+    return f"Something went wrong inside Kalo ({type(exc).__name__}). Please retry."
+
+
+def _needs_approval(row: dict[str, Any]) -> bool:
+    return bool(row.get("high_risk") or row.get("risk_unknown"))
+
+
 class FlowService:
     """Orchestrates task lifecycle using pure engine rules, SQLite store, Sarvam helpers, and runners."""
 
@@ -296,6 +324,7 @@ class FlowService:
         self._runner = runner
         self.boot_id = uuid.uuid4().hex
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._task_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def drain_background(self) -> None:
         """Await any currently running background demo tasks (for tests/shutdown)."""
@@ -305,6 +334,14 @@ class FlowService:
 
     def _usage_hook(self, product: str, model: str, ms: int, ok: bool, detail: str) -> None:
         self.store.log_usage(product, model, ms, ok, detail)
+
+    def _task_lock(self, task_id: str) -> asyncio.Lock:
+        """One lock per task, so a double click cannot save the same answer twice."""
+        lock = self._task_locks.get(task_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._task_locks[task_id] = lock
+        return lock
 
     def _get_runner(self) -> Runner:
         if self._runner is not None:
@@ -360,15 +397,17 @@ class FlowService:
         user_id: str,
         task: dict[str, Any],
         *,
-        allow_translate: bool = True,
+        allow_translate: bool | Callable[[], bool] = True,
     ) -> dict[str, Any]:
         lang = self.get_user_language(user_id)
         localized = dict(task)
         localized["language"] = lang
-        if lang == "en-IN" or not allow_translate:
+        if lang == "en-IN" or allow_translate is False:
             return localized
 
         from sarvam.translate import translate_many, translate_text
+
+        allow_call = allow_translate if callable(allow_translate) else None
 
         reason = localized.get("reason")
         has_reason = isinstance(reason, str) and bool(reason.strip())
@@ -391,6 +430,7 @@ class FlowService:
                 lang,
                 settings=self.settings,
                 usage_hook=self._usage_hook,
+                allow_call=allow_call,
             )
 
         coros = []
@@ -408,6 +448,7 @@ class FlowService:
                     lang,
                     settings=self.settings,
                     usage_hook=self._usage_hook,
+                    allow_call=allow_call,
                 )
             )
             labels.append("options")
@@ -418,6 +459,7 @@ class FlowService:
                     lang,
                     settings=self.settings,
                     usage_hook=self._usage_hook,
+                    allow_call=allow_call,
                 )
             )
             labels.append("hints")
@@ -465,12 +507,12 @@ class FlowService:
         user_id: str,
         preview: dict[str, Any],
         *,
-        allow_translate: bool = True,
+        allow_translate: bool | Callable[[], bool] = True,
     ) -> dict[str, Any]:
         lang = self.get_user_language(user_id)
         out = dict(preview)
         out["language"] = lang
-        if lang == "en-IN" or not allow_translate:
+        if lang == "en-IN" or allow_translate is False:
             return out
         reason = out.get("reason")
         if isinstance(reason, str) and reason.strip():
@@ -482,6 +524,7 @@ class FlowService:
                     lang,
                     settings=self.settings,
                     usage_hook=self._usage_hook,
+                    allow_call=allow_translate if callable(allow_translate) else None,
                 )
                 out["reason_en"] = reason
                 out["reason"] = tr.text
@@ -559,12 +602,18 @@ class FlowService:
             "skills": [self.get_skill_object(user_id, sid) for sid in SKILL_ORDER],
         }
 
-    def load_profile(self, user_id: str, profile_id: str) -> dict[str, Any]:
+    def load_profile(self, user_id: str, profile_id: str, *, confirm: bool = False) -> dict[str, Any]:
         if profile_id not in PROFILE_SEEDS:
             raise FlowError(
                 "Profile must be 'beginner', 'rusty_expert', or 'reset'.",
                 "bad_request",
                 400,
+            )
+        if not confirm and self.store.has_real_evidence(user_id):
+            raise FlowError(
+                "This replaces your own skill history, and it cannot be undone.",
+                "confirmation_required",
+                409,
             )
         profile_name = "default" if profile_id == "reset" else profile_id
         self.store.replace_user_profile_data(user_id, profile_name, PROFILE_SEEDS[profile_id])
@@ -603,6 +652,7 @@ class FlowService:
             "days_since": days_since,
             "times_done": times_done,
             "high_risk": bool(row.get("high_risk")),
+            "risk_unknown": bool(row.get("risk_unknown")),
             "hours_left": row.get("hours_left"),
             "keep": keep,
         }
@@ -628,6 +678,7 @@ class FlowService:
             "high_risk": bool(row.get("high_risk")),
             "risk_reason": row.get("risk_reason"),
             "user_lowered_risk": bool(row.get("user_lowered_risk")),
+            "risk_unknown": bool(row.get("risk_unknown")),
             "mode": row.get("mode"),
             "rule": row.get("rule"),
             "reason": row.get("reason"),
@@ -652,6 +703,22 @@ class FlowService:
             "updated_at": row["updated_at"],
         }
 
+    def list_tasks(self, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Most recent tasks first, with just enough to show a list."""
+        return [
+            {
+                "id": row["id"],
+                "text": row["text"],
+                "state": row["state"],
+                "mode": row.get("mode"),
+                "skill": row.get("skill") or "other",
+                "skill_label": skill_label(row.get("skill")),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            }
+            for row in self.store.list_tasks(user_id, limit)
+        ]
+
     def get_task(self, user_id: str, task_id: str) -> dict[str, Any] | None:
         row = self.store.fail_task_if_stale_running(user_id, task_id, current_boot_id=self.boot_id)
         if row is None:
@@ -659,6 +726,7 @@ class FlowService:
         return self.format_task(user_id, row)
 
     async def poll_task(self, user_id: str, task_id: str) -> dict[str, Any]:
+        self.store.fail_unconfirmed_mcp_tasks(task_id=task_id)
         row = self.store.fail_task_if_stale_running(user_id, task_id, current_boot_id=self.boot_id)
         if row is None:
             raise FlowError("Task not found.", "not_found", 404)
@@ -677,8 +745,9 @@ class FlowService:
                         "notice": None,
                         "error": None,
                     },
+                    expected_state="running",
                 )
-                row = updated or row
+                row = updated or self._require_task(user_id, task_id)
             elif res.runner_status == "plan_review":
                 updated = self.store.update_task(
                     user_id,
@@ -690,9 +759,10 @@ class FlowService:
                         "notice": "Needs your review. Open the link to review the plan.",
                         "error": None,
                     },
+                    expected_state="running",
                 )
-                row = updated or row
-            elif res.runner_status == "review" or (res.runner_status == "done" and bool(row.get("high_risk"))):
+                row = updated or self._require_task(user_id, task_id)
+            elif res.runner_status == "review" or (res.runner_status == "done" and _needs_approval(row)):
                 updated = self.store.update_task(
                     user_id,
                     task_id,
@@ -706,8 +776,9 @@ class FlowService:
                         "error": None,
                         "prompt": None,
                     },
+                    expected_state="running",
                 )
-                row = updated or row
+                row = updated or self._require_task(user_id, task_id)
             elif res.runner_status == "done":
                 result_summary = ""
                 if isinstance(res.result, dict):
@@ -725,8 +796,9 @@ class FlowService:
                         "error": None,
                         "prompt": explain_prompt,
                     },
+                    expected_state="running",
                 )
-                row = updated or row
+                row = updated or self._require_task(user_id, task_id)
             elif res.runner_status in {"failed", "cancelled"}:
                 updated = self.store.update_task(
                     user_id,
@@ -739,8 +811,9 @@ class FlowService:
                         "notice": None,
                         "prompt": None,
                     },
+                    expected_state="running",
                 )
-                row = updated or row
+                row = updated or self._require_task(user_id, task_id)
             elif res.runner_status == "not_connected":
                 updated = self.store.update_task(
                     user_id,
@@ -750,8 +823,9 @@ class FlowService:
                         "runner_url": res.runner_url or row.get("runner_url"),
                         "notice": "MCP runner temporarily unreachable; will keep checking.",
                     },
+                    expected_state="running",
                 )
-                row = updated or row
+                row = updated or self._require_task(user_id, task_id)
 
         return self.format_task(user_id, row)
 
@@ -950,6 +1024,7 @@ class FlowService:
             days_since=days_since,
             skipped_question=bool(row.get("skipped_question")),
             answered_question=bool(row.get("answered_question")),
+            risk_unknown=bool(row.get("risk_unknown")),
         )
         outcome, rule = decide(rule_input)
         reason = format_reason(
@@ -987,7 +1062,8 @@ class FlowService:
         outcome, rule, reason, inputs = self._evaluate_rule(user_id, row)
         sid = row.get("skill") or "other"
         updates: dict[str, Any] = dict(extra_updates or {})
-        updates.update({"rule": rule, "reason": reason})
+        # The old brief no longer matches the new decision.
+        updates.update({"rule": rule, "reason": reason, "brief": None})
 
         if outcome == "ask_skill":
             top_options = row.get("top_skills") or []
@@ -1075,6 +1151,7 @@ class FlowService:
         text: str,
         hours_left: float | None = None,
         high_risk: bool = False,
+        client_ip: str | None = None,
     ) -> dict[str, Any]:
         clean_text = (text or "").strip()
         if not clean_text:
@@ -1100,14 +1177,28 @@ class FlowService:
                     429,
                 )
 
-        import math
-
         if hours_left is not None and (not math.isfinite(hours_left) or hours_left < 0):
             raise FlowError("Deadline hours_left must be a non-negative finite number.", "bad_request", 400)
+
+        if self.settings.kalo_public:
+            # Reserve the slot before calling Prism, so parallel requests cannot pass the limit.
+            limits = [(user_id, MAX_PUBLIC_TASKS_PER_USER)]
+            if client_ip:
+                limits.append((client_ip, MAX_PUBLIC_TASKS_PER_IP))
+            blocked = self.store.reserve_rate_limit("tasks", limits, MAX_PUBLIC_TASKS_TOTAL)
+            if blocked == user_id:
+                raise FlowError(
+                    "Daily limit reached for your browser session (20 tasks per UTC day).",
+                    "rate_limited",
+                    429,
+                )
+            if blocked:
+                raise FlowError("Public demo daily limit reached. Please try again tomorrow.", "rate_limited", 429)
 
         task_id = f"tsk_{uuid.uuid4().hex[:12]}"
         notice: str | None = None
         prism_high_risk = False
+        risk_checked = False
         skill = "other"
         tag_probability = 0.0
         top_skills: list[dict[str, Any]] = []
@@ -1121,6 +1212,7 @@ class FlowService:
             if not tag.ok:
                 notice = PRISM_UNAVAILABLE_NOTICE
             else:
+                risk_checked = True
                 skill = tag.skill if tag.skill in SKILL_LABELS else "other"
                 tag_probability = float(tag.tag_probability or 0.0)
                 top_skills = _format_top_skills(tag.top_skills)
@@ -1150,6 +1242,7 @@ class FlowService:
                 "high_risk": final_high_risk,
                 "risk_reason": risk_reason,
                 "user_lowered_risk": False,
+                "risk_unknown": not risk_checked and not final_high_risk,
                 "runner": self.settings.runner,
                 "notice": notice,
                 "skill_before": skill_before,
@@ -1186,6 +1279,8 @@ class FlowService:
         row = self._require_task(user_id, task_id)
         if row["state"] not in PRE_RUN_STATES:
             raise FlowError("Cannot set a self-rating after the task has started.", "invalid_transition", 400)
+        if row["state"] != "needs_level" or not row.get("needs_self_rating"):
+            raise FlowError("This task is not asking for a self-rating.", "invalid_transition", 400)
         if level not in SELF_RATING:
             raise FlowError("Self-rating level must be 1, 2, or 3.", "bad_request", 400)
         sid = row.get("skill") or "other"
@@ -1215,6 +1310,10 @@ class FlowService:
         )
 
     async def start_task(self, user_id: str, task_id: str) -> dict[str, Any]:
+        async with self._task_lock(task_id):
+            return await self._start_task(user_id, task_id)
+
+    async def _start_task(self, user_id: str, task_id: str) -> dict[str, Any]:
         row = self._require_task(user_id, task_id)
         state = row["state"]
 
@@ -1231,6 +1330,16 @@ class FlowService:
         mode = row.get("mode") or "direct"
         sid = row.get("skill") or "other"
 
+        if state == "decided" and mode in {"assist", "lead"} and row.get("rule") != "override":
+            # The deadline kept counting down since the decision was made.
+            outcome, rule, _reason, _inputs = self._evaluate_rule(user_id, row)
+            if outcome == "direct" and rule == "urgent":
+                return await self._apply_decision(
+                    user_id,
+                    row,
+                    extra_updates={"notice": "The deadline is close now, so I switched this to Direct."},
+                )
+
         if state == "decided" and mode in {"assist", "lead"}:
             skill_before = row.get("skill_before")
             if skill_before is None and sid != "other":
@@ -1238,7 +1347,12 @@ class FlowService:
             if mode == "assist":
                 prompt = await self._assist_prompt(sid, row["text"])
             else:
-                prompt = self._lead_prompt(hints_used=int(row.get("hints_used") or 0))
+                checklist = row.get("checklist") if isinstance(row.get("checklist"), dict) else None
+                prompt = self._lead_prompt(
+                    checklist=checklist,
+                    missing_items=[k for k in DESIGN_KEYS if not checklist.get(k)] if checklist else None,
+                    hints_used=int(row.get("hints_used") or 0),
+                )
             updated = self.store.update_task(
                 user_id,
                 task_id,
@@ -1248,14 +1362,15 @@ class FlowService:
                     "skill_before": skill_before,
                     "error": None,
                 },
+                expected_state="decided",
             )
-            return self.format_task(user_id, updated)
+            return self.format_task(user_id, updated or self._require_task(user_id, task_id))
 
         brief = row.get("brief") or build_brief(
             mode,
             row["text"],
             design_text=row.get("design_text") or "",
-            high_risk=bool(row.get("high_risk")),
+            high_risk=_needs_approval(row),
         )
         return await self._execute_runner(user_id, row, brief)
 
@@ -1368,7 +1483,7 @@ class FlowService:
             )
             return self.format_task(user_id, updated)
 
-        if bool(current.get("high_risk")):
+        if _needs_approval(current):
             updated = self.store.update_task(
                 user_id,
                 task_id,
@@ -1418,7 +1533,7 @@ class FlowService:
         runner: Runner,
     ) -> None:
         sid = current.get("skill") or "other"
-        is_high_risk = bool(current.get("high_risk"))
+        needs_approval = _needs_approval(current)
 
         async def _safe_start() -> Any:
             try:
@@ -1427,14 +1542,7 @@ class FlowService:
                 return exc
 
         try:
-            if is_high_risk:
-                run_res = await _safe_start()
-                precomputed_explain: dict[str, Any] | None = None
-            else:
-                run_res, precomputed_explain = await asyncio.gather(
-                    _safe_start(),
-                    self._explain_prompt(sid, current["text"], brief[:400]),
-                )
+            run_res = await _safe_start()
 
             if isinstance(run_res, Exception):
                 self.store.complete_demo_run(
@@ -1445,7 +1553,7 @@ class FlowService:
                         "state": "failed",
                         "runner": "demo",
                         "runner_status": "failed",
-                        "error": str(run_res) or "Runner failed.",
+                        "error": _internal_error(run_res),
                         "prompt": None,
                         "boot_id": None,
                     },
@@ -1469,7 +1577,7 @@ class FlowService:
                 )
                 return
 
-            if is_high_risk:
+            if needs_approval:
                 self.store.complete_demo_run(
                     user_id,
                     task_id,
@@ -1489,6 +1597,10 @@ class FlowService:
                 )
                 return
 
+            # Ask about the code that was really built, so this has to wait for the result.
+            result = run_res.result if isinstance(run_res.result, dict) else {}
+            summary = str(result.get("explanation") or result.get("filename") or "")
+            explain_prompt = await self._explain_prompt(sid, current["text"], summary)
             self.store.complete_demo_run(
                 user_id,
                 task_id,
@@ -1500,7 +1612,7 @@ class FlowService:
                     "runner_url": run_res.runner_url,
                     "result": run_res.result,
                     "error": None,
-                    "prompt": precomputed_explain,
+                    "prompt": explain_prompt,
                     "boot_id": None,
                 },
             )
@@ -1513,13 +1625,17 @@ class FlowService:
                     "state": "failed",
                     "runner": "demo",
                     "runner_status": "failed",
-                    "error": str(exc) or "Runner failed.",
+                    "error": _internal_error(exc),
                     "prompt": None,
                     "boot_id": None,
                 },
             )
 
     async def approve_task(self, user_id: str, task_id: str, approved: bool) -> dict[str, Any]:
+        async with self._task_lock(task_id):
+            return await self._approve_task(user_id, task_id, approved)
+
+    async def _approve_task(self, user_id: str, task_id: str, approved: bool) -> dict[str, Any]:
         row = self._require_task(user_id, task_id)
         if row["state"] != "awaiting_approval":
             raise FlowError(
@@ -1529,6 +1645,9 @@ class FlowService:
             )
         sid = row.get("skill") or "other"
         dialogue = list(row.get("dialogue") or [])
+        # Kalo only reads tasks from the agent, so the agent is still waiting for its own review.
+        agent_waiting = row.get("runner") == "mcp" and row.get("runner_status") == "review"
+        agent_note = f" {AGENT_APPROVAL_NOTICE}" if agent_waiting else ""
         if not approved:
             dialogue = _append_dialogue(dialogue, "system", "note", "Result rejected by you.")
             skill_after = self.get_skill_object(user_id, sid) if sid != "other" else None
@@ -1540,7 +1659,7 @@ class FlowService:
                     "approval_status": "rejected",
                     "dialogue": dialogue,
                     "prompt": None,
-                    "notice": "Result rejected. Kept for reference.",
+                    "notice": f"Result rejected. Kept for reference.{agent_note}",
                     "skill_after": skill_after,
                 },
             )
@@ -1561,7 +1680,7 @@ class FlowService:
                     "approval_status": "approved",
                     "dialogue": dialogue,
                     "prompt": explain_prompt,
-                    "notice": "Result approved.",
+                    "notice": f"Result approved.{agent_note}",
                 },
             )
             return self.format_task(user_id, updated)
@@ -1575,7 +1694,7 @@ class FlowService:
                 "approval_status": "approved",
                 "dialogue": dialogue,
                 "prompt": None,
-                "notice": "Result approved.",
+                "notice": f"Result approved.{agent_note}",
                 "skill_after": skill_after,
             },
         )
@@ -1592,6 +1711,51 @@ class FlowService:
         selected_option: str | None = None,
         option_id: str | None = None,
         reason: str | None = None,
+    ) -> dict[str, Any]:
+        seen = self._require_task(user_id, task_id)
+        limit = MAX_DESIGN_CHARS if seen.get("mode") == "lead" else MAX_ANSWER_CHARS
+        if len((text or "").strip()) + len((reason or "").strip()) > limit:
+            raise FlowError(f"Please keep your answer under {limit:,} characters.", "bad_request", 400)
+        if len((selected_option or "").strip()) > MAX_ANSWER_CHARS:
+            raise FlowError("That option is too long.", "bad_request", 400)
+
+        async with self._task_lock(task_id):
+            current = self._require_task(user_id, task_id)
+            if (current["state"], current.get("prompt")) != (seen["state"], seen.get("prompt")):
+                # Another submit answered this question first. Do not save it twice.
+                return self.format_task(user_id, current)
+            return await self._submit_answer(
+                user_id,
+                task_id,
+                text,
+                skip=skip,
+                fill_gaps=fill_gaps,
+                selected_option=selected_option,
+                option_id=option_id,
+                reason=reason,
+            )
+
+    def _moved_on(self, user_id: str, row: dict[str, Any]) -> dict[str, Any] | None:
+        """The task as it is now, if another action (such as Just do it) changed it while we waited."""
+        current = self._require_task(user_id, row["id"])
+        same = (current["state"], current["mode"], current.get("prompt")) == (
+            row["state"],
+            row["mode"],
+            row.get("prompt"),
+        )
+        return None if same else self.format_task(user_id, current)
+
+    async def _submit_answer(
+        self,
+        user_id: str,
+        task_id: str,
+        text: str,
+        *,
+        skip: bool,
+        fill_gaps: bool,
+        selected_option: str | None,
+        option_id: str | None,
+        reason: str | None,
     ) -> dict[str, Any]:
         row = self._require_task(user_id, task_id)
         state = row["state"]
@@ -1633,6 +1797,9 @@ class FlowService:
                 )
             except Exception:
                 score = None
+            moved = self._moved_on(user_id, row)
+            if moved is not None:
+                return moved
 
             if score is None:
                 notice = UNSCORED_NOTICE
@@ -1665,7 +1832,7 @@ class FlowService:
         if state == "collecting" and row.get("mode") == "assist":
             if skip:
                 dialogue = _append_dialogue(dialogue, "system", "note", "Skipped the decision question.")
-                brief = build_brief("assist", row["text"], decision_text="", high_risk=bool(row.get("high_risk")))
+                brief = build_brief("assist", row["text"], decision_text="", high_risk=_needs_approval(row))
                 return await self._execute_runner(user_id, row, brief, extra_updates={"dialogue": dialogue})
 
             clean_option = (selected_option or "").strip()
@@ -1712,7 +1879,7 @@ class FlowService:
 
             if clean_option:
                 decision_text = clean_option if not clean_reason else f"{clean_option}\nReason: {clean_reason}"
-                brief = build_brief("assist", row["text"], decision_text=decision_text, high_risk=bool(row.get("high_risk")))
+                brief = build_brief("assist", row["text"], decision_text=decision_text, high_risk=_needs_approval(row))
                 score = None
                 notice = row.get("notice")
                 if clean_reason:
@@ -1752,7 +1919,12 @@ class FlowService:
                             note="assist_decision_reason",
                         )
                     latest = self._require_task(user_id, task_id)
-                    final_dialogue = _append_dialogue(dialogue, "user", "assist", decision_text, score=score)
+                    # Add the score to the saved entry, and keep anything the runner added meanwhile.
+                    final_dialogue = [dict(entry) for entry in latest.get("dialogue") or []]
+                    for entry in reversed(final_dialogue):
+                        if entry.get("kind") == "assist" and entry.get("text") == decision_text:
+                            entry["score"] = score
+                            break
                     updates: dict[str, Any] = {"dialogue": final_dialogue}
                     if score is None and not latest.get("notice"):
                         updates["notice"] = UNSCORED_NOTICE
@@ -1784,6 +1956,9 @@ class FlowService:
                 )
             except Exception:
                 score = None
+            moved = self._moved_on(user_id, row)
+            if moved is not None:
+                return moved
 
             if score is None:
                 notice = UNSCORED_NOTICE
@@ -1799,7 +1974,7 @@ class FlowService:
                 )
 
             dialogue = _append_dialogue(dialogue, "user", "assist", clean_text, score=score)
-            brief = build_brief("assist", row["text"], decision_text=clean_text, high_risk=bool(row.get("high_risk")))
+            brief = build_brief("assist", row["text"], decision_text=clean_text, high_risk=_needs_approval(row))
             return await self._execute_runner(
                 user_id,
                 row,
@@ -1820,6 +1995,9 @@ class FlowService:
                         "invalid_transition",
                         400,
                     )
+                if clean_text and clean_text not in prev_design:
+                    prev_design = f"{prev_design}\n{clean_text}".strip()
+                    dialogue = _append_dialogue(dialogue, "user", "lead", clean_text)
                 if isinstance(checklist, dict) and sid != "other":
                     covered = sum(1 for k in DESIGN_KEYS if checklist.get(k))
                     self.store.add_evidence(
@@ -1846,7 +2024,7 @@ class FlowService:
                     "lead",
                     row["text"],
                     design_text=filled_design,
-                    high_risk=bool(row.get("high_risk")),
+                    high_risk=_needs_approval(row),
                 )
                 return await self._execute_runner(
                     user_id,
@@ -1869,7 +2047,18 @@ class FlowService:
             if not clean_text:
                 raise FlowError("Please describe your design.", "bad_request", 400)
 
-            combined_design = f"{prev_design}\n{clean_text}".strip() if prev_design else clean_text
+            if prev_design and prev_design in clean_text:
+                combined_design = clean_text      # the whole design was sent again, with edits
+            elif clean_text in prev_design:
+                combined_design = prev_design
+            else:
+                combined_design = f"{prev_design}\n{clean_text}".strip()
+            if len(combined_design) > MAX_DESIGN_CHARS:
+                raise FlowError(
+                    f"Please keep the whole design under {MAX_DESIGN_CHARS:,} characters.",
+                    "bad_request",
+                    400,
+                )
             dialogue = _append_dialogue(dialogue, "user", "lead", clean_text)
 
             new_checklist: dict[str, bool] | None = None
@@ -1882,6 +2071,9 @@ class FlowService:
                 )
             except Exception:
                 new_checklist = None
+            moved = self._moved_on(user_id, row)
+            if moved is not None:
+                return moved
 
             if new_checklist is None:
                 # Fail soft: do not score as 0, do not block the task.
@@ -1889,7 +2081,7 @@ class FlowService:
                     "lead",
                     row["text"],
                     design_text=combined_design,
-                    high_risk=bool(row.get("high_risk")),
+                    high_risk=_needs_approval(row),
                 )
                 return await self._execute_runner(
                     user_id,
@@ -1919,7 +2111,7 @@ class FlowService:
                     "lead",
                     row["text"],
                     design_text=combined_design,
-                    high_risk=bool(row.get("high_risk")),
+                    high_risk=_needs_approval(row),
                 )
                 return await self._execute_runner(
                     user_id,
@@ -1935,7 +2127,14 @@ class FlowService:
 
             if hints_used < 2:
                 hints_used += 1
-            hint_text, hint_mock = await self._lead_hint(sid, row["text"], combined_design, missing)
+                hint_text, hint_mock = await self._lead_hint(sid, row["text"], combined_design, missing)
+            else:
+                # Two hints is the most a user gets, because hints lower the skill score.
+                pretty_missing = ", ".join(item.replace("_", " ") for item in missing)
+                hint_text = (
+                    f"Still missing: {pretty_missing}. Add it, or choose Fill the gaps and I'll complete the rest."
+                )
+                hint_mock = False
             dialogue = _append_dialogue(dialogue, "coach", "hint", hint_text)
             lead_prompt = self._lead_prompt(
                 question=hint_text,
@@ -1992,6 +2191,9 @@ class FlowService:
                 )
             except Exception:
                 score = None
+            moved = self._moved_on(user_id, row)
+            if moved is not None:
+                return moved
 
             if score is None:
                 notice = UNSCORED_NOTICE
@@ -2024,8 +2226,6 @@ class FlowService:
         raise FlowError(f"Cannot submit an answer in state '{state}'.", "invalid_transition", 400)
 
     def set_deadline(self, user_id: str, task_id: str, hours_left: float | None) -> dict[str, Any]:
-        import math
-
         row = self._require_task(user_id, task_id)
         if row["state"] not in PRE_RUN_STATES:
             raise FlowError("Cannot change deadline once the task is running or finished.", "invalid_transition", 400)
@@ -2033,14 +2233,13 @@ class FlowService:
             raise FlowError("Deadline hours_left must be a non-negative finite number.", "bad_request", 400)
 
         row["hours_left"] = float(hours_left) if hours_left is not None else None
-        row["just_do_it"] = False
         outcome, rule, reason, inputs = self._evaluate_rule(user_id, row)
         sid = row.get("skill") or "other"
         updates: dict[str, Any] = {
             "hours_left": row["hours_left"],
-            "just_do_it": False,
             "rule": rule,
             "reason": reason,
+            "brief": None,
             "error": None,
         }
         if outcome == "ask_skill":
@@ -2117,6 +2316,8 @@ class FlowService:
                 }
             )
 
+        if sid != "other":
+            updates["skill_before"] = self.get_skill_object(user_id, sid)
         updated = self.store.update_task(user_id, task_id, updates)
         self.store.log_decision(task_id, inputs, outcome, rule)
         return self.format_task(user_id, updated)
@@ -2138,9 +2339,11 @@ class FlowService:
         if target_mode not in VALID_MODES:
             raise FlowError("Mode must be 'direct', 'assist', or 'lead'.", "bad_request", 400)
 
-        if bool(row.get("high_risk")) and not just_do_it and target_mode in {"assist", "lead"} and not confirm_high_risk:
+        if _needs_approval(row) and not just_do_it and target_mode in {"assist", "lead"} and not confirm_high_risk:
             raise FlowError(
-                "This task is high risk. Confirm before switching away from Direct.",
+                "This task is high risk. Confirm before switching away from Direct."
+                if row.get("high_risk")
+                else "The risk of this task was not checked. Confirm before switching away from Direct.",
                 "confirmation_required",
                 409,
             )
@@ -2185,6 +2388,7 @@ class FlowService:
             row["high_risk"] = False
             row["risk_reason"] = None
             row["user_lowered_risk"] = True
+        row["risk_unknown"] = False
 
         return await self._apply_decision(
             user_id,
@@ -2193,6 +2397,7 @@ class FlowService:
                 "high_risk": row["high_risk"],
                 "risk_reason": row["risk_reason"],
                 "user_lowered_risk": row["user_lowered_risk"],
+                "risk_unknown": False,
             },
         )
 

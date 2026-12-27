@@ -1,7 +1,9 @@
 """Shared async HTTP client for Sarvam API calls."""
 from __future__ import annotations
 
+import asyncio
 import os
+import random
 import time
 from collections.abc import Callable
 from typing import Any
@@ -14,6 +16,8 @@ from config import Settings, get_settings
 UsageHook = Callable[[str, str, int, bool, str], None]
 
 NON_RETRYABLE_STATUSES = {400, 401, 402, 403, 422}
+MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
+MAX_REDIRECTS = 3
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 
 
@@ -80,6 +84,17 @@ def _should_retry_status(status_code: int) -> bool:
     if status_code in NON_RETRYABLE_STATUSES:
         return False
     return status_code == 429 or status_code >= 500
+
+
+async def _wait_before_retry(response: httpx.Response) -> None:
+    """Give a busy server a moment. Honours a short Retry-After, and never waits over 3 seconds."""
+    try:
+        wait = float(response.headers.get("retry-after", ""))
+    except ValueError:
+        wait = 0.4
+    if not 0 <= wait <= 3:
+        wait = 3.0
+    await asyncio.sleep(wait + random.uniform(0, 0.2))
 
 
 def _call_usage_hook(
@@ -173,6 +188,7 @@ async def post_json_detailed(
             last_error = sanitize_secret(f"http_{response.status_code}", key)
             last_body = sanitize_secret(response.text[:400], key)
             if _should_retry_status(response.status_code) and attempt + 1 < max_attempts:
+                await _wait_before_retry(response)
                 continue
             break
 
@@ -280,6 +296,7 @@ async def post_multipart(
 
             last_error = sanitize_secret(f"http_{response.status_code}", key)
             if _should_retry_status(response.status_code) and attempt + 1 < max_attempts:
+                await _wait_before_retry(response)
                 continue
             break
 
@@ -355,6 +372,7 @@ async def get_json(
 
             last_error = sanitize_secret(f"http_{response.status_code}", key)
             if _should_retry_status(response.status_code) and attempt + 1 < max_attempts:
+                await _wait_before_retry(response)
                 continue
             break
 
@@ -377,6 +395,7 @@ async def get_bytes(
     model: str,
     retry: bool = True,
     include_auth: bool = False,
+    max_bytes: int = MAX_DOWNLOAD_BYTES,
     settings: Settings | None = None,
     client: httpx.AsyncClient | None = None,
     usage_hook: UsageHook | None = None,
@@ -384,6 +403,7 @@ async def get_bytes(
     """GET raw bytes from a validated http(s) URL.
 
     Defaults to include_auth=False so Sarvam API keys are never sent to pre-signed URLs.
+    Stops as soon as the body passes max_bytes, and checks the address of every redirect.
     """
     cfg = settings or get_settings()
     key = cfg.sarvam_api_key.strip()
@@ -391,7 +411,12 @@ async def get_bytes(
         _call_usage_hook(usage_hook, product, model, 0, False, "missing_api_key", "")
         return None, "missing_api_key"
 
-    if not is_safe_http_url(url):
+    async def _is_safe(address: str) -> bool:
+        # The download address comes from a response, so also check where its name points.
+        # An injected client brings its own transport, where a DNS lookup says nothing.
+        return await asyncio.to_thread(is_safe_http_url, address, resolve_dns=client is None)
+
+    if not await _is_safe(url):
         _call_usage_hook(usage_hook, product, model, 0, False, "unsafe_url", key)
         return None, "unsafe_url"
 
@@ -399,11 +424,32 @@ async def get_bytes(
     max_attempts = 2 if retry else 1
     started = time.monotonic()
 
+    async def _fetch(http: httpx.AsyncClient) -> tuple[httpx.Response, bytes, str | None]:
+        address = url
+        send_headers = headers
+        for _hop in range(MAX_REDIRECTS + 1):
+            async with http.stream("GET", address, headers=send_headers, timeout=timeout) as response:
+                location = response.headers.get("location")
+                if response.is_redirect and location:
+                    address = str(response.url.join(location))
+                    send_headers = {}  # never forward the API key to another address
+                    if not await _is_safe(address):
+                        return response, b"", "unsafe_url"
+                    continue
+                body = bytearray()
+                if 200 <= response.status_code < 300:
+                    async for chunk in response.aiter_bytes():
+                        body.extend(chunk)
+                        if len(body) > max_bytes:
+                            return response, b"", "download_too_large"
+                return response, bytes(body), None
+        return response, b"", "too_many_redirects"
+
     async def _send(http: httpx.AsyncClient) -> tuple[bytes | None, str | None]:
         last_error = "request_failed"
         for attempt in range(max_attempts):
             try:
-                response = await http.get(url, headers=headers, timeout=timeout)
+                response, body, refused = await _fetch(http)
             except httpx.TimeoutException:
                 last_error = "timeout"
                 if attempt + 1 < max_attempts:
@@ -415,13 +461,18 @@ async def get_bytes(
                     continue
                 break
 
+            if refused:
+                last_error = refused
+                break
+
             if 200 <= response.status_code < 300:
                 ms = int((time.monotonic() - started) * 1000)
                 _call_usage_hook(usage_hook, product, model, ms, True, "ok", key)
-                return response.content, None
+                return body, None
 
             last_error = sanitize_secret(f"http_{response.status_code}", key)
             if _should_retry_status(response.status_code) and attempt + 1 < max_attempts:
+                await _wait_before_retry(response)
                 continue
             break
 
