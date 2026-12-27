@@ -1,0 +1,4 @@
+
+Your permissions:
+{held}
+- Use them for what {owner} asked you to get done; never reshape their agents, tools and skills, rules or schedules on your own initiative. {owner} can change your permissions at any time.
