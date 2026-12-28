@@ -1275,3 +1275,137 @@ a:hover {
     border-style: dashed;
   }
 }
+
+/* Recent tasks */
+.recent-tasks:not(:empty) {
+  margin-top: 16px;
+}
+
+.recent-task-btn {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+}
+
+.recent-task-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.toast-close {
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 700;
+  min-height: 32px;
+  padding: 0 8px;
+}
+
+.skill-change-select {
+  width: 100%;
+  margin-top: 4px;
+}
+
+/* Structured teaching lesson */
+.lesson-progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.lesson-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+.lesson-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent, #0f766e);
+  transition: width 0.2s ease;
+}
+
+.lesson-decisions {
+  display: grid;
+  gap: 8px;
+}
+
+.lesson-decision-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.65);
+}
+
+.lesson-decision-item.is-current {
+  border-color: var(--accent, #0f766e);
+  box-shadow: 0 0 0 1px rgba(15, 118, 110, 0.2);
+}
+
+.lesson-decision-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lesson-feedback {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(15, 118, 110, 0.25);
+  background: rgba(20, 184, 166, 0.08);
+}
+
+.lesson-option-btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  height: auto;
+  padding: 10px 12px;
+}
+
+.lesson-option-key {
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.lesson-context-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lesson-example-text {
+  font-style: italic;
+}
+
+.lesson-meta-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}

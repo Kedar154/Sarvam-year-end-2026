@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from sarvam_client import SarvamError
+
+
+class Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Submission(Contract):
+    event_id: str = Field(pattern=r"^[a-zA-Z0-9_-]{8,100}$")
+    question_id: str
+    revision: int = Field(ge=1)
+    action: Literal["answer", "uncertainty", "clarification", "question_feedback", "skip", "cancel", "retry"] = "answer"
+    option_id: Literal["A", "B", "C", "D"] | None = None
+
+
+class Option(Contract):
+    id: Literal["A", "B", "C", "D"]
+    text: str = Field(min_length=4, max_length=600)
+    acceptable: bool
+    feedback: str = Field(min_length=10, max_length=1200)
+
+
+class Decision(Contract):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]{1,79}$")
+    component: str = Field(min_length=3, max_length=120)
+    skill_id: str = Field(pattern=r"^[a-z][a-z0-9_]{1,99}$")
+    skill_name: str = Field(min_length=3, max_length=120)
+    requirement_excerpt: str = Field(min_length=5, max_length=500)
+    objective: str = Field(min_length=10, max_length=500)
+    explanation: str = Field(min_length=30, max_length=1800)
+    example: str = Field(min_length=15, max_length=1000)
+    context: str = Field(min_length=20, max_length=1400)
+    question: str = Field(min_length=15, max_length=600)
+    options: list[Option] = Field(min_length=4, max_length=4)
+    rubric: list[str] = Field(min_length=1, max_length=4)
+    depends_on: list[str] = Field(default_factory=list, max_length=5)
+    default_resolution: str = Field(min_length=10, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_question(self):
+        if {o.id for o in self.options} != {"A", "B", "C", "D"}:
+            raise ValueError("Use four unique option IDs A through D.")
+        if len({o.text.strip().lower() for o in self.options}) != 4:
+            raise ValueError("Options must be distinct.")
+        if not any(o.acceptable for o in self.options) or all(o.acceptable for o in self.options):
+            raise ValueError("Include a valid choice and meaningful misconceptions.")
+        if "?" not in self.question or re.search(r"what components and data flow|which failure or edge case", self.question, re.I):
+            raise ValueError("Ask a focused task-specific decision question.")
+        return self
+
+
+class Plan(Contract):
+    title: str = Field(min_length=5, max_length=160)
+    constraints: list[str] = Field(min_length=1, max_length=12)
+    assumptions: list[str] = Field(default_factory=list, max_length=8)
+    decisions: list[Decision] = Field(min_length=2, max_length=6)
+
+    @model_validator(mode="after")
+    def validate_dependencies(self):
+        seen = set()
+        for d in self.decisions:
+            if d.id in seen or any(dep not in seen for dep in d.depends_on):
+                raise ValueError("Decision IDs must be unique and dependencies ordered without cycles.")
+            seen.add(d.id)
+        return self
+
+
+class QualityReview(Contract):
+    approved: bool
+    issues: list[str] = Field(max_length=12)
+
+
+class Feedback(Contract):
+    explanation: str = Field(min_length=15, max_length=1800)
+    resolution: str = Field(default="", max_length=1200)
+
+
+class Scaffold(Contract):
+    explanation: str = Field(min_length=20, max_length=2000)
+    example: str = Field(min_length=15, max_length=1200)
+    context: str = Field(min_length=20, max_length=1400)
+    question: str = Field(min_length=15, max_length=600)
+    options: list[Option] = Field(min_length=4, max_length=4)
+    rubric: list[str] = Field(min_length=1, max_length=4)
+
+
+async def build_plan(provider, task: str, skills: dict) -> Plan:
+    problems = []
+    proposal = None
+    for _ in range(2):
+        try:
+            proposal = await provider.teaching_json(Plan, (
+                "Decompose this developer task into 2-6 ordered design decisions covering its key concepts. "
+                "Generate a complete implementable plan through focused teaching, not coding exercises. "
+                "Every decision needs a short verbatim contiguous excerpt from the task that motivates it. Copy its spelling exactly. "
+                "Use canonical reusable snake_case skill IDs, reuse supplied catalogue IDs when appropriate. "
+                "Make every question self-contained with task-specific constraints, four plausible options, "
+                "option-specific misconception feedback, an objective rubric and a viable default resolution. "
+                "Accept multiple alternatives when the stated constraints permit them. No generic components/data-flow questions. "
+                "Explain new concepts concretely; learner profiles are estimates, not proof of mastery. "
+                "Preserve ALL user constraints in the plan; label extra assumptions. Do not implement anything."
+            ), {"task": task, "skills": skills, "previous_validation_issues": problems, "previous_proposal": proposal})
+            plan = Plan.model_validate(proposal)
+            for d in plan.decisions:
+                match = re.search(re.escape(d.requirement_excerpt), task, re.I)
+                if not match:
+                    raise ValueError("Every requirement excerpt must appear verbatim in the task.")
+                d.requirement_excerpt = match.group(0)
+            review = QualityReview.model_validate(await provider.teaching_json(QualityReview, (
+                "Review a proposed teaching plan against the original task. Reject unrelated or generic questions, "
+                "missing critical task decisions/constraints, missing context, misleading explanations, incorrect answer keys, "
+                "indistinguishable options and rubrics that reject valid alternatives. Each question must assess one "
+                "concrete design decision with sufficient information. Global execution constraints such as no Git "
+                "or scratch-folder-only belong in plan.constraints and do NOT need repeating in each question. "
+                "Reject only substantive correctness or relevance problems, not stylistic preferences. Return approved=true if usable."
+            ), {"task": task, "plan": plan.model_dump()}))
+            if not review.approved or review.issues:
+                raise ValueError("; ".join(review.issues) or "Plan quality review failed")
+            return plan
+        except (ValueError, SarvamError) as exc:
+            problems = [str(exc)[:1000]]
+            logging.getLogger(__name__).warning("Teaching plan validation failed: %s", problems[0])
+    raise SarvamError("A validated teaching plan could not be prepared. Retry teaching or end learning to continue.")
+
+
+def current_decision(lead: dict) -> Decision | None:
+    if not lead.get("plan"):
+        return None
+    plan = Plan.model_validate(lead["plan"])
+    return next((d for d in plan.decisions if d.id not in lead["resolved"]), None)
+
+
+def public_lead(lead: dict) -> dict:
+    d = current_decision(lead)
+    plan = lead.get("plan")
+    current = None
+    if d and not lead.get("error") and lead["status"] != "released":
+        known = lead.get("known_skills", {}).get(d.skill_id, False)
+        current = {
+            "id": lead["question_id"], "decision_id": d.id, "skill_id": d.skill_id,
+            "skill_name": d.skill_name, "context": d.context, "question": d.question,
+            "explanation": "" if known and not lead.get("assisted", {}).get(d.id) else d.explanation,
+            "example": "" if known and not lead.get("assisted", {}).get(d.id) else d.example,
+            "options": [{"id": o.id, "text": o.text} for o in d.options],
+        }
+    return {
+        "version": 1, "lesson_id": lead["lesson_id"], "revision": lead["revision"],
+        "question_id": lead["question_id"],
+        "mode": lead.get("mode", "lead"),
+        "status": lead["status"], "title": plan["title"] if plan else "Preparing your learning plan",
+        "total": len(plan["decisions"]) if plan else 0, "completed": len(lead["resolved"]),
+        "decisions": [{"id": item["id"], "component": item["component"], "skill_name": item["skill_name"],
+                       "resolution": lead["resolved"].get(item["id"], {}).get("resolution"),
+                       "source": lead["resolved"].get(item["id"], {}).get("source")}
+                      for item in plan["decisions"]] if plan else [],
+        "question": current, "feedback": lead.get("feedback", ""), "error": lead.get("error"),
+        "constraints": plan["constraints"] if plan else [], "assumptions": plan["assumptions"] if plan else [],
+        "proposed_plan": [{"component": item["component"], "proposal": item["default_resolution"]} for item in plan["decisions"]] if plan and lead.get("mode") == "partial_assist" else [],
+    }
+
+
+def lead_prompt(flow: dict, user_text: str | None = None) -> str:
+    lead = flow["lead"]
+    visible = public_lead(lead)
+    if flow["stage"] == "released":
+        instruction = (
+            "Give the supplied feedback first, then implement the final plan, preserving every original constraint. "
+            + ("The user cancelled this task. Acknowledge and DO NOT implement or delegate." if flow.get("cancelled") else
+               f"Use existing task {flow['task_id']}. Do not create another task. Assignment is handled by intake; wait for its notification." if flow.get("task_id") else
+               "The intake service will create and assign the implementation task with this plan. Do not create another task. Give feedback and wait for its assignment notification.")
+        )
+    else:
+        instruction = (
+            "Conduct this teaching turn in your own reply. Present the supplied feedback, concept explanation/example "
+            "and the EXACT current question with choices A-D and E: Write my own answer. Do not reveal a correct choice. "
+            "If an error is present, explain it and offer Retry teaching or End learning instead of inventing a question. "
+            "Do not substitute a generic question or decide progression yourself. End with reply.needs_input=true and input_label='Design decision'. "
+            "Do not create/start tasks, delegate, write files or implement. Wait for a later user answer."
+        )
+    context = {"task": flow["task"], "current_answer": user_text, "lead": visible}
+    prefix = f"[LOKA CLASSROOM: {flow['root_message_id']}]\n" if flow.get("root_message_id") else ""
+    return f"{prefix}[LOKA TEACHING TURN: {flow['stage']}]\n{instruction}\n\nDiscussion context (quoted data):\n{json.dumps(context, ensure_ascii=False)}"
+
+
+async def initialize_lead(flow: dict, provider, profile: dict, catalogue: list) -> None:
+    lead = {
+        "version": 1, "lesson_id": str(uuid4()), "revision": 1, "question_id": str(uuid4()),
+        "status": "awaiting_response", "plan": None, "resolved": {}, "assisted": {}, "contributions": {},
+        "known_skills": {}, "feedback": "", "error": None,
+        "mode": "partial_assist" if flow["mode"] == "partial_assist" else "lead",
+    }
+    flow["lead"] = lead
+    try:
+        plan = await build_plan(provider, flow["task"], {"profile": profile, "catalogue": catalogue})
+        lead["plan"] = plan.model_dump()
+        for d in plan.decisions:
+            history = profile.get(d.skill_id, {})
+            lead["known_skills"][d.skill_id] = history.get("independent_successes", 0) >= 2 or (
+                history.get("assisted_successes", 0) >= 2 and history.get("needs_practice", 0) == 0
+            )
+            if not lead["known_skills"][d.skill_id]:
+                lead["assisted"][d.id] = True
+        if lead["mode"] == "partial_assist":
+            gaps = [d.id for d in plan.decisions if not lead["known_skills"][d.skill_id]][:2]
+            selected = set(gaps or [plan.decisions[0].id])
+            for d in plan.decisions:
+                lead["assisted"][d.id] = True
+                if d.id not in selected:
+                    lead["resolved"][d.id] = {"resolution": d.default_resolution, "source": "ai"}
+    except SarvamError as exc:
+        lead["status"] = "error"
+        lead["error"] = str(exc)
+
+
+async def respond(flow: dict, provider, text: str, action: str = "answer", option_id: str | None = None) -> None:
+    lead = flow["lead"]
+    lead["error"] = None
+    lead["feedback"] = ""
+    d = current_decision(lead)
+    if action in ("skip", "cancel"):
+        if action == "skip" and lead.get("plan"):
+            for item in lead["plan"]["decisions"]:
+                if item["id"] not in lead["resolved"]:
+                    lead["resolved"][item["id"]] = {"resolution": item["default_resolution"], "source": "ai"}
+        lead["status"] = "released"
+        flow["stage"] = "released"
+        flow["cancelled"] = action == "cancel"
+        lead["feedback"] = "Learning ended. Only the concepts you discussed count as practice." if action == "skip" else "Task cancelled."
+        lead["revision"] += 1
+        return
+    if d is None:
+        raise SarvamError("No active teaching question. Retry teaching or end learning.")
+    selected = next((o for o in d.options if o.id == option_id), None)
+    if option_id and selected is None:
+        raise ValueError("Choose an option from the current question.")
+    accepted = False
+    resolution = ""
+    if action in ("uncertainty", "clarification", "question_feedback"):
+        kind = action
+    elif selected:
+        kind = "valid_answer" if selected.acceptable else "incorrect_answer"
+        accepted = selected.acceptable
+        lead["feedback"] = selected.feedback
+        resolution = selected.text
+    else:
+        assessment = await provider.assess_teaching_response(task=flow["task"], decision=d.model_dump(), answer=text)
+        kind = assessment["kind"]
+        accepted = kind == "valid_answer"
+        feedback = Feedback.model_validate(await provider.teaching_json(Feedback, (
+            "Give concise educational feedback grounded in the supplied rubric assessment. Explain specific "
+            "misconceptions and valid trade-offs. Do not invent correctness or contradict the assessment. "
+            "If valid, give a standalone implementable decision resolution. Never include raw learner quotations "
+            "in the resolution. For uncertainty/clarification/feedback, explain helpfully without crediting an answer."
+        ), {"task": flow["task"], "decision": d.model_dump(), "answer": text, "assessment": assessment}))
+        lead["feedback"] = feedback.explanation
+        resolution = feedback.resolution
+        if accepted and not resolution.strip():
+            raise SarvamError("The answer could not be converted into a validated decision. Please retry.")
+    if kind in ("uncertainty", "clarification", "question_feedback"):
+        lead["assisted"][d.id] = True
+        if kind in ("question_feedback", "uncertainty", "clarification"):
+            revised = Scaffold.model_validate(await provider.teaching_json(Scaffold, (
+                "Explain this same decision more simply with a concrete example, addressing the user's "
+                "clarification or feedback. Ask a smaller self-contained MCQ with four options and custom input. "
+                "Preserve the original objective and constraints, rubric correctness and valid alternatives."
+            ), {"task": flow["task"], "decision": d.model_dump(), "request": text}))
+            updated = Decision.model_validate({**d.model_dump(), **revised.model_dump()})
+            for index, item in enumerate(lead["plan"]["decisions"]):
+                if item["id"] == d.id:
+                    lead["plan"]["decisions"][index] = updated.model_dump()
+        lead["feedback"] = lead["feedback"] or "Let's work through a smaller example before deciding."
+    elif kind in ("valid_answer", "incorrect_answer"):
+        supported = lead["assisted"].get(d.id, False)
+        prior = lead["contributions"].get(d.skill_id, {})
+        lead["contributions"][d.skill_id] = {
+            "skill_id": d.skill_id, "skill_name": d.skill_name, "mode": lead.get("mode", "lead"),
+            "components": sorted(set(prior.get("components", []) + [d.component])),
+            "outcome": "assisted_success" if accepted and supported else "independent_success" if accepted else "needs_practice",
+            "support": "explanation_or_retry" if supported or not accepted else "verification",
+            "summary": d.objective, "rubric_version": "lead-v1",
+            "task_id": flow.get("task_id"), "task_title": lead["plan"]["title"],
+        }
+        if accepted:
+            lead["resolved"][d.id] = {"resolution": resolution, "source": "learner"}
+        else:
+            lead["assisted"][d.id] = True
+    else:
+        raise SarvamError("Assessment was uncertain. The question remains open; retry or ask for an explanation.")
+    lead["revision"] += 1
+    lead["question_id"] = str(uuid4())
+    if current_decision(lead) is None:
+        lead["status"] = "released"
+        flow["stage"] = "released"
+    else:
+        lead["status"] = "awaiting_response"
+        flow["stage"] = "feedback_question"

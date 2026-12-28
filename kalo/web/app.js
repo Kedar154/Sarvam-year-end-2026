@@ -38,6 +38,22 @@
   var MAX_RECORD_SECONDS = 25;
   var MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
   var POLL_INTERVAL_MS = 1500;
+  var TOAST_MS = 6000;
+  var MAX_ANSWER_CHARS = 4000;
+  var MAX_DESIGN_CHARS = 8000;
+  var STATE_LABELS = {
+    new: "New",
+    needs_skill: "Pick a skill",
+    needs_level: "Quick check",
+    decided: "Ready to start",
+    collecting: "Needs your input",
+    ready: "Ready to run",
+    running: "Running",
+    awaiting_approval: "Needs approval",
+    explain: "Result ready",
+    done: "Done",
+    failed: "Failed"
+  };
   var STORAGE_TASK_KEY = "kalo_active_task_id";
 
   var appState = {
@@ -53,19 +69,26 @@
     deadlineHours: 144,
     activeTab: "new",
     pollTimer: null,
+    pollTaskId: null,
     busy: false,
     mockShown: false,
     draftAnswer: "",
     draftTaskId: null,
     draftTaskState: null,
+    assistOptionId: "",
+    assistOptionValue: "",
+    assistReason: "",
+    lessonRetryKey: "",
+    lessonRetryEventId: "",
+    lessonDraftQuestionId: "",
+    toastTimer: null,
+    recentKey: "",
     voiceError: "",
     docError: "",
     docThinTip: false,
     taskError: "",
     recorder: null,
     recorderStream: null,
-    recorderTimer: null,
-    recorderSecondsLeft: MAX_RECORD_SECONDS,
     recorderTarget: null,
     audioPlayer: null,
     audioUrl: null,
@@ -138,15 +161,20 @@
     if (!region) {
       return;
     }
+    clearTimeout(appState.toastTimer);
     clearNode(region);
     if (!message) {
       return;
     }
-    var box = el("div", {
-      className: isError ? "toast toast-error" : "toast",
-      text: message
-    });
-    region.appendChild(box);
+    function dismiss() {
+      clearTimeout(appState.toastTimer);
+      clearNode(region);
+    }
+    region.appendChild(el("div", { className: isError ? "toast toast-error" : "toast" }, [
+      el("span", { text: message }),
+      el("button", { type: "button", className: "toast-close", "aria-label": "Dismiss message", text: "\u00d7", onClick: dismiss })
+    ]));
+    appState.toastTimer = setTimeout(dismiss, isError ? TOAST_MS * 2 : TOAST_MS);
   }
 
   function setInlineError(id, message) {
@@ -197,6 +225,9 @@
     var h = Number(hours);
     if (Number.isNaN(h)) {
       return "No deadline";
+    }
+    if (h <= 0) {
+      return "Due now";
     }
     if (h < 1) {
       return "Less than 1 hour";
@@ -336,59 +367,122 @@
     }
   }
 
-  function stopRecording(cancelOnly) {
-    if (appState.recorderTimer) {
-      clearInterval(appState.recorderTimer);
-      appState.recorderTimer = null;
+  // Each recorder owns its timer and stream so an older async stop cannot kill a newer one.
+  function startRecordTimer(rec, onTick) {
+    var secondsLeft = MAX_RECORD_SECONDS;
+    onTick(secondsLeft);
+    rec._kaloTimer = setInterval(function () {
+      secondsLeft -= 1;
+      if (secondsLeft > 0) {
+        onTick(secondsLeft);
+        return;
+      }
+      clearInterval(rec._kaloTimer);
+      if (rec.state !== "inactive") {
+        rec.stop();
+      }
+    }, 1000);
+  }
+
+  function releaseRecorder(rec, stream) {
+    clearInterval(rec._kaloTimer);
+    if (stream) {
+      stream.getTracks().forEach(function (t) { t.stop(); });
     }
+    if (appState.recorder === rec) {
+      appState.recorder = null;
+      appState.recorderStream = null;
+      appState.recorderTarget = null;
+    }
+  }
+
+  function stopRecording(cancelOnly) {
     var rec = appState.recorder;
-    if (rec && rec.state !== "inactive") {
+    if (!rec) {
+      return;
+    }
+    if (cancelOnly) {
+      rec._kaloCancelled = true;
+    }
+    if (rec.state !== "inactive") {
       try {
-        if (cancelOnly) {
-          rec._kaloCancelled = true;
-        }
         rec.stop();
       } catch (_err) {
         /* ignore */
       }
     }
-    if (cancelOnly && appState.recorderStream) {
-      appState.recorderStream.getTracks().forEach(function (t) {
-        t.stop();
-      });
-      appState.recorderStream = null;
-      appState.recorder = null;
-      appState.recorderTarget = null;
-    }
+    releaseRecorder(rec, appState.recorderStream);
   }
 
   function clearPolling() {
-    if (appState.pollTimer) {
-      clearInterval(appState.pollTimer);
-      appState.pollTimer = null;
-    }
+    clearTimeout(appState.pollTimer);
+    appState.pollTimer = null;
+    appState.pollTaskId = null;
+  }
+
+  function isRunning(taskId) {
+    return Boolean(appState.task && appState.task.id === taskId && appState.task.state === "running");
   }
 
   function syncPolling() {
+    if (!appState.task || appState.task.state !== "running") {
+      clearPolling();
+      return;
+    }
+    var taskId = appState.task.id;
+    if (appState.pollTaskId === taskId) {
+      return;
+    }
     clearPolling();
-    if (appState.task && appState.task.state === "running") {
-      var taskId = appState.task.id;
-      appState.pollTimer = setInterval(async function () {
-        if (!appState.task || appState.task.id !== taskId || appState.task.state !== "running") {
-          clearPolling();
+    appState.pollTaskId = taskId;
+    var failures = 0;
+
+    async function poll() {
+      if (!isRunning(taskId)) {
+        return;
+      }
+      try {
+        var updated = await apiJson("/tasks/" + encodeURIComponent(taskId));
+        if (!isRunning(taskId)) {
           return;
         }
-        try {
-          var updated = await apiJson("/tasks/" + encodeURIComponent(taskId));
-          setTask(updated, { preservePreview: false, silentDraftReset: true });
-          if (updated.state === "explain" || updated.state === "done") {
-            loadSkills({ silent: true });
-          }
-        } catch (_err) {
-          /* keep polling gently */
+        if (failures >= 3) {
+          appState.taskError = "";
+          renderCurrentTask();
         }
-      }, POLL_INTERVAL_MS);
+        failures = 0;
+        setTask(updated, { preservePreview: false, silentDraftReset: true });
+        if (updated.state === "explain" || updated.state === "done") {
+          loadSkills({ silent: true });
+        }
+      } catch (err) {
+        if (!isRunning(taskId)) {
+          return;
+        }
+        if (err.status === 404 || err.status === 401 || err.status === 403) {
+          setTask(null);
+          showToast("This task can't be found any more. It may belong to another browser session.", true);
+          return;
+        }
+        failures += 1;
+        if (failures === 3) {
+          appState.taskError = "Kalo can't check this task right now. It will keep trying.";
+          renderCurrentTask();
+        }
+      }
+      if (isRunning(taskId)) {
+        appState.pollTimer = setTimeout(poll, POLL_INTERVAL_MS * Math.pow(2, Math.min(failures, 3)));
+      }
     }
+    appState.pollTimer = setTimeout(poll, POLL_INTERVAL_MS);
+  }
+
+  function looksTheSame(before, after) {
+    return Boolean(before && after) && before.id === after.id &&
+      before.state === "running" && after.state === "running" &&
+      ["runner_status", "runner_url", "notice", "error", "language"].every(function (key) {
+        return before[key] === after[key];
+      });
   }
 
   function switchTab(tabId, focusTab) {
@@ -481,6 +575,9 @@
         } else if (data.runner === "mcp") {
           pill.textContent = "MCP runner ready";
           pill.className = "pill pill-ok";
+        } else if (data.runner_status === "needs_api_key") {
+          pill.textContent = "Sarvam API key missing";
+          pill.className = "pill pill-rose";
         } else {
           pill.textContent = "Demo runner ready";
           pill.className = "pill pill-ok";
@@ -510,8 +607,9 @@
       updateMockBanner(Boolean(data.mock));
       appState.skills = Array.isArray(data.skills) ? data.skills : [];
       if (data.profile) {
+        var profileChanged = appState.profile !== data.profile;
         appState.profile = data.profile;
-        if (!appState.profileLabel || appState.profile === "default") {
+        if (!appState.profileLabel || profileChanged) {
           appState.profileLabel = data.profile === "beginner"
             ? "Beginner (sample)"
             : data.profile === "rusty_expert"
@@ -528,15 +626,67 @@
     }
   }
 
-  async function switchProfile(profileId) {
+  function showProfileConfirm(profileId) {
+    var box = byId("profile-confirm");
+    if (!box) {
+      return;
+    }
+    clearNode(box);
+    box.appendChild(el("p", {
+      text: "This replaces the skill history you built with your own answers. It cannot be undone."
+    }));
+    box.appendChild(el("div", { className: "action-group" }, [
+      el("button", {
+        type: "button",
+        className: "btn btn-danger btn-sm",
+        text: profileId === "reset" ? "Erase my skill history" : "Replace my skill history",
+        onClick: function () {
+          switchProfile(profileId, true);
+        }
+      }),
+      el("button", {
+        type: "button",
+        className: "btn btn-secondary btn-sm",
+        text: "Keep my history",
+        onClick: hideProfileConfirm
+      })
+    ]));
+    box.hidden = false;
+  }
+
+  function hideProfileConfirm() {
+    var box = byId("profile-confirm");
+    if (box) {
+      clearNode(box);
+      box.hidden = true;
+    }
+  }
+
+  async function refreshTaskAfterProfileChange() {
+    var task = appState.task;
+    if (!task) {
+      return;
+    }
+    var path = "/tasks/" + encodeURIComponent(task.id);
+    var canDecideAgain = (task.state === "decided" || task.state === "needs_level") && task.rule !== "override";
+    var updated = canDecideAgain
+      ? await apiJson(path + "/deadline", { method: "POST", json: { hours_left: task.hours_left } })
+      : await apiJson(path);
+    if (appState.task && appState.task.id === task.id) {
+      setTask(updated);
+    }
+  }
+
+  async function switchProfile(profileId, confirmed) {
     if (appState.busy) {
       return;
     }
     appState.busy = true;
+    hideProfileConfirm();
     try {
       var data = await apiJson("/profile", {
         method: "POST",
-        json: { id: profileId }
+        json: { id: profileId, confirm: Boolean(confirmed) }
       });
       updateMockBanner(Boolean(data.mock));
       appState.profile = data.profile || profileId;
@@ -554,11 +704,16 @@
       }
       updateProfileButtons();
       renderSkills();
+      await refreshTaskAfterProfileChange();
       var toastText = profileId === "reset"
         ? "Skills reset to a clean slate."
         : ("Loaded " + appState.profileLabel + ".");
       showToast(toastText, false);
     } catch (err) {
+      if (err.code === "confirmation_required") {
+        showProfileConfirm(profileId);
+        return;
+      }
       showToast(err.message || "Could not switch profile.", true);
     } finally {
       appState.busy = false;
@@ -713,6 +868,10 @@
     return "";
   }
 
+  function audioExtension(mime) {
+    return mime.indexOf("mp4") >= 0 ? "mp4" : (mime.indexOf("ogg") >= 0 ? "ogg" : "webm");
+  }
+
   async function toggleMicRecording(options) {
     var btn = options.button;
     var statusNode = options.statusNode;
@@ -766,19 +925,16 @@
     appState.recorder = recorder;
     appState.recorderStream = stream;
     appState.recorderTarget = targetKey;
-    appState.recorderSecondsLeft = MAX_RECORD_SECONDS;
 
-    function updateRecBtn() {
+    function updateRecBtn(secondsLeft) {
       if (btn) {
-        btn.textContent = "Stop (" + appState.recorderSecondsLeft + "s)";
+        btn.textContent = "Stop (" + secondsLeft + "s)";
         btn.classList.add("btn-recording");
       }
       if (statusNode) {
-        statusNode.textContent = "Listening... auto-stops in " + appState.recorderSecondsLeft + "s.";
+        statusNode.textContent = "Listening... auto-stops in " + secondsLeft + "s.";
       }
     }
-
-    updateRecBtn();
 
     recorder.ondataavailable = function (ev) {
       if (ev.data && ev.data.size > 0) {
@@ -787,15 +943,8 @@
     };
 
     recorder.onstop = async function () {
-      if (appState.recorderTimer) {
-        clearInterval(appState.recorderTimer);
-        appState.recorderTimer = null;
-      }
-      stream.getTracks().forEach(function (t) { t.stop(); });
+      releaseRecorder(recorder, stream);
       var cancelled = Boolean(recorder._kaloCancelled);
-      appState.recorder = null;
-      appState.recorderStream = null;
-      appState.recorderTarget = null;
 
       if (btn) {
         btn.textContent = idleText;
@@ -815,10 +964,9 @@
       }
 
       var actualMime = mimeType || (chunks[0] && chunks[0].type) || "audio/webm";
-      var ext = actualMime.indexOf("mp4") >= 0 ? "mp4" : (actualMime.indexOf("ogg") >= 0 ? "ogg" : "webm");
       var blob = new Blob(chunks, { type: actualMime });
       var fd = new FormData();
-      fd.append("file", blob, "recording." + ext);
+      fd.append("file", blob, "recording." + audioExtension(actualMime));
       fd.append("mode", "codemix");
 
       if (statusNode) {
@@ -852,14 +1000,7 @@
     };
 
     recorder.start();
-    appState.recorderTimer = setInterval(function () {
-      appState.recorderSecondsLeft -= 1;
-      if (appState.recorderSecondsLeft <= 0) {
-        stopRecording(false);
-      } else {
-        updateRecBtn();
-      }
-    }, 1000);
+    startRecordTimer(recorder, updateRecBtn);
   }
 
   async function uploadDocForText(file, options) {
@@ -879,6 +1020,7 @@
     }
     var fd = new FormData();
     fd.append("file", file, file.name || "design.png");
+    fd.append("language", appState.language || "en-IN");
     if (statusNode) {
       statusNode.textContent = "Reading upload...";
     }
@@ -1004,6 +1146,9 @@
     var options = opts || {};
     var prevId = appState.task ? appState.task.id : null;
     var prevState = appState.task ? appState.task.state : null;
+    var unchanged = looksTheSame(appState.task, task);
+    var prevLessonQ = appState.task && appState.task.lesson ? appState.task.lesson.question_id : "";
+    var nextLessonQ = task && task.lesson ? task.lesson.question_id : "";
     appState.task = task;
     if (task && task.id) {
       safeStorageSet(STORAGE_TASK_KEY, task.id);
@@ -1014,8 +1159,14 @@
     if (!options.preservePreview) {
       appState.preview = null;
     }
-    if (!options.silentDraftReset && (!task || task.id !== prevId || task.state !== prevState)) {
+    if (!options.silentDraftReset && (!task || task.id !== prevId || task.state !== prevState || prevLessonQ !== nextLessonQ)) {
       appState.draftAnswer = "";
+      appState.assistOptionId = "";
+      appState.assistOptionValue = "";
+      appState.assistReason = "";
+      appState.lessonRetryKey = "";
+      appState.lessonRetryEventId = "";
+      appState.lessonDraftQuestionId = nextLessonQ;
       appState.draftTaskId = task ? task.id : null;
       appState.draftTaskState = task ? task.state : null;
       appState.docThinTip = false;
@@ -1026,7 +1177,57 @@
       stopRecording(true);
     }
     syncPolling();
-    renderCurrentTask();
+    if (!unchanged) {
+      renderCurrentTask();
+    }
+    var recentKey = task ? task.id + ":" + task.state : "";
+    if (recentKey !== appState.recentKey) {
+      appState.recentKey = recentKey;
+      loadRecentTasks();
+    }
+  }
+
+  async function loadRecentTasks() {
+    var root = byId("recent-tasks-root");
+    if (!root) {
+      return;
+    }
+    var tasks;
+    try {
+      var data = await apiJson("/tasks");
+      tasks = data && Array.isArray(data.tasks) ? data.tasks : [];
+    } catch (_err) {
+      return;
+    }
+    var activeId = appState.task ? appState.task.id : null;
+    var others = tasks.filter(function (item) { return item.id !== activeId; });
+    var wasOpen = Boolean(root.querySelector("details[open]"));
+    clearNode(root);
+    if (!others.length) {
+      return;
+    }
+    var list = el("div", { className: "stack-sm" });
+    others.forEach(function (item) {
+      list.appendChild(el("button", {
+        type: "button",
+        className: "btn btn-secondary btn-sm recent-task-btn",
+        onClick: function () {
+          runTaskAction(async function () {
+            setTask(await apiJson("/tasks/" + encodeURIComponent(item.id)));
+            byId("current-task-root").scrollIntoView({ block: "start" });
+          }, "Opening task...");
+        }
+      }, [
+        el("span", { className: "recent-task-text", text: item.text }),
+        el("span", { className: "pill pill-sand", text: STATE_LABELS[item.state] || item.state })
+      ]));
+    });
+    var box = el("details", { className: "details-box" }, [
+      el("summary", { text: "Recent tasks (" + others.length + ")" }),
+      list
+    ]);
+    box.open = wasOpen || !appState.task;
+    root.appendChild(box);
   }
 
   async function requestTaskPreview(taskId, hoursLeft) {
@@ -1227,6 +1428,7 @@
       id: options.textareaId,
       className: "textarea",
       rows: options.rows || "4",
+      maxlength: String(options.maxLength || MAX_ANSWER_CHARS),
       placeholder: options.placeholder || "Type your answer or use the microphone...",
       value: appState.draftAnswer
     });
@@ -1346,6 +1548,17 @@
     }
     if (task.high_risk) {
       badges.push(el("span", { className: "pill pill-rose", text: "High risk" }));
+    } else if (task.risk_unknown) {
+      badges.push(el("span", { className: "pill pill-lemon", text: "Risk not checked" }));
+    }
+    var agentUrl = String(task.runner_url || "");
+    if (/^https?:\/\//i.test(agentUrl)) {
+      badges.push(el("a", {
+        href: agentUrl,
+        target: "_blank",
+        rel: "noopener noreferrer",
+        text: "Open in your agent"
+      }));
     }
     return el("div", { className: "card card-compact stack-sm" }, [
       el("div", { className: "task-summary-bar" }, [
@@ -1523,9 +1736,10 @@
                   method: "POST",
                   json: { text: ans.getText(), skip: false }
                 });
+                appState.draftAnswer = "";
                 setTask(updated);
                 loadSkills({ silent: true });
-              }, "Recording decision and generating code preview...");
+              }, "Checking your design...");
             }
           }),
           el("button", {
@@ -1568,6 +1782,8 @@
       : 1;
     var hoursDiff = active.hours_left !== undefined && Number(active.hours_left) !== Number(task.hours_left);
 
+    var sliderMoved = Boolean(appState.preview);
+
     var sliderInput = el("input", {
       id: "live-deadline-slider",
       type: "range",
@@ -1586,6 +1802,7 @@
 
     function onSliderChange(val) {
       var h = Math.max(1, Math.min(168, Number(val)));
+      sliderMoved = true;
       sliderInput.value = String(h);
       sliderLabel.textContent = formatHours(h);
       schedulePreview(task.id, h);
@@ -1607,7 +1824,7 @@
         appState.previewTimer = null;
       }
       var sliderHours = Number(sliderInput.value);
-      var hasDiff = Number.isFinite(sliderHours) && (task.hours_left === null || sliderHours !== Number(task.hours_left));
+      var hasDiff = sliderMoved && Number.isFinite(sliderHours) && (task.hours_left === null || sliderHours !== Number(task.hours_left));
       if (!hasDiff) {
         return task;
       }
@@ -1621,7 +1838,7 @@
       clearNode(pendingConfirmBox);
       pendingConfirmBox.hidden = false;
       pendingConfirmBox.appendChild(el("p", {
-        text: "This task is marked high risk. Confirm switching from Direct to " + modeLabel(targetMode) + "?"
+        text: (task.high_risk ? "This task is marked high risk." : "The risk of this task was not checked.") + " Confirm switching from Direct to " + modeLabel(targetMode) + "?"
       }));
       pendingConfirmBox.appendChild(el("div", { className: "action-group" }, [
         el("button", {
@@ -1679,7 +1896,7 @@
         "aria-pressed": displayMode === m ? "true" : "false",
         text: modeLabel(m),
         onClick: function () {
-          if (task.high_risk && (m === "assist" || m === "lead")) {
+          if ((task.high_risk || task.risk_unknown) && (m === "assist" || m === "lead")) {
             showHighRiskModeConfirm(m);
             return;
           }
@@ -1828,19 +2045,268 @@
     ]);
   }
 
+  function makeEventId(key) {
+    if (appState.lessonRetryKey !== key || !appState.lessonRetryEventId) {
+      appState.lessonRetryKey = key;
+      if (window.crypto && typeof window.crypto.randomUUID === "function") {
+        appState.lessonRetryEventId = window.crypto.randomUUID();
+      } else {
+        appState.lessonRetryEventId = "ev_" + Date.now() + "_" + Math.random().toString(36).slice(2, 10);
+      }
+    }
+    return appState.lessonRetryEventId;
+  }
+
+  function renderStructuredLesson(task) {
+    var lesson = task.lesson;
+    var mode = lesson.mode === "assist" ? "assist" : "lead";
+    var total = Number(lesson.total || 0);
+    var completed = Number(lesson.completed || 0);
+    var pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+    var q = lesson.question || null;
+
+    var ans = buildAnswerControls({
+      task: task,
+      textareaId: "lesson-custom-answer",
+      targetKey: mode,
+      rows: "3",
+      maxLength: mode === "lead" ? MAX_DESIGN_CHARS : MAX_ANSWER_CHARS,
+      allowPhoto: mode === "lead",
+      label: "E. Write your own answer",
+      placeholder: "Explain your choice or ask for clarification..."
+    });
+
+    async function sendLesson(action, optionId, textOverride, loadingMsg) {
+      var answerText = (textOverride !== undefined ? textOverride : ans.getText()).trim();
+      var retryKey = JSON.stringify([task.id, lesson.question_id, lesson.revision, action, optionId || "", answerText]);
+      var eventId = makeEventId(retryKey);
+      await runTaskAction(async function () {
+        var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/answer", {
+          method: "POST",
+          json: {
+            text: answerText,
+            skip: action === "skip",
+            action: action,
+            option_id: optionId || null,
+            question_id: lesson.question_id,
+            revision: lesson.revision,
+            event_id: eventId
+          }
+        });
+        setTask(updated);
+        loadSkills({ silent: true });
+      }, loadingMsg || (action === "skip" ? "Ending learning and handing off to the runner..." : "Checking your answer..."));
+    }
+
+    var decisionList = null;
+    if (Array.isArray(lesson.decisions) && lesson.decisions.length) {
+      var listNode = el("div", { className: "lesson-decisions", "aria-label": "Teaching plan progress" });
+      lesson.decisions.forEach(function (item) {
+        var isCurrent = Boolean(q && q.decision_id === item.id);
+        var sourceLabel = item.source === "learner"
+          ? "Your decision"
+          : (item.source === "ai" ? "AI default" : (isCurrent ? "Current" : "Pending"));
+        var badgeClass = item.source === "learner"
+          ? "pill pill-ok"
+          : (item.source === "ai" ? "pill pill-sand" : (isCurrent ? "pill pill-aqua" : "pill pill-sand"));
+        listNode.appendChild(el("div", {
+          className: "lesson-decision-item" + (isCurrent ? " is-current" : "")
+        }, [
+          el("div", { className: "lesson-decision-body" }, [
+            el("strong", { text: item.component }),
+            el("span", { className: "hint-text", text: item.resolution || item.skill_name })
+          ]),
+          el("span", { className: badgeClass, text: sourceLabel })
+        ]));
+      });
+      decisionList = listNode;
+    }
+
+    var constraintsBox = null;
+    var hasConstraints = Array.isArray(lesson.constraints) && lesson.constraints.length;
+    var hasAssumptions = Array.isArray(lesson.assumptions) && lesson.assumptions.length;
+    if (hasConstraints || hasAssumptions) {
+      var metaChildren = [el("summary", { text: "Task constraints & assumptions" })];
+      if (hasConstraints) {
+        metaChildren.push(el("ul", { className: "lesson-meta-list" }, lesson.constraints.map(function (c) {
+          return el("li", { text: String(c) });
+        })));
+      }
+      if (hasAssumptions) {
+        metaChildren.push(el("p", { className: "hint-text", text: "Assumptions:" }));
+        metaChildren.push(el("ul", { className: "lesson-meta-list" }, lesson.assumptions.map(function (a) {
+          return el("li", { text: String(a) });
+        })));
+      }
+      constraintsBox = el("details", { className: "details-box" }, metaChildren);
+    }
+
+    var errorBox = lesson.error ? el("div", { className: "notice notice-warn stack-sm", role: "alert" }, [
+      el("p", { text: lesson.error }),
+      el("div", { className: "action-group" }, [
+        el("button", {
+          type: "button",
+          className: "btn btn-secondary btn-sm",
+          text: "Retry teaching",
+          onClick: function () {
+            sendLesson("retry", null, "", "Preparing a new teaching plan...");
+          }
+        }),
+        el("button", {
+          type: "button",
+          className: "btn btn-ghost btn-sm",
+          text: "End learning and let AI continue",
+          onClick: function () {
+            sendLesson("skip", null, "", "Ending learning and handing off to the runner...");
+          }
+        })
+      ])
+    ]) : null;
+
+    var feedbackBox = lesson.feedback ? el("div", { className: "lesson-feedback", role: "status" }, [
+      el("p", { text: lesson.feedback })
+    ]) : null;
+
+    var questionCard = null;
+    if (q) {
+      var optionButtons = (Array.isArray(q.options) ? q.options : []).map(function (opt) {
+        return el("button", {
+          type: "button",
+          className: "btn btn-secondary lesson-option-btn",
+          onClick: function () {
+            sendLesson("answer", opt.id, opt.id + ". " + opt.text);
+          }
+        }, [
+          el("span", { className: "lesson-option-key", text: opt.id + "." }),
+          el("span", { text: opt.text })
+        ]);
+      });
+      optionButtons.push(el("button", {
+        type: "button",
+        className: "btn btn-secondary lesson-option-btn",
+        onClick: function () {
+          ans.textarea.focus();
+        }
+      }, [
+        el("span", { className: "lesson-option-key", text: "E." }),
+        el("span", { text: "Write my own answer" })
+      ]));
+
+      questionCard = el("div", { className: "stack-md" }, [
+        el("div", { className: "lesson-context-box" }, [
+          el("span", { className: "pill pill-aqua", text: q.skill_name || "Design decision" }),
+          q.explanation ? el("p", { text: q.explanation }) : null,
+          q.example ? el("p", { className: "hint-text lesson-example-text", text: q.example }) : null,
+          el("p", { text: q.context })
+        ]),
+        el("h3", { className: "card-title", text: q.question }),
+        el("div", { className: "stack-sm" }, optionButtons),
+        el("div", { className: "action-group" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            text: "I'm not sure",
+            onClick: function () {
+              sendLesson("uncertainty", null, "I don't know yet. Please explain with a smaller example.", "Preparing a simpler explanation...");
+            }
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            text: "Explain the question",
+            onClick: function () {
+              sendLesson("clarification", null, "Please clarify this question and its context.", "Clarifying the question...");
+            }
+          })
+        ]),
+        ans.container
+      ]);
+    }
+
+    var proposedBlock = null;
+    if (mode === "assist" && Array.isArray(lesson.proposed_plan) && lesson.proposed_plan.length) {
+      proposedBlock = el("details", { className: "details-box" }, [
+        el("summary", { text: "Proposed AI plan (" + lesson.proposed_plan.length + " parts)" }),
+        el("ul", { className: "lesson-meta-list" }, lesson.proposed_plan.map(function (item) {
+          return el("li", { text: item.component + ": " + item.proposal });
+        }))
+      ]);
+    }
+
+    return el("div", { className: "card stack-md" }, [
+      el("div", { className: "card-header" }, [
+        el("div", { className: "lesson-progress-row" }, [
+          el("span", {
+            className: mode === "assist" ? "pill pill-assist" : "pill pill-lead",
+            text: mode === "assist" ? "Assist: guided decisions" : "You lead: design plan"
+          }),
+          el("span", {
+            className: "pill pill-sand",
+            text: total > 0 ? ("Progress: " + completed + " / " + total) : "Preparing plan"
+          })
+        ]),
+        el("h2", { className: "card-title", text: lesson.title || "Learning plan" }),
+        total > 0 ? el("div", { className: "lesson-progress-track", "aria-label": completed + " of " + total + " decisions completed" }, [
+          el("div", { className: "lesson-progress-fill", style: "width: " + pct + "%" })
+        ]) : null
+      ]),
+      constraintsBox,
+      proposedBlock,
+      decisionList,
+      errorBox,
+      feedbackBox,
+      questionCard,
+      el("div", { className: "action-bar" }, [
+        el("div", { className: "action-group" }, [
+          q ? el("button", {
+            type: "button",
+            className: "btn btn-primary",
+            text: "Submit answer",
+            onClick: function () {
+              if (!ans.getText().trim()) {
+                showToast("Pick an option A-D or write your own answer first.", true);
+                ans.textarea.focus();
+                return;
+              }
+              sendLesson("answer", null);
+            }
+          }) : null,
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost",
+            text: "End learning and let AI continue",
+            onClick: function () {
+              sendLesson("skip", null, "", "Ending learning and handing off to the runner...");
+            }
+          })
+        ]),
+        buildJustDoItButton(task)
+      ]),
+      renderDialogueHistory(task.dialogue, "Conversation so far")
+    ]);
+  }
+
   function renderCollectingAssist(task) {
+    if (task.lesson && typeof task.lesson === "object") {
+      return renderStructuredLesson(task);
+    }
     var prompt = task.prompt || {};
     var questionText = prompt.question || "Which approach fits this task best?";
-    var selectedOption = "";
+    var selectedOption = appState.assistOptionValue;
     var optionBtns = [];
 
     var reasonArea = el("textarea", {
       id: "assist-reason-text",
       className: "textarea",
       rows: "2",
-      placeholder: "Optional: explain briefly in your own words why you picked this option..."
+      maxlength: String(MAX_ANSWER_CHARS),
+      placeholder: "Optional: explain briefly in your own words why you picked this option...",
+      value: appState.assistReason,
+      onInput: function () {
+        appState.assistReason = reasonArea.value;
+      }
     });
-    var reasonBox = el("div", { id: "assist-why-box", className: "stack-sm", hidden: true }, [
+    var reasonBox = el("div", { id: "assist-why-box", className: "stack-sm", hidden: !selectedOption }, [
       el("label", { for: "assist-reason-text", className: "field-label", text: "Why this one? (optional)" }),
       reasonArea,
       el("p", {
@@ -1858,7 +2324,7 @@
     });
 
     var optBlock = null;
-    var selectedOptionId = "";
+    var selectedOptionId = appState.assistOptionId;
     var rawOptionItems = Array.isArray(prompt.option_items) && prompt.option_items.length
       ? prompt.option_items
       : (Array.isArray(prompt.options) ? prompt.options.map(function (optText, idx) {
@@ -1875,12 +2341,14 @@
           type: "button",
           className: "option-btn",
           "data-option-id": optId,
-          "aria-pressed": "false",
+          "aria-pressed": selectedOptionId === optId ? "true" : "false",
           text: optLabel,
           onClick: function () {
             var deselect = selectedOptionId === optId;
             selectedOptionId = deselect ? "" : optId;
             selectedOption = deselect ? "" : optValue;
+            appState.assistOptionId = selectedOptionId;
+            appState.assistOptionValue = selectedOption;
             for (var i = 0; i < optionBtns.length; i++) {
               optionBtns[i].setAttribute(
                 "aria-pressed",
@@ -1966,6 +2434,9 @@
   }
 
   function renderCollectingLead(task) {
+    if (task.lesson && typeof task.lesson === "object") {
+      return renderStructuredLesson(task);
+    }
     var prompt = task.prompt || {};
     var questionText = prompt.question || "Describe your design: main parts, data flow, one edge case, and how you will know it is done.";
     var checklist = prompt.checklist || {};
@@ -1988,9 +2459,14 @@
       textareaId: "lead-design-text",
       targetKey: "lead",
       rows: "5",
+      maxLength: MAX_DESIGN_CHARS,
       allowPhoto: true,
-      label: "Your design (type, record voice, or upload a photo)",
-      placeholder: "Describe the main parts, data flow, one edge case, and done criteria..."
+      label: prompt.checklist
+        ? "Add what is missing (your earlier text is already saved)"
+        : "Your design (type, record voice, or upload a photo)",
+      placeholder: prompt.checklist
+        ? "Write only the parts marked Missing..."
+        : "Describe the main parts, data flow, one edge case, and done criteria..."
     });
 
     var fillGapsBtn = prompt.can_fill_gaps ? el("button", {
@@ -2046,9 +2522,10 @@
                   method: "POST",
                   json: { text: ans.getText(), skip: false }
                 });
+                appState.draftAnswer = "";
                 setTask(updated);
                 loadSkills({ silent: true });
-              }, "Recording decision and generating code preview...");
+              }, "Checking your design...");
             }
           }),
           fillGapsBtn
@@ -2362,7 +2839,7 @@
       return;
     }
 
-    var canJustDoIt = task.state !== "running" && task.state !== "explain" && task.state !== "done";
+    var canJustDoIt = task.state !== "running" && task.state !== "awaiting_approval" && task.state !== "explain" && task.state !== "done";
     root.appendChild(renderTaskHeader(task, canJustDoIt && task.state !== "decided"));
 
     if (task.state === "needs_skill") {
@@ -2382,7 +2859,8 @@
     } else if (task.state === "awaiting_approval") {
       root.appendChild(el("div", { className: "card stack-md" }, [
         el("h2", { className: "card-title", text: "Waiting for your approval" }),
-        el("p", { className: "card-subtitle", text: "This task is high risk. Review the result below before approving or rejecting it." }),
+        el("p", { className: "card-subtitle", text: (task.high_risk ? "This task is high risk. " : "The risk of this task was not checked. ") +
+          "Review the result below before approving or rejecting it." }),
         el("div", { className: "action-group" }, [
           el("button", {
             type: "button",
@@ -2463,9 +2941,7 @@
       stopRecording(false);
       return;
     }
-    if (appState.recorder) {
-      stopRecording(true);
-    }
+    stopRecording(true);
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
       if (statusNode) {
         statusNode.textContent = "Microphone is unavailable in this browser. Type your task instead.";
@@ -2474,20 +2950,12 @@
     }
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
       var chunks = [];
-      var mimeType = "";
-      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
-        mimeType = "audio/webm;codecs=opus";
-      } else if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("audio/webm")) {
-        mimeType = "audio/webm";
-      }
+      var mimeType = pickAudioMimeType();
       var rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
-      var discarded = false;
       appState.recorder = rec;
       appState.recorderStream = stream;
       appState.recorderTarget = "dictate_task";
-      appState.recorderSecondsLeft = MAX_RECORD_SECONDS;
       if (button) {
-        button.textContent = "Stop speaking (" + MAX_RECORD_SECONDS + "s)";
         button.setAttribute("aria-pressed", "true");
       }
       if (statusNode) {
@@ -2499,24 +2967,21 @@
         }
       });
       rec.addEventListener("stop", async function () {
-        clearInterval(appState.recorderTimer);
-        appState.recorderTimer = null;
-        if (appState.recorderStream) {
-          appState.recorderStream.getTracks().forEach(function (t) { t.stop(); });
-          appState.recorderStream = null;
-        }
-        appState.recorder = null;
-        appState.recorderTarget = null;
+        releaseRecorder(rec, stream);
         if (button) {
           button.textContent = "Speak a task (max 25s)";
           button.setAttribute("aria-pressed", "false");
         }
-        if (discarded || !chunks.length) {
+        if (rec._kaloCancelled || !chunks.length) {
+          if (statusNode) {
+            statusNode.textContent = "";
+          }
           return;
         }
-        var blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
+        var actualMime = mimeType || rec.mimeType || chunks[0].type || "audio/webm";
+        var blob = new Blob(chunks, { type: actualMime });
         var fd = new FormData();
-        fd.append("file", blob, "task.webm");
+        fd.append("file", blob, "task." + audioExtension(actualMime));
         var tzName = "";
         try {
           tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
@@ -2574,14 +3039,11 @@
         }
       });
       rec.start();
-      appState.recorderTimer = setInterval(function () {
-        appState.recorderSecondsLeft -= 1;
-        if (appState.recorderSecondsLeft <= 0) {
-          stopRecording(false);
-        } else if (button) {
-          button.textContent = "Stop speaking (" + appState.recorderSecondsLeft + "s)";
+      startRecordTimer(rec, function (secondsLeft) {
+        if (button) {
+          button.textContent = "Stop speaking (" + secondsLeft + "s)";
         }
-      }, 1000);
+      });
     }).catch(function () {
       if (statusNode) {
         statusNode.textContent = "Microphone permission denied. Type your task instead.";
@@ -2614,6 +3076,7 @@
     document.querySelectorAll(".deadline-pills .pill-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
         setDeadlinePreset(btn.getAttribute("data-hours"));
+        setInlineError("new-task-error", "");
       });
     });
 
@@ -2674,6 +3137,13 @@
           if (ta) {
             ta.focus();
           }
+          return;
+        }
+        var deadlinePicked = appState.deadlineHours !== null ||
+          Boolean(document.querySelector(".deadline-pills .pill-btn[aria-pressed='true']"));
+        if (!deadlinePicked) {
+          setInlineError("new-task-error", "Please pick a deadline first. Choose No deadline if there isn't one.");
+          document.querySelector(".deadline-pills .pill-btn").focus();
           return;
         }
         var highRiskCb = byId("task-high-risk");
@@ -2948,6 +3418,9 @@
       bootTasks.push(restoreSavedTask());
     }
     await Promise.all(bootTasks);
+    if (!appState.task) {
+      loadRecentTasks();
+    }
   }
 
   window.addEventListener("beforeunload", function () {

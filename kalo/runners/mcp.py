@@ -19,6 +19,14 @@ class _McpError(Exception):
     """Structured MCP/HTTP error returned by MCP server."""
 
 
+class _McpTemporaryError(_McpError):
+    """The server is busy or restarting. The quest itself may be fine."""
+
+
+TEMPORARY_HTTP_STATUSES = {408, 425, 429}
+FINISHED_STATUSES = {"done", "failed", "cancelled"}
+
+
 def _parse_json_object(raw: str) -> dict[str, Any] | None:
     try:
         parsed = json.loads(raw)
@@ -148,7 +156,9 @@ class McpRunner:
             err_detail = f"MCP server returned HTTP {response.status_code}."
             if rpc and isinstance(rpc.get("error"), dict) and rpc["error"].get("message"):
                 err_detail = str(rpc["error"]["message"])
-            raise _McpError(self._sanitize(err_detail))
+            temporary = response.status_code >= 500 or response.status_code in TEMPORARY_HTTP_STATUSES
+            error_type = _McpTemporaryError if temporary else _McpError
+            raise error_type(self._sanitize(err_detail))
 
         if rpc is None:
             raise _McpError("MCP server returned an invalid response.")
@@ -192,7 +202,8 @@ class McpRunner:
                 continue
             q_title = str(quest.get("title") or "").strip()
             q_id = quest.get("id") or quest.get("quest_id")
-            if q_id and q_title == target:
+            finished = str(quest.get("status") or "").strip().lower() in FINISHED_STATUSES
+            if q_id and q_title == target and not finished:
                 return str(q_id)
         return None
 
@@ -211,6 +222,11 @@ class McpRunner:
         raw_text = str(task.get("text") or "")
         first_line = next((line.strip() for line in raw_text.splitlines() if line.strip()), "")
         title = (first_line or "Kalo task")[:120]
+        task_id = str(task.get("id") or "").strip()
+        if task_id:
+            # Two tasks can share the same words. The id keeps timeout recovery on the right one.
+            marker = f" [{task_id}]"
+            title = title[: 120 - len(marker)].rstrip() + marker
 
         raw_limit = task.get("time_limit_minutes")
         try:
@@ -223,7 +239,7 @@ class McpRunner:
             "agent": self.settings.mcp_agent.strip(),
             "title": title,
             "brief": brief,
-            "review": bool(task.get("high_risk")),
+            "review": bool(task.get("high_risk") or task.get("risk_unknown")),
             "time_limit_minutes": time_limit_minutes,
         }
         repo = task.get("repo")
@@ -331,6 +347,16 @@ class McpRunner:
                 runner_url=runner_url,
                 result=None,
                 error="MCP runner is temporarily unreachable.",
+            )
+        except _McpTemporaryError as exc:
+            return RunnerResult(
+                ok=False,
+                runner=self.name,
+                runner_status="not_connected",
+                runner_ref=ref,
+                runner_url=runner_url,
+                result=None,
+                error=self._sanitize(str(exc)),
             )
         except _McpError as exc:
             return RunnerResult(

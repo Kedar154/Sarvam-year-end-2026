@@ -16,6 +16,7 @@ class Task:
     days_since: float | None = None
     skipped_question: bool = False
     answered_question: bool = False
+    risk_unknown: bool = False        # the risk check could not run
 
 
 def decide(t: Task) -> tuple[str, str]:
@@ -37,6 +38,8 @@ def decide(t: Task) -> tuple[str, str]:
     rusty = t.days_since is not None and t.days_since > RUSTY_AFTER_DAYS
     if t.score >= 70 and not rusty:
         return "direct", "strong"
+    if t.risk_unknown:
+        return "direct", "risk_unknown"       # never hand back work whose risk was not checked
     if t.score < 40 and t.hours_left >= 48:
         return "lead", "learn"
     return "assist", "practise"

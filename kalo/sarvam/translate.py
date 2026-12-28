@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,6 +20,8 @@ TRANSLATE_MODE = "modern-colloquial"
 MAX_TRANSLATE_CHARS = 1000
 MAX_CACHE_ENTRIES = 2048
 TRANSLATE_TIMEOUT = 10.0
+FAILURE_RETRY_SECONDS = 60.0
+IDENTIFIER_RETRY_SECONDS = 3600.0
 
 SUPPORTED_LANGUAGES: dict[str, str] = {
     "en-IN": "English",
@@ -55,9 +59,25 @@ _CAMEL_OR_PASCAL_RE = re.compile(
     r")\b"
 )
 
+# First code point of each target script's Unicode block. Each block is 128 characters long.
+_SCRIPT_START: dict[str, int] = {
+    "hi-IN": 0x0900,
+    "mr-IN": 0x0900,
+    "bn-IN": 0x0980,
+    "pa-IN": 0x0A00,
+    "gu-IN": 0x0A80,
+    "od-IN": 0x0B00,
+    "ta-IN": 0x0B80,
+    "te-IN": 0x0C00,
+    "kn-IN": 0x0C80,
+    "ml-IN": 0x0D00,
+}
+
 _CODE_MARKERS = ("def ", "class ", "function ", "import ", "return ", "=>")
 
 _cache: OrderedDict[tuple[str, str], str] = OrderedDict()
+# Recent failures as key -> (retry_at, reason, ok), so a polling page does not repeat a paid call.
+_failures: OrderedDict[tuple[str, str], tuple[float, str, bool]] = OrderedDict()
 
 
 @dataclass(frozen=True)
@@ -74,6 +94,27 @@ class TranslateResult:
 def clear_cache() -> None:
     """Clear the in-memory Mayura translation cache."""
     _cache.clear()
+    _failures.clear()
+
+
+def _remember_failure(text: str, target_language_code: str, reason: str, *, ok: bool, seconds: float) -> None:
+    key = (target_language_code, text)
+    _failures[key] = (time.monotonic() + seconds, reason, ok)
+    _failures.move_to_end(key)
+    while len(_failures) > MAX_CACHE_ENTRIES:
+        _failures.popitem(last=False)
+
+
+def _recent_failure(text: str, target_language_code: str) -> tuple[str, bool] | None:
+    key = (target_language_code, text)
+    entry = _failures.get(key)
+    if entry is None:
+        return None
+    retry_at, reason, ok = entry
+    if time.monotonic() >= retry_at:
+        _failures.pop(key, None)
+        return None
+    return reason, ok
 
 
 def get_cached_translation(text: str, target_language_code: str) -> str | None:
@@ -132,6 +173,16 @@ def _token_preserved(token: str, translated: str) -> bool:
     return re.search(f"{prefix}{escaped}{suffix}", translated) is not None
 
 
+def _already_in_target_script(text: str, target_language_code: str) -> bool:
+    """True when most letters are already in the target script, so there is nothing to translate."""
+    start = _SCRIPT_START.get(target_language_code)
+    if start is None:
+        return False
+    native = sum(1 for ch in text if start <= ord(ch) < start + 128)
+    latin = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+    return native > latin
+
+
 def _looks_like_code(text: str) -> bool:
     """Return True when text looks like a fenced code block or multi-marker snippet."""
     if "```" in text:
@@ -152,8 +203,12 @@ async def translate_text(
     settings: Settings | None = None,
     client: httpx.AsyncClient | None = None,
     usage_hook: UsageHook | None = None,
+    allow_call: Callable[[], bool] | None = None,
 ) -> TranslateResult:
-    """Translate text with Mayura while preserving technical identifiers and failing soft."""
+    """Translate text with Mayura while preserving technical identifiers and failing soft.
+
+    `allow_call` is asked only when a real Mayura call is needed, so cached text is free.
+    """
     if not text or not text.strip():
         return TranslateResult(
             text=text,
@@ -177,6 +232,15 @@ async def translate_text(
             target_language_code=target_language_code,
             ok=False,
             fallback_reason="unsupported_language",
+        )
+
+    if _already_in_target_script(text, target_language_code):
+        return TranslateResult(
+            text=text,
+            source_language_code=source_language_code,
+            target_language_code=target_language_code,
+            ok=True,
+            fallback_reason="already_translated",
         )
 
     if _looks_like_code(text):
@@ -219,6 +283,24 @@ async def translate_text(
             mock=True,
         )
 
+    failed = _recent_failure(text, target_language_code)
+    if failed is not None:
+        return TranslateResult(
+            text=text,
+            source_language_code=source_language_code,
+            target_language_code=target_language_code,
+            ok=failed[1],
+            fallback_reason=failed[0],
+        )
+    if allow_call is not None and not allow_call():
+        return TranslateResult(
+            text=text,
+            source_language_code=source_language_code,
+            target_language_code=target_language_code,
+            ok=False,
+            fallback_reason="limit_reached",
+        )
+
     payload = {
         "input": text,
         "source_language_code": source_language_code,
@@ -238,6 +320,9 @@ async def translate_text(
         usage_hook=usage_hook,
     )
     if data is None:
+        _remember_failure(
+            text, target_language_code, err or "translate_failed", ok=False, seconds=FAILURE_RETRY_SECONDS
+        )
         return TranslateResult(
             text=text,
             source_language_code=source_language_code,
@@ -248,6 +333,7 @@ async def translate_text(
 
     translated = data.get("translated_text")
     if not isinstance(translated, str) or not translated.strip():
+        _remember_failure(text, target_language_code, "translate_failed", ok=False, seconds=FAILURE_RETRY_SECONDS)
         return TranslateResult(
             text=text,
             source_language_code=source_language_code,
@@ -258,6 +344,9 @@ async def translate_text(
 
     for token in extract_protected_tokens(text):
         if not _token_preserved(token, translated):
+            _remember_failure(
+                text, target_language_code, "identifier_changed", ok=True, seconds=IDENTIFIER_RETRY_SECONDS
+            )
             return TranslateResult(
                 text=text,
                 source_language_code=source_language_code,

@@ -1,0 +1,22 @@
+node_modules/
+.next/
+.next-*/
+next-env.d.ts
+dist/
+target/
+.env
+config.yaml
+*.log
+.DS_STORE
+
+
+# SSH signing keys (sensitive)
+signing/
+
+.env.local
+
+
+*.tsbuildinfo
+.claude/launch.json
+.claude/worktrees/
+/frontend/AGENTS.md

@@ -11,6 +11,28 @@ from sarvam.client import UsageHook
 PREVIEW_LABEL = "code preview, not executed"
 
 
+_ERROR_MESSAGES = {
+    "missing_api_key": "Kalo has no Sarvam API key yet. Add SARVAM_API_KEY to kalo/.env, then retry.",
+    "timeout": "The coding model took too long. Please retry.",
+    "http_401": "Sarvam rejected the API key. Check SARVAM_API_KEY, then retry.",
+    "http_403": "Sarvam rejected the API key. Check SARVAM_API_KEY, then retry.",
+    "http_402": "The Sarvam account is out of credits. Add credits, then retry.",
+    "http_429": "Sarvam is getting too many requests right now. Wait a minute, then retry.",
+}
+
+
+def friendly_error(code: str | None) -> str:
+    """Turn an internal error code into a sentence a person can act on."""
+    raw = (code or "").strip()
+    if raw in _ERROR_MESSAGES:
+        return _ERROR_MESSAGES[raw]
+    if raw.startswith("http_5") or raw.startswith("transport_error"):
+        return "Sarvam could not be reached. Please retry in a moment."
+    if raw in {"", "empty_content", "invalid_json", "schema_validation_failed", "code_preview_failed"}:
+        return "The coding model did not return usable code. Please retry."
+    return f"Code preview failed ({raw}). Please retry."
+
+
 class DemoRunner:
     name = "demo"
 
@@ -62,7 +84,7 @@ class DemoRunner:
                 runner_status="error",
                 runner_ref=ref,
                 result=None,
-                error=preview.error or "Code preview failed.",
+                error=friendly_error(preview.error),
             )
 
         return RunnerResult(

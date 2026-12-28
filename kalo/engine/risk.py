@@ -5,13 +5,46 @@ import re
 
 RISK_SIGNAL_RE = re.compile(
     r"(?<![a-z0-9])"
-    r"(prod|production|payments?|billing|stripe|checkout|refunds?|auth|secrets?|credentials?|passwords?|permissions?|migrations?|truncate|customer[\s_-]+data)"
+    r"(prod|production|payments?|billing|stripe|refunds?|auth|authentication|authorization|jwt|"
+    r"api[\s_-]*keys?|access[\s_-]*tokens?|secrets?|credentials?|migrations?|truncate|hotfix|"
+    r"customer[\s_-]+data|live[\s_-]+(?:servers?|users?|sites?|traffic|databases?|db|systems?)|"
+    r"(?:deploy|release|push)(?:s|ed|ing)?\s+(?:\w+\s+){0,3}(?:to\s+)?live)"
     r"(?![a-z0-9])",
     re.IGNORECASE,
 )
 
+# Often risky, but also common in harmless UI, test, and docs work (see _is_harmless_context).
+SOFT_SIGNAL_RE = re.compile(
+    r"(?<![a-z0-9])(checkout|passwords?|permissions?|login|log[\s-]in)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+HINDI_SIGNALS: tuple[tuple[str, str], ...] = (
+    ("पेमेंट", "payment"),
+    ("भुगतान", "payment"),
+    ("पासवर्ड", "password"),
+    ("प्रोडक्शन", "production"),
+    ("माइग्रेशन", "migration"),
+    ("लॉगिन", "login"),
+    ("लॉग इन", "login"),
+    ("रिफंड", "refund"),
+)
+
 DROP_TABLE_RE = re.compile(
-    r"(?<![a-z0-9])drop(?![a-z0-9])[^.\n]{0,40}(?<![a-z0-9])table(?![a-z0-9])",
+    r"(?<!drag and )(?<!drag-and-)(?<!drag & )(?<![a-z0-9])drop(?![a-z0-9])(?![\s-]*(?:down|shadow))"
+    r"[^.\n]{0,40}(?<![a-z0-9])(table|column|database|schema)s?(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+# Changing a working OAuth setup is risky. Building one from scratch is normal learning work.
+OAUTH_CHANGE_RE = re.compile(
+    r"(?<![a-z0-9])(?:fix|change|update|replace|remove|disable|rotate|migrate|switch|refactor)(?![a-z0-9])"
+    r"[^.\n]{0,40}(?<![a-z0-9])oauth2?(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+FORCE_PUSH_RE = re.compile(
+    r"(?<![a-z0-9])(?:push\b[^\n]{0,40}(?:--force(?:-with-lease)?|\s-f)(?![a-z0-9-])|force[\s-]+push)",
     re.IGNORECASE,
 )
 
@@ -21,14 +54,28 @@ RM_RF_RE = re.compile(
 )
 
 DELETE_VERB_RE = re.compile(
-    r"(?<![a-z0-9])delet(?:e|es|ed|ing)(?![a-z0-9])",
+    r"(?<![a-z0-9])(?:delet(?:e|es|ed|ing)|hatao|hata\s+do|uda\s+do)(?![a-z0-9])|डिलीट|हटा",
     re.IGNORECASE,
 )
 
 DELETE_TARGET_RE = re.compile(
-    r"(?<![a-z0-9])(data|users?|accounts?|files?|databases?|db|tables?|rows?|records?|customers?|backups?)(?![a-z0-9])",
+    r"(?<![a-z0-9])(data|users?|accounts?|files?|databases?|db|tables?|rows?|records?|customers?|backups?)(?![a-z0-9])"
+    r"|डेटा|यूज़र|यूजर|अकाउंट|फाइल|रिकॉर्ड",
     re.IGNORECASE,
 )
+
+# "delete button" names a UI element, not a deletion.
+DELETE_UI_RE = re.compile(
+    r"(?<![a-z0-9])delete[\s_-]+(?:buttons?|icons?|links?|labels?|modals?|dialogs?|menus?)(?![a-z0-9])",
+    re.IGNORECASE,
+)
+
+HARMLESS_CONTEXT_RE = re.compile(
+    r"(?<![a-z0-9])(?:unit[\s-]+tests?|css|styl(?:e|es|ing)|docs|documentation|readme|tooltips?|mock\s+responses?|strength\s+(?:meter|bar|indicator))(?![a-z0-9])",
+    re.IGNORECASE,
+)
+# A second instruction could hide real work behind a harmless one, so it cancels the exception.
+SECOND_STEP_RE = re.compile(r"(?<![a-z0-9])(?:and|then|also|aur|phir)(?![a-z0-9])|[;,\n&]|और|फिर", re.IGNORECASE)
 
 
 def _normalize_label(token: str) -> str:
@@ -41,22 +88,43 @@ def _normalize_label(token: str) -> str:
         "passwords": "password",
         "permissions": "permission",
         "migrations": "migration",
+        "log in": "login",
+        "api keys": "api key",
+        "access tokens": "access token",
     }
     return singular_map.get(cleaned, cleaned)
+
+
+def _is_harmless_context(text: str) -> bool:
+    return bool(HARMLESS_CONTEXT_RE.search(text)) and not SECOND_STEP_RE.search(text)
 
 
 def detect_risk_signal(text: str) -> str | None:
     """Return the first fixed high-risk keyword/phrase matched on token boundaries, else None."""
     if not text:
         return None
-    if DROP_TABLE_RE.search(text):
-        return "drop table"
+    drop = DROP_TABLE_RE.search(text)
+    if drop:
+        return f"drop {drop.group(1).lower()}"
     if RM_RF_RE.search(text):
         return "rm -rf"
+    if FORCE_PUSH_RE.search(text):
+        return "force push"
     match = RISK_SIGNAL_RE.search(text)
     if match:
+        if re.match(r"(?:deploy|release|push)", match.group(1), re.IGNORECASE):
+            return "going live"
         return _normalize_label(match.group(1))
-    if DELETE_VERB_RE.search(text) and DELETE_TARGET_RE.search(text):
+    if OAUTH_CHANGE_RE.search(text):
+        return "oauth"
+    for word, label in HINDI_SIGNALS:
+        if word in text:
+            return label
+    soft = SOFT_SIGNAL_RE.search(text)
+    if soft and not _is_harmless_context(text):
+        return _normalize_label(soft.group(1))
+    without_ui = DELETE_UI_RE.sub(" ", text)
+    if DELETE_VERB_RE.search(without_ui) and DELETE_TARGET_RE.search(without_ui):
         return "delete data"
     return None
 
