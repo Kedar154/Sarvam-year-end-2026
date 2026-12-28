@@ -14,6 +14,13 @@ from engine.rules import RUSTY_AFTER_DAYS, Task as RuleTask, decide
 from engine.skills import SELF_RATING
 from engine.store import Store, format_utc
 from engine import teaching as teaching_engine
+from engine.knowledge_graph import (
+    CONCEPT_NODES,
+    build_knowledge_graph_payload,
+    curated_catalogue_for_planner,
+    infer_parent_subtopic,
+    resolve_concept_id,
+)
 from runners import Runner, get_runner
 from sarvam import chat as sarvam_chat
 from sarvam import prism as sarvam_prism
@@ -334,6 +341,176 @@ def _needs_approval(row: dict[str, Any]) -> bool:
     return bool(row.get("high_risk") or row.get("risk_unknown"))
 
 
+PROFILE_CONCEPT_SEEDS: dict[str, list[dict[str, Any]]] = {
+    "beginner": [
+        {
+            "concept_id": "caching_ttl",
+            "task_title": "Cache product list endpoint",
+            "mode": "lead",
+            "attempt": 2,
+            "accepted": False,
+            "attribution": "ai",
+            "objective": "Invalidate stale cache entries on write and set a bounded TTL",
+            "feedback": "Forgot cache invalidation when product prices update.",
+            "age_days": 3,
+        },
+        {
+            "concept_id": "pagination_filtering",
+            "task_title": "Paginate orders API",
+            "mode": "assist",
+            "attempt": 1,
+            "accepted": True,
+            "attribution": "assisted",
+            "objective": "Choose cursor pagination over offset for stable ordering",
+            "user_answer": "Use cursor pagination on (created_at, id) to avoid skipped rows.",
+            "age_days": 2,
+        },
+        {
+            "concept_id": "unit_mocking",
+            "task_title": "Add unit tests for checkout form",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "attribution": "solo",
+            "objective": "Isolate payment gateway calls using mocks and assert edge cases",
+            "user_answer": "Mock the HTTP gateway client and verify empty/declined payload handling.",
+            "age_days": 1,
+        },
+        {
+            "concept_id": "unit_mocking",
+            "task_title": "Test retry middleware",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "attribution": "solo",
+            "objective": "Verify deterministic retry counts without real network calls",
+            "user_answer": "Inject a stub transport returning 503 then 200 and assert 2 attempts.",
+            "age_days": 0.5,
+        },
+        {
+            "concept_id": "feature_preprocessing",
+            "task_title": "Fashion-MNIST classifier",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "attribution": "solo",
+            "objective": "Normalize pixel values to [0, 1] and keep a fixed held-out split",
+            "user_answer": "Scale pixels to [0, 1], flatten 28x28 to 784, and use an 80/20 split.",
+            "age_days": 1,
+        },
+        {
+            "concept_id": "grpo",
+            "task_title": "Align policy model with verifiable rewards",
+            "mode": "lead",
+            "attempt": 2,
+            "accepted": True,
+            "attribution": "assisted",
+            "objective": "Compare group-relative advantage normalization against PPO critic networks",
+            "user_answer": "Normalize rewards within each sampled group so no critic network is needed.",
+            "feedback": "Initially confused group baseline with clipped value loss before hint.",
+            "age_days": 4,
+        },
+        {
+            "concept_id": "oauth_jwt",
+            "task_title": "Verify JWT tokens on API routes",
+            "mode": "assist",
+            "attempt": 2,
+            "accepted": False,
+            "attribution": "ai",
+            "objective": "Validate signature, exp, aud, and iss claims on every request",
+            "feedback": "Missed audience and algorithm allowlist checks.",
+            "age_days": 5,
+        },
+    ],
+    "rusty_expert": [
+        {
+            "concept_id": "caching_ttl",
+            "task_title": "Product list cache layer",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "attribution": "solo",
+            "objective": "Design cache-aside reads with write-through invalidation and jittered TTL",
+            "user_answer": "Cache-aside with versioned keys, jittered TTL, and write invalidation.",
+            "age_days": 42,
+        },
+        {
+            "concept_id": "caching_ttl",
+            "task_title": "Prevent cache stampede",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "attribution": "solo",
+            "objective": "Use singleflight request coalescing on hot-key expiry",
+            "user_answer": "Coalesce concurrent misses per key with a lock so only one DB query runs.",
+            "age_days": 40,
+        },
+        {
+            "concept_id": "joins_aggregations",
+            "task_title": "Revenue rollup report",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "attribution": "solo",
+            "objective": "Write index-friendly grouped joins without duplicate row fan-out",
+            "user_answer": "Pre-aggregate line items per order in a CTE before joining accounts.",
+            "age_days": 2,
+        },
+        {
+            "concept_id": "query_plans",
+            "task_title": "Optimize slow orders lookup",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "attribution": "solo",
+            "objective": "Inspect EXPLAIN ANALYZE to replace sequential scan with composite index",
+            "user_answer": "Add composite index on (tenant_id, created_at DESC) for range scan.",
+            "age_days": 3,
+        },
+        {
+            "concept_id": "reentrancy_safety",
+            "task_title": "Escrow withdrawal contract",
+            "mode": "assist",
+            "attempt": 1,
+            "accepted": True,
+            "attribution": "assisted",
+            "objective": "Apply Checks-Effects-Interactions before external ETH transfers",
+            "user_answer": "Zero the user's balance state before calling transfer and add nonReentrant.",
+            "age_days": 6,
+        },
+        {
+            "concept_id": "regex_tokenization",
+            "task_title": "Parse natural-language deadlines",
+            "mode": "lead",
+            "attempt": 2,
+            "accepted": False,
+            "attribution": "ai",
+            "objective": "Use bounded word-boundary patterns without catastrophic backtracking",
+            "feedback": "Used an overly broad greedy pattern that dropped clock phrases.",
+            "age_days": 1,
+        },
+    ],
+    "reset": [],
+}
+
+
+def _teaching_graph_summary(graph: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for node in graph.get("nodes") or []:
+        if node.get("level") == 2 and int(node.get("total_interactions") or 0) > 0:
+            out[node["id"]] = {
+                "name": node["name"],
+                "elo": node["elo"],
+                "confidence": node["confidence"],
+                "solo": node["solo_count"],
+                "assisted": node["assisted_count"],
+                "ai": node["ai_count"],
+                "knows": node["what_user_knows"],
+                "mistakes": node["what_user_mistakes"],
+            }
+    return out
+
+
 class FlowService:
     """Orchestrates task lifecycle using pure engine rules, SQLite store, Sarvam helpers, and runners."""
 
@@ -401,7 +578,19 @@ class FlowService:
             catalogue.append({"id": sid, "label": SKILL_LABELS[sid]})
             if s_obj["score"] >= 70 and s_obj["confidence"] >= 0.40:
                 known.add(sid)
-        return {"profile": profile, "catalogue": catalogue}, known
+
+        graph = self.get_skill_graph(user_id)
+        concept_profile = _teaching_graph_summary(graph)
+        for node in graph.get("nodes") or []:
+            if node.get("level") == 2 and int(node.get("elo") or 1000) >= 1120 and float(node.get("confidence") or 0) >= 0.45:
+                known.add(str(node["id"]))
+
+        return {
+            "profile": profile,
+            "catalogue": catalogue,
+            "concept_graph_catalogue": curated_catalogue_for_planner(),
+            "concept_profile": concept_profile,
+        }, known
 
     def _get_runner(self) -> Runner:
         if self._runner is not None:
@@ -600,6 +789,27 @@ class FlowService:
             "mock": self.settings.kalo_mock,
         }
 
+    def get_skill_graph(self, user_id: str) -> dict[str, Any]:
+        concept_logs = self.store.get_concept_logs(user_id)
+        custom_concepts = self.store.get_custom_concepts(user_id)
+        graph = build_knowledge_graph_payload(concept_logs, custom_concepts)
+        graph["profile"] = self.store.get_profile(user_id)
+        graph["mock"] = self.settings.kalo_mock
+        return graph
+
+    def get_concept_detail(self, user_id: str, concept_id: str) -> dict[str, Any]:
+        resolved_id = resolve_concept_id(concept_id)
+        graph = self.get_skill_graph(user_id)
+        node = next((n for n in graph["nodes"] if n["id"] == resolved_id), None)
+        if node is None:
+            raise FlowError(f"Unknown concept: {concept_id}", "not_found", 404)
+        all_logs = self.store.get_concept_logs(user_id, resolved_id).get(resolved_id, [])
+        return {
+            "concept": node,
+            "logs": all_logs[::-1],
+            "mock": self.settings.kalo_mock,
+        }
+
     def set_skill_keep(self, user_id: str, skill_id: str, keep: bool) -> dict[str, Any]:
         if skill_id not in SKILL_LABELS or skill_id == "other":
             raise FlowError(f"Unknown skill: {skill_id}", "not_found", 404)
@@ -677,6 +887,7 @@ class FlowService:
             )
         profile_name = "default" if profile_id == "reset" else profile_id
         self.store.replace_user_profile_data(user_id, profile_name, PROFILE_SEEDS[profile_id])
+        self.store.replace_concept_profile_seeds(user_id, PROFILE_CONCEPT_SEEDS.get(profile_id, []))
         skills = [self.get_skill_object(user_id, sid) for sid in SKILL_ORDER]
         return {
             "profile": profile_name,
@@ -1867,16 +2078,72 @@ class FlowService:
         if status in {"duplicate", "stale"}:
             return self.format_task(user_id, self._require_task(user_id, task_id))
 
-        if evidence_event is not None and sid != "other":
-            self.store.add_evidence(
-                user_id,
-                sid,
-                "design",
-                float(evidence_event["score"]),
-                hints=int(evidence_event["hints"]),
-                task_id=task_id,
-                note=str(evidence_event["note"]),
-            )
+        if evidence_event is not None:
+            if isinstance(evidence_event.get("skipped_concepts"), list):
+                for item in evidence_event["skipped_concepts"]:
+                    cid = str(item.get("concept_id") or "")
+                    if cid:
+                        if cid not in CONCEPT_NODES:
+                            parent_sub = infer_parent_subtopic(cid, str(item.get("skill_name") or ""), row["text"])
+                            self.store.register_concept_node(
+                                user_id,
+                                cid,
+                                str(item.get("skill_name") or cid.replace("_", " ").title()),
+                                parent_id=parent_sub,
+                            )
+                        self.store.add_concept_log(
+                            user_id,
+                            cid,
+                            attribution=str(item.get("attribution") or "ai"),
+                            accepted=False,
+                            mode=str(item.get("mode") or row.get("mode") or "lead"),
+                            attempt=int(item.get("attempt") or 1),
+                            pending_retry=False,
+                            task_id=task_id,
+                            task_title=str(item.get("task_title") or row["text"][:120]),
+                            decision_id=str(item.get("decision_id") or ""),
+                            question=str(item.get("question") or ""),
+                            user_answer=str(item.get("user_answer") or ""),
+                            objective=str(item.get("objective") or ""),
+                            feedback=str(item.get("feedback") or ""),
+                        )
+            else:
+                if sid != "other" and not bool(evidence_event.get("pending_retry")):
+                    self.store.add_evidence(
+                        user_id,
+                        sid,
+                        "design",
+                        float(evidence_event["score"]),
+                        hints=int(evidence_event["hints"]),
+                        task_id=task_id,
+                        note=str(evidence_event["note"]),
+                    )
+                cid = str(evidence_event.get("concept_id") or resolve_concept_id(str(evidence_event.get("skill_id") or sid)))
+                if cid:
+                    if cid not in CONCEPT_NODES:
+                        parent_sub = infer_parent_subtopic(cid, str(evidence_event.get("skill_name") or ""), row["text"])
+                        self.store.register_concept_node(
+                            user_id,
+                            cid,
+                            str(evidence_event.get("skill_name") or cid.replace("_", " ").title()),
+                            parent_id=parent_sub,
+                        )
+                    self.store.add_concept_log(
+                        user_id,
+                        cid,
+                        attribution=str(evidence_event.get("attribution") or "ai"),
+                        accepted=bool(evidence_event.get("accepted")),
+                        mode=str(evidence_event.get("mode") or row.get("mode") or "lead"),
+                        attempt=int(evidence_event.get("attempt") or 1),
+                        pending_retry=bool(evidence_event.get("pending_retry")),
+                        task_id=task_id,
+                        task_title=str(evidence_event.get("task_title") or row["text"][:120]),
+                        decision_id=str(evidence_event.get("decision_id") or ""),
+                        question=str(evidence_event.get("question") or ""),
+                        user_answer=str(evidence_event.get("user_answer") or ""),
+                        objective=str(evidence_event.get("objective") or ""),
+                        feedback=str(evidence_event.get("feedback") or ""),
+                    )
 
         clean_text = (text or "").strip()
         if resolved_action == "skip":

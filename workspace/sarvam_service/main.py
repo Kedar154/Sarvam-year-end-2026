@@ -478,6 +478,19 @@ def create_app(
     async def get_skills(user_id: str) -> UserSkillProfile:
         return store.get_profile(user_id)
 
+    @app.get("/skills/graph/{user_id}")
+    @app.get("/api/sarvam/skills/graph/{user_id}")
+    async def get_user_skill_graph(user_id: str) -> JSONResponse:
+        return JSONResponse(content=flows.knowledge_graph(user_id))
+
+    @app.get("/skills/graph/{user_id}/{concept_id}")
+    @app.get("/api/sarvam/skills/graph/{user_id}/{concept_id}")
+    async def get_user_concept_detail(user_id: str, concept_id: str) -> JSONResponse:
+        detail = flows.concept_detail(user_id, concept_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"Unknown concept: {concept_id}")
+        return JSONResponse(content=detail)
+
     @app.post("/speech/transcribe", response_model=SpeechTranscribeResponse)
     @app.post("/api/sarvam/speech/transcribe", response_model=SpeechTranscribeResponse)
     async def speech_transcribe(
@@ -978,6 +991,14 @@ def create_app(
             return Response(content=owner.content, status_code=owner.status_code, media_type="application/json")
         user_id = owner.json()["id"]
         return JSONResponse(content={"skills": flows.skill_summary(user_id), "contributions": flows.contributions(user_id, max(1, min(limit, 100)), max(0, offset))})
+
+    @app.get("/api/sarvam/learning/graph")
+    async def lead_knowledge_graph(request: Request) -> Response:
+        owner = await _task_request(request, "GET", "/api/world/me")
+        if not owner.is_success:
+            return Response(content=owner.content, status_code=owner.status_code, media_type="application/json")
+        user_id = owner.json()["id"]
+        return JSONResponse(content=flows.knowledge_graph(user_id))
 
     async def _release_intake_task(request: Request, flow: dict, scope: str) -> None:
         if not flow.get("task_id") and flow.get("lead") and not flow.get("cancelled"):

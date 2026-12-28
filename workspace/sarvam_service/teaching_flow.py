@@ -6,6 +6,13 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from knowledge_graph import (
+    CONCEPT_NODES,
+    build_knowledge_graph_payload,
+    infer_parent_subtopic,
+    resolve_concept_id,
+)
+
 
 class TeachingFlowStore:
     def __init__(self, path: Path) -> None:
@@ -17,6 +24,21 @@ class TeachingFlowStore:
             db.execute("CREATE TABLE IF NOT EXISTS lead_contributions (user_id TEXT NOT NULL, lesson_id TEXT NOT NULL, skill_id TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(user_id, lesson_id, skill_id))")
             db.execute("CREATE TABLE IF NOT EXISTS lead_catalogue (skill_id TEXT PRIMARY KEY, name TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS lead_outbox (scope TEXT NOT NULL, event_id TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope, event_id))")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS concept_nodes ("
+                "user_id TEXT NOT NULL, concept_id TEXT NOT NULL, name TEXT NOT NULL, "
+                "parent_id TEXT, description TEXT DEFAULT '', created_at TEXT NOT NULL, "
+                "PRIMARY KEY(user_id, concept_id))"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS concept_logs ("
+                "id INTEGER PRIMARY KEY, event_key TEXT UNIQUE, user_id TEXT NOT NULL, concept_id TEXT NOT NULL, "
+                "task_id TEXT, task_title TEXT DEFAULT '', decision_id TEXT DEFAULT '', mode TEXT DEFAULT 'lead', "
+                "attempt INTEGER DEFAULT 1, accepted INTEGER DEFAULT 0, attribution TEXT NOT NULL, "
+                "pending_retry INTEGER DEFAULT 0, question TEXT DEFAULT '', user_answer TEXT DEFAULT '', "
+                "objective TEXT DEFAULT '', feedback TEXT DEFAULT '', created_at TEXT NOT NULL)"
+            )
+            db.execute("CREATE INDEX IF NOT EXISTS idx_ws_concept_logs ON concept_logs (user_id, concept_id, created_at)")
         path.chmod(0o600)
 
     def connect(self) -> sqlite3.Connection:
@@ -39,6 +61,46 @@ class TeachingFlowStore:
                 if not flow.get("test_run"):
                     for skill_id, contribution in lead["contributions"].items():
                         db.execute("INSERT INTO lead_contributions VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, lesson_id, skill_id) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at", (flow["user_id"], lead["lesson_id"], skill_id, json.dumps(contribution), datetime.now(timezone.utc).isoformat()))
+                    for ev in lead.get("concept_events") or []:
+                        cid = resolve_concept_id(str(ev.get("concept_id") or ev.get("skill_id") or ""), str(ev.get("skill_name") or ""))
+                        if cid not in CONCEPT_NODES:
+                            parent_sub = infer_parent_subtopic(cid, str(ev.get("skill_name") or ""), str(flow.get("task") or ""))
+                            db.execute(
+                                "INSERT INTO concept_nodes (user_id, concept_id, name, parent_id, description, created_at) "
+                                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(user_id, concept_id) DO NOTHING",
+                                (
+                                    flow["user_id"],
+                                    cid,
+                                    str(ev.get("skill_name") or cid.replace("_", " ").title()),
+                                    parent_sub,
+                                    str(ev.get("objective") or "")[:300],
+                                    datetime.now(timezone.utc).isoformat(),
+                                ),
+                            )
+                        db.execute(
+                            "INSERT OR IGNORE INTO concept_logs ("
+                            "event_key, user_id, concept_id, task_id, task_title, decision_id, mode, attempt, "
+                            "accepted, attribution, pending_retry, question, user_answer, objective, feedback, created_at"
+                            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                str(ev.get("event_key") or f"{lead['lesson_id']}:{ev.get('decision_id')}:{ev.get('attempt')}:{ev.get('attribution')}"),
+                                flow["user_id"],
+                                cid,
+                                flow.get("task_id"),
+                                str(ev.get("task_title") or (lead.get("plan") or {}).get("title") or "")[:200],
+                                str(ev.get("decision_id") or "")[:100],
+                                str(ev.get("mode") or lead.get("mode") or "lead")[:32],
+                                max(1, int(ev.get("attempt") or 1)),
+                                1 if ev.get("accepted") else 0,
+                                str(ev.get("attribution") or "ai"),
+                                1 if ev.get("pending_retry") else 0,
+                                str(ev.get("question") or "")[:600],
+                                str(ev.get("user_answer") or "")[:1000],
+                                str(ev.get("objective") or "")[:400],
+                                str(ev.get("feedback") or "")[:800],
+                                str(ev.get("created_at") or datetime.now(timezone.utc).isoformat()),
+                            ),
+                        )
             if event_id:
                 db.execute("INSERT INTO lead_events VALUES (?, ?, ?)", (scope, event_id, json.dumps(event_data)))
 
@@ -86,6 +148,60 @@ class TeachingFlowStore:
             key = {"independent_success": "independent_successes", "assisted_success": "assisted_successes", "needs_practice": "needs_practice"}[outcome]
             item[key] += 1
         return summary
+
+    def get_concept_logs(self, user_id: str, concept_id: str | None = None) -> dict[str, list[dict]]:
+        with self.connect() as db:
+            db.row_factory = sqlite3.Row
+            if concept_id is not None:
+                rows = db.execute(
+                    "SELECT * FROM concept_logs WHERE user_id = ? AND concept_id = ? ORDER BY created_at ASC, id ASC",
+                    (user_id, concept_id),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM concept_logs WHERE user_id = ? ORDER BY created_at ASC, id ASC",
+                    (user_id,),
+                ).fetchall()
+        grouped: dict[str, list[dict]] = {}
+        for row in rows:
+            item = dict(row)
+            item["accepted"] = bool(item.get("accepted"))
+            item["pending_retry"] = bool(item.get("pending_retry"))
+            grouped.setdefault(str(item["concept_id"]), []).append(item)
+        return grouped
+
+    def get_custom_concepts(self, user_id: str) -> dict[str, dict]:
+        with self.connect() as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute(
+                "SELECT concept_id, name, parent_id, description, created_at FROM concept_nodes WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        return {
+            str(r["concept_id"]): {
+                "id": str(r["concept_id"]),
+                "name": str(r["name"]),
+                "parent_id": r["parent_id"],
+                "description": str(r["description"] or ""),
+                "created_at": str(r["created_at"]),
+            }
+            for r in rows
+        }
+
+    def knowledge_graph(self, user_id: str) -> dict:
+        return build_knowledge_graph_payload(
+            self.get_concept_logs(user_id),
+            self.get_custom_concepts(user_id),
+        )
+
+    def concept_detail(self, user_id: str, concept_id: str) -> dict | None:
+        resolved_id = resolve_concept_id(concept_id)
+        graph = self.knowledge_graph(user_id)
+        node = next((n for n in graph["nodes"] if n["id"] == resolved_id), None)
+        if node is None:
+            return None
+        logs = self.get_concept_logs(user_id, resolved_id).get(resolved_id, [])
+        return {"concept": node, "logs": logs[::-1]}
 
 
 def is_ttl_task(task: str) -> bool:

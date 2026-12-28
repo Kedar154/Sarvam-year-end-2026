@@ -62,6 +62,9 @@
     profileLabel: "default",
     language: "en-IN",
     skills: [],
+    skillGraph: null,
+    graphDomain: "all",
+    selectedConceptId: null,
     task: null,
     preview: null,
     previewSeq: 0,
@@ -619,6 +622,7 @@
       }
       updateProfileButtons();
       renderSkills();
+      loadSkillGraph({ silent: silent });
     } catch (err) {
       if (!silent) {
         setInlineError("skills-error", err.message || "Could not load skills.");
@@ -704,6 +708,7 @@
       }
       updateProfileButtons();
       renderSkills();
+      await loadSkillGraph({ silent: true });
       await refreshTaskAfterProfileChange();
       var toastText = profileId === "reset"
         ? "Skills reset to a clean slate."
@@ -848,6 +853,586 @@
       }
       root.appendChild(details);
     }
+  }
+
+  var SVG_NS = "http://www.w3.org/2000/svg";
+
+  function svgEl(tag, attrs, children) {
+    var node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (key) {
+        var val = attrs[key];
+        if (val === null || val === undefined || val === false) {
+          return;
+        }
+        if (key === "text") {
+          node.textContent = String(val);
+        } else if (key.indexOf("on") === 0 && typeof val === "function") {
+          node.addEventListener(key.slice(2).toLowerCase(), val);
+        } else {
+          node.setAttribute(key, String(val));
+        }
+      });
+    }
+    if (Array.isArray(children)) {
+      children.forEach(function (child) {
+        if (child) {
+          node.appendChild(child);
+        }
+      });
+    }
+    return node;
+  }
+
+  function attributionColor(attr) {
+    if (attr === "solo") {
+      return "#0fa3a3";
+    }
+    if (attr === "assisted") {
+      return "#d99a26";
+    }
+    if (attr === "ai") {
+      return "#c44d42";
+    }
+    return "#c9b896";
+  }
+
+  function attributionLabel(attr) {
+    if (attr === "solo") {
+      return "Solo";
+    }
+    if (attr === "assisted") {
+      return "Assisted";
+    }
+    if (attr === "ai") {
+      return "AI";
+    }
+    return "Untested";
+  }
+
+  function attributionPillClass(attr) {
+    if (attr === "solo") {
+      return "pill attr-pill-solo";
+    }
+    if (attr === "assisted") {
+      return "pill attr-pill-assisted";
+    }
+    if (attr === "ai") {
+      return "pill attr-pill-ai";
+    }
+    return "pill attr-pill-untested";
+  }
+
+  function nodeRadiusForElo(level, elo) {
+    var base = level === 0 ? 22 : (level === 1 ? 16 : 12);
+    var delta = ((Number(elo || 1000) - 1000) / 350) * (level === 0 ? 9 : 7);
+    var r = base + delta;
+    var minR = level === 0 ? 17 : (level === 1 ? 12 : 9);
+    var maxR = level === 0 ? 32 : (level === 1 ? 24 : 20);
+    return Math.max(minR, Math.min(maxR, Math.round(r * 10) / 10));
+  }
+
+  function nodeOpacityForConfidence(conf) {
+    var c = Math.max(0, Math.min(1, Number(conf || 0)));
+    return (0.24 + 0.76 * c).toFixed(2);
+  }
+
+  function truncateLabel(text, maxLen) {
+    var s = String(text || "");
+    if (s.length <= maxLen) {
+      return s;
+    }
+    return s.slice(0, maxLen - 1).trim() + "\u2026";
+  }
+
+  async function loadSkillGraph(opts) {
+    var silent = opts && opts.silent;
+    setInlineError("graph-error", "");
+    try {
+      var data = await apiJson("/skills/graph");
+      appState.skillGraph = data;
+      var nodes = Array.isArray(data && data.nodes) ? data.nodes : [];
+      var byIdMap = {};
+      nodes.forEach(function (n) {
+        byIdMap[n.id] = n;
+      });
+      if (!appState.selectedConceptId || !byIdMap[appState.selectedConceptId]) {
+        var firstActive = nodes.find(function (n) {
+          return n.level === 2 && Number(n.total_interactions || 0) > 0;
+        });
+        appState.selectedConceptId = firstActive
+          ? firstActive.id
+          : (nodes.length ? nodes[0].id : null);
+      }
+      renderSkillGraph();
+    } catch (err) {
+      if (!silent) {
+        setInlineError("graph-error", err.message || "Could not load skill knowledge graph.");
+      }
+    }
+  }
+
+  function renderGraphInspector(nodeById) {
+    var box = byId("skill-graph-inspector");
+    if (!box) {
+      return;
+    }
+    clearNode(box);
+    var node = appState.selectedConceptId ? nodeById[appState.selectedConceptId] : null;
+    if (!node) {
+      box.appendChild(el("p", {
+        className: "hint-text",
+        text: "Click any domain, subtopic, or concept node above to inspect its Elo, confidence, strengths, mistakes, and interaction log."
+      }));
+      return;
+    }
+
+    var breadcrumb = (Array.isArray(node.path) ? node.path : [])
+      .map(function (p) { return p.name; })
+      .join(" \u2192 ");
+    var levelText = node.level === 0 ? "Level 0 \u00b7 Domain" : (node.level === 1 ? "Level 1 \u00b7 Subtopic" : "Level 2 \u00b7 Concept");
+    var confPct = Math.round(Number(node.confidence || 0) * 100);
+
+    var navBtns = [];
+    if (appState.graphDomain === "all" && node.domain_id) {
+      navBtns.push(el("button", {
+        type: "button",
+        className: "btn btn-secondary btn-sm",
+        text: "Zoom into " + ((nodeById[node.domain_id] && nodeById[node.domain_id].name) || node.domain_id),
+        onClick: function () {
+          appState.graphDomain = node.domain_id;
+          renderSkillGraph();
+        }
+      }));
+    } else if (appState.graphDomain !== "all") {
+      navBtns.push(el("button", {
+        type: "button",
+        className: "btn btn-ghost btn-sm",
+        text: "Back to all 8 domains",
+        onClick: function () {
+          appState.graphDomain = "all";
+          renderSkillGraph();
+        }
+      }));
+    }
+
+    box.appendChild(el("div", { className: "graph-inspector-head" }, [
+      el("div", {}, [
+        el("p", { className: "graph-breadcrumb", text: breadcrumb || levelText }),
+        el("h3", { className: "graph-concept-title", text: node.name }),
+        node.description ? el("p", { className: "hint-text", text: node.description }) : null
+      ]),
+      el("div", { className: "action-group" }, navBtns)
+    ]));
+
+    box.appendChild(el("div", { className: "graph-metrics-row" }, [
+      el("span", { className: "pill pill-sand", text: levelText }),
+      el("span", { className: "pill pill-aqua", text: "Elo " + Math.round(Number(node.elo || 1000)) }),
+      el("span", { className: "pill pill-sand", text: "Confidence " + confPct + "%" }),
+      el("span", { className: "pill attr-pill-solo", text: "Solo: " + Number(node.solo_count || 0) }),
+      el("span", { className: "pill attr-pill-assisted", text: "Assisted: " + Number(node.assisted_count || 0) }),
+      el("span", { className: "pill attr-pill-ai", text: "AI: " + Number(node.ai_count || 0) })
+    ]));
+
+    box.appendChild(el("div", { className: "graph-est-grid" }, [
+      el("div", { className: "graph-text-box" }, [
+        el("h4", { text: "What Kalo estimates you know" }),
+        el("p", { text: node.what_user_knows || "Not enough evidence yet." })
+      ]),
+      el("div", { className: "graph-text-box" }, [
+        el("h4", { text: "Where you tend to make mistakes" }),
+        el("p", { text: node.what_user_mistakes || "No recorded mistakes yet." })
+      ])
+    ]));
+
+    var logs = Array.isArray(node.recent_logs) ? node.recent_logs : [];
+    var logHeader = el("h4", {
+      className: "field-label",
+      text: "Concept interaction log (" + logs.length + ")"
+    });
+    box.appendChild(logHeader);
+
+    if (!logs.length) {
+      box.appendChild(el("p", {
+        className: "hint-text",
+        text: "No interactions logged for this concept yet. Complete a task in You Lead or Assist mode to record concept history."
+      }));
+      return;
+    }
+
+    var logList = el("div", { className: "graph-log-list" });
+    logs.slice(0, 8).forEach(function (entry) {
+      var attr = entry.attribution || "ai";
+      var modeTxt = entry.mode === "assist" || entry.mode === "partial_assist" ? "Assist" : "You Lead";
+      var attemptTxt = "Try " + Number(entry.attempt || 1);
+      var statusTxt = entry.pending_retry ? "Retry pending" : (entry.accepted ? "Correct" : "AI resolved");
+      logList.appendChild(el("div", { className: "graph-log-item" }, [
+        el("div", { className: "graph-log-top" }, [
+          el("div", { className: "meta-row" }, [
+            el("span", { className: attributionPillClass(attr), text: attributionLabel(attr) }),
+            el("span", { className: "pill pill-sand", text: modeTxt + " \u00b7 " + attemptTxt }),
+            el("span", { className: "hint-text", text: statusTxt })
+          ]),
+          entry.task_title ? el("span", { className: "hint-text", text: truncateLabel(entry.task_title, 48) }) : null
+        ]),
+        entry.objective ? el("div", { text: "Focus: " + entry.objective }) : null,
+        entry.user_answer ? el("div", { className: "hint-text", text: "Answer: " + truncateLabel(entry.user_answer, 160) }) : null,
+        entry.feedback ? el("div", { className: "hint-text", text: "Note: " + truncateLabel(entry.feedback, 180) }) : null
+      ]));
+    });
+    box.appendChild(logList);
+  }
+
+  function renderSkillGraph() {
+    var canvas = byId("skill-graph-canvas");
+    var filters = byId("graph-domain-filters");
+    var summaryRow = byId("graph-summary-pills");
+    if (!canvas || !filters) {
+      return;
+    }
+    var graph = appState.skillGraph;
+    if (!graph || !Array.isArray(graph.nodes) || !graph.nodes.length) {
+      clearNode(canvas);
+      canvas.appendChild(el("p", {
+        className: "hint-text",
+        text: "Loading skill knowledge graph..."
+      }));
+      return;
+    }
+
+    var nodeById = {};
+    graph.nodes.forEach(function (n) {
+      nodeById[n.id] = n;
+    });
+
+    if (summaryRow) {
+      clearNode(summaryRow);
+      var s = graph.summary || {};
+      summaryRow.appendChild(el("span", { className: "pill pill-sand", text: (s.domain_count || 8) + " Domains \u00b7 Max depth " + (graph.max_depth || 3) }));
+      summaryRow.appendChild(el("span", { className: "pill pill-aqua", text: "Active concepts: " + Number(s.active_concepts || 0) }));
+      summaryRow.appendChild(el("span", { className: "pill pill-sand", text: "Avg Elo: " + Number(s.average_elo || 1000) }));
+      summaryRow.appendChild(el("span", { className: "pill attr-pill-solo", text: "Solo: " + Number(s.solo_count || 0) }));
+      summaryRow.appendChild(el("span", { className: "pill attr-pill-assisted", text: "Assisted: " + Number(s.assisted_count || 0) }));
+      summaryRow.appendChild(el("span", { className: "pill attr-pill-ai", text: "AI: " + Number(s.ai_count || 0) }));
+    }
+
+    clearNode(filters);
+    var domainIds = Array.isArray(graph.domains) ? graph.domains : [];
+    filters.appendChild(el("button", {
+      type: "button",
+      className: "graph-filter-btn",
+      "aria-pressed": appState.graphDomain === "all" ? "true" : "false",
+      text: "All 8 domains",
+      onClick: function () {
+        appState.graphDomain = "all";
+        renderSkillGraph();
+      }
+    }));
+    domainIds.forEach(function (domId) {
+      var dom = nodeById[domId];
+      if (!dom) {
+        return;
+      }
+      var countSuffix = dom.total_interactions > 0 ? (" (" + dom.elo + ")") : "";
+      filters.appendChild(el("button", {
+        type: "button",
+        className: "graph-filter-btn",
+        "aria-pressed": appState.graphDomain === domId ? "true" : "false",
+        text: dom.name + countSuffix,
+        onClick: function () {
+          appState.graphDomain = domId;
+          appState.selectedConceptId = domId;
+          renderSkillGraph();
+        }
+      }));
+    });
+
+    clearNode(canvas);
+
+    function drawNodeGroup(svg, node, x, y, labelAnchor, labelDx, labelDy) {
+      var r = nodeRadiusForElo(node.level, node.elo);
+      var opacity = nodeOpacityForConfidence(node.confidence);
+      var fill = attributionColor(node.dominant_attribution);
+      var selected = appState.selectedConceptId === node.id;
+
+      var group = svgEl("g", {
+        class: selected ? "graph-node is-selected" : "graph-node",
+        tabindex: "0",
+        role: "button",
+        "aria-label": node.name + ", Elo " + node.elo + ", confidence " + Math.round(Number(node.confidence || 0) * 100) + "%",
+        onClick: function () {
+          appState.selectedConceptId = node.id;
+          renderSkillGraph();
+        },
+        onKeydown: function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            appState.selectedConceptId = node.id;
+            renderSkillGraph();
+          }
+        }
+      });
+
+      if (selected) {
+        group.appendChild(svgEl("circle", {
+          cx: x,
+          cy: y,
+          r: r + 5,
+          class: "graph-node-ring"
+        }));
+      }
+
+      group.appendChild(svgEl("circle", {
+        cx: x,
+        cy: y,
+        r: r,
+        fill: fill,
+        "fill-opacity": opacity,
+        class: "graph-node-circle"
+      }));
+
+      group.appendChild(svgEl("text", {
+        x: x + labelDx,
+        y: y + labelDy,
+        "text-anchor": labelAnchor,
+        class: "graph-node-label",
+        text: truncateLabel(node.name, node.level === 2 ? 26 : 20)
+      }));
+
+      var subLabel = node.total_interactions > 0
+        ? ("Elo " + node.elo + " \u00b7 " + Math.round(Number(node.confidence || 0) * 100) + "%")
+        : "Untested";
+      group.appendChild(svgEl("text", {
+        x: x + labelDx,
+        y: y + labelDy + 12,
+        "text-anchor": labelAnchor,
+        class: "graph-node-sub",
+        text: subLabel
+      }));
+
+      svg.appendChild(group);
+    }
+
+    if (appState.graphDomain === "all") {
+      var w = 820;
+      var h = 470;
+      var cx = 410;
+      var cy = 235;
+      var svg = svgEl("svg", {
+        class: "graph-svg",
+        viewBox: "0 0 " + w + " " + h,
+        role: "img",
+        "aria-label": "Overview of all 8 knowledge domains branching to subtopics and active concepts"
+      });
+
+      var edgeLayer = svgEl("g");
+      svg.appendChild(edgeLayer);
+
+      // Subtle center hub
+      svg.appendChild(svgEl("circle", {
+        cx: cx,
+        cy: cy,
+        r: 30,
+        fill: "rgb(var(--w-card))",
+        stroke: "rgb(var(--w-ink))",
+        "stroke-width": 2
+      }));
+      svg.appendChild(svgEl("text", {
+        x: cx,
+        y: cy + 4,
+        "text-anchor": "middle",
+        class: "graph-node-label",
+        text: "KALO"
+      }));
+
+      var domRx = 185;
+      var domRy = 122;
+      var subRx = 305;
+      var subRy = 192;
+      var leafRx = 372;
+      var leafRy = 216;
+
+      domainIds.forEach(function (domId, idx) {
+        var dom = nodeById[domId];
+        if (!dom) {
+          return;
+        }
+        var angle = -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, domainIds.length);
+        var dx = Math.round(cx + domRx * Math.cos(angle));
+        var dy = Math.round(cy + domRy * Math.sin(angle));
+
+        edgeLayer.appendChild(svgEl("line", {
+          x1: cx,
+          y1: cy,
+          x2: dx,
+          y2: dy,
+          class: dom.total_interactions > 0 ? "graph-edge is-active" : "graph-edge"
+        }));
+
+        var subs = Array.isArray(dom.children) ? dom.children : [];
+        subs.forEach(function (subId, sIdx) {
+          var sub = nodeById[subId];
+          if (!sub) {
+            return;
+          }
+          var spread = (sIdx - (subs.length - 1) / 2) * 0.24;
+          var sAngle = angle + spread;
+          var sx = Math.round(cx + subRx * Math.cos(sAngle));
+          var sy = Math.round(cy + subRy * Math.sin(sAngle));
+
+          edgeLayer.appendChild(svgEl("line", {
+            x1: dx,
+            y1: dy,
+            x2: sx,
+            y2: sy,
+            class: sub.total_interactions > 0 ? "graph-edge is-active" : "graph-edge"
+          }));
+
+          var subR = Math.max(7, Math.round(nodeRadiusForElo(1, sub.elo) * 0.62));
+          var subGroup = svgEl("g", {
+            class: appState.selectedConceptId === sub.id ? "graph-node is-selected" : "graph-node",
+            tabindex: "0",
+            role: "button",
+            "aria-label": sub.name + ", Elo " + sub.elo,
+            onClick: function () {
+              appState.selectedConceptId = sub.id;
+              renderSkillGraph();
+            }
+          });
+          subGroup.appendChild(svgEl("circle", {
+            cx: sx,
+            cy: sy,
+            r: subR,
+            fill: attributionColor(sub.dominant_attribution),
+            "fill-opacity": nodeOpacityForConfidence(sub.confidence),
+            class: "graph-node-circle"
+          }));
+          subGroup.appendChild(svgEl("title", {
+            text: dom.name + " -> " + sub.name + " (Elo " + sub.elo + ", conf " + Math.round(sub.confidence * 100) + "%)"
+          }));
+          svg.appendChild(subGroup);
+
+          var activeLeaves = (sub.children || [])
+            .map(function (cid) { return nodeById[cid]; })
+            .filter(function (c) { return c && c.total_interactions > 0; });
+
+          activeLeaves.forEach(function (leaf, lIdx) {
+            var lAngle = sAngle + (lIdx - (activeLeaves.length - 1) / 2) * 0.08;
+            var lx = Math.max(24, Math.min(w - 24, Math.round(cx + leafRx * Math.cos(lAngle))));
+            var ly = Math.max(20, Math.min(h - 20, Math.round(cy + leafRy * Math.sin(lAngle))));
+            edgeLayer.appendChild(svgEl("line", {
+              x1: sx,
+              y1: sy,
+              x2: lx,
+              y2: ly,
+              class: "graph-edge is-active"
+            }));
+            var leafGroup = svgEl("g", {
+              class: appState.selectedConceptId === leaf.id ? "graph-node is-selected" : "graph-node",
+              tabindex: "0",
+              role: "button",
+              "aria-label": leaf.name + ", Elo " + leaf.elo,
+              onClick: function () {
+                appState.selectedConceptId = leaf.id;
+                renderSkillGraph();
+              }
+            });
+            leafGroup.appendChild(svgEl("circle", {
+              cx: lx,
+              cy: ly,
+              r: Math.max(6, Math.round(nodeRadiusForElo(2, leaf.elo) * 0.65)),
+              fill: attributionColor(leaf.dominant_attribution),
+              "fill-opacity": nodeOpacityForConfidence(leaf.confidence),
+              class: "graph-node-circle"
+            }));
+            leafGroup.appendChild(svgEl("title", {
+              text: dom.name + " -> " + sub.name + " -> " + leaf.name + " (Elo " + leaf.elo + ")"
+            }));
+            svg.appendChild(leafGroup);
+          });
+        });
+
+        var anchor = Math.cos(angle) > 0.2 ? "start" : (Math.cos(angle) < -0.2 ? "end" : "middle");
+        var lDx = anchor === "start" ? 26 : (anchor === "end" ? -26 : 0);
+        var lDy = anchor === "middle" ? (Math.sin(angle) < 0 ? -30 : 38) : -2;
+        drawNodeGroup(svg, dom, dx, dy, anchor, lDx, lDy);
+      });
+
+      canvas.appendChild(svg);
+    } else {
+      var domNode = nodeById[appState.graphDomain];
+      if (!domNode) {
+        appState.graphDomain = "all";
+        renderSkillGraph();
+        return;
+      }
+      var subIds = Array.isArray(domNode.children) ? domNode.children : [];
+      var leafGroups = subIds.map(function (sid) {
+        var sn = nodeById[sid];
+        return (sn && Array.isArray(sn.children) ? sn.children : [])
+          .map(function (cid) { return nodeById[cid]; })
+          .filter(Boolean);
+      });
+      var totalLeaves = leafGroups.reduce(function (acc, list) { return acc + Math.max(1, list.length); }, 0);
+      var rowStep = 46;
+      var svgH = Math.max(420, totalLeaves * rowStep + 54);
+      var svgW = 820;
+
+      var treeSvg = svgEl("svg", {
+        class: "graph-svg",
+        viewBox: "0 0 " + svgW + " " + svgH,
+        role: "img",
+        "aria-label": domNode.name + " 3-level skill hierarchy"
+      });
+      var treeEdges = svgEl("g");
+      treeSvg.appendChild(treeEdges);
+
+      var domX = 105;
+      var domY = Math.round(svgH / 2);
+      var subX = 335;
+      var leafX = 585;
+
+      var cursorY = 36;
+      subIds.forEach(function (sid, sIndex) {
+        var sub = nodeById[sid];
+        if (!sub) {
+          return;
+        }
+        var leaves = leafGroups[sIndex];
+        var leafYs = [];
+        if (leaves.length) {
+          leaves.forEach(function () {
+            leafYs.push(cursorY);
+            cursorY += rowStep;
+          });
+        } else {
+          leafYs.push(cursorY);
+          cursorY += rowStep;
+        }
+        var subY = Math.round((leafYs[0] + leafYs[leafYs.length - 1]) / 2);
+
+        treeEdges.appendChild(svgEl("path", {
+          d: "M " + domX + " " + domY + " C " + (domX + 115) + " " + domY + ", " + (subX - 115) + " " + subY + ", " + subX + " " + subY,
+          class: sub.total_interactions > 0 ? "graph-edge is-active" : "graph-edge"
+        }));
+
+        leaves.forEach(function (leaf, lIdx) {
+          var ly = leafYs[lIdx];
+          treeEdges.appendChild(svgEl("path", {
+            d: "M " + subX + " " + subY + " C " + (subX + 110) + " " + subY + ", " + (leafX - 110) + " " + ly + ", " + leafX + " " + ly,
+            class: leaf.total_interactions > 0 ? "graph-edge is-active" : "graph-edge"
+          }));
+          drawNodeGroup(treeSvg, leaf, leafX, ly, "start", 22, -2);
+        });
+
+        drawNodeGroup(treeSvg, sub, subX, subY, "middle", 0, -26);
+      });
+
+      drawNodeGroup(treeSvg, domNode, domX, domY, "middle", 0, 42);
+      canvas.appendChild(treeSvg);
+    }
+
+    renderGraphInspector(nodeById);
   }
 
   function pickAudioMimeType() {
@@ -3354,6 +3939,12 @@
     if (refreshBtn) {
       refreshBtn.addEventListener("click", function () {
         loadSkills({ silent: false });
+      });
+    }
+    var refreshGraphBtn = byId("refresh-graph-btn");
+    if (refreshGraphBtn) {
+      refreshGraphBtn.addEventListener("click", function () {
+        loadSkillGraph({ silent: false });
       });
     }
   }

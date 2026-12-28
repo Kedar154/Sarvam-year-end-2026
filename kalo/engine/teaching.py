@@ -13,6 +13,14 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from engine.knowledge_graph import (
+    ATTRIBUTION_AI,
+    ATTRIBUTION_ASSISTED,
+    ATTRIBUTION_SOLO,
+    classify_attribution,
+    resolve_concept_id,
+)
+
 logger = logging.getLogger(__name__)
 
 VALID_ACTIONS = frozenset({"answer", "uncertainty", "clarification", "question_feedback", "skip", "retry"})
@@ -109,7 +117,9 @@ PLAN_INSTRUCTIONS = (
     "Decompose this developer task into 2-6 ordered design decisions covering its key concepts. "
     "Generate a complete implementable plan through focused teaching, not coding exercises. "
     "Every decision needs a short verbatim contiguous excerpt from the task that motivates it. "
-    "Use canonical reusable snake_case skill IDs; reuse supplied catalogue IDs when appropriate. "
+    "Map each decision's skill_id to a curated Level-2 concept ID from skills.concept_graph_catalogue whenever one fits "
+    "(e.g., caching_ttl, pagination_filtering, grpo, oauth_jwt, streaming_etl, linear_regression); "
+    "only invent a new concise snake_case concept ID if no curated concept applies. "
     "Make every question self-contained with task-specific constraints, four plausible options, "
     "option-specific misconception feedback, an objective rubric and a viable default resolution. "
     "Accept multiple alternatives when the stated constraints permit them. "
@@ -313,6 +323,8 @@ async def initialize_lesson(
         "plan": None,
         "resolved": {},
         "assisted": {},
+        "attempts": {},
+        "ai_explained": {},
         "contributions": {},
         "known_skills": {},
         "event_ids": [],
@@ -394,20 +406,41 @@ async def apply_lesson_action(
 
     # Allow End learning (skip) even if the lesson is currently in an error state.
     if clean_action == "skip":
+        skipped_events: list[dict[str, Any]] = []
         if isinstance(current.get("plan"), dict):
             resolved = current.setdefault("resolved", {})
+            plan_title = str(current["plan"].get("title") or "")
             for item in current["plan"].get("decisions") or []:
                 if item["id"] not in resolved:
                     resolved[item["id"]] = {
                         "resolution": item["default_resolution"],
                         "source": "ai",
                     }
+                    skipped_events.append(
+                        {
+                            "concept_id": resolve_concept_id(item.get("skill_id", ""), item.get("skill_name", "")),
+                            "skill_id": item.get("skill_id", ""),
+                            "skill_name": item.get("skill_name", ""),
+                            "decision_id": item["id"],
+                            "task_title": plan_title,
+                            "mode": current.get("mode") or "lead",
+                            "attempt": max(1, int((current.get("attempts") or {}).get(item["id"]) or 1)),
+                            "accepted": False,
+                            "attribution": ATTRIBUTION_AI,
+                            "pending_retry": False,
+                            "question": item.get("question", ""),
+                            "user_answer": "[ended learning early]",
+                            "objective": item.get("objective", ""),
+                            "feedback": "AI completed this decision after learning was ended early.",
+                        }
+                    )
         current["status"] = "released"
         current["error"] = None
         current["feedback"] = "Learning ended. Only the concepts you actively answered count as practice."
         current["revision"] = int(current.get("revision") or 1) + 1
         _record_event(current, clean_event_id)
-        return current, "released", None
+        skip_payload = {"skipped_concepts": skipped_events} if skipped_events else None
+        return current, "released", skip_payload
 
     # Guard against stale question submissions or double-clicks.
     if question_id is not None and question_id != current.get("question_id"):
@@ -474,6 +507,8 @@ async def apply_lesson_action(
 
     if kind in {"uncertainty", "clarification", "question_feedback"}:
         current.setdefault("assisted", {})[decision.id] = True
+        if kind in {"uncertainty", "clarification"}:
+            current.setdefault("ai_explained", {})[decision.id] = True
         try:
             scaf_raw = await generate_json(
                 TeachingScaffold,
@@ -495,40 +530,90 @@ async def apply_lesson_action(
         if not current["feedback"]:
             current["feedback"] = "Let's work through a smaller example before deciding."
     elif kind in {"valid_answer", "incorrect_answer"}:
-        assisted_flag = bool((current.get("assisted") or {}).get(decision.id))
-        outcome = (
-            "assisted_success"
-            if accepted and assisted_flag
-            else "independent_success"
-            if accepted
-            else "needs_practice"
+        attempts_map = current.setdefault("attempts", {})
+        attempt_num = int(attempts_map.get(decision.id) or 0) + 1
+        attempts_map[decision.id] = attempt_num
+        lesson_mode = current.get("mode") or "lead"
+        ai_explained_flag = bool((current.get("ai_explained") or {}).get(decision.id))
+        attribution = classify_attribution(
+            mode=lesson_mode,
+            accepted=accepted,
+            attempt=attempt_num,
+            ai_explained=ai_explained_flag,
         )
+        concept_id = resolve_concept_id(decision.skill_id, decision.skill_name)
+        plan_title = str((current.get("plan") or {}).get("title") or "")
+        submitted_answer = selected.text if selected is not None else clean_text
+
+        pending_retry = (not accepted) and attempt_num < 2
+        if attribution == ATTRIBUTION_SOLO:
+            outcome = "independent_success"
+            ev_score = 1.0
+            ev_hints = 0
+        elif attribution == ATTRIBUTION_ASSISTED:
+            outcome = "assisted_success"
+            ev_score = 0.75
+            ev_hints = 1
+        else:
+            outcome = "needs_practice"
+            ev_score = 0.0
+            ev_hints = 2 if attempt_num >= 2 else 1
+
         prior = (current.get("contributions") or {}).get(decision.skill_id) or {}
         components = sorted(set(list(prior.get("components") or []) + [decision.component]))
         current.setdefault("contributions", {})[decision.skill_id] = {
             "skill_id": decision.skill_id,
+            "concept_id": concept_id,
             "skill_name": decision.skill_name,
-            "mode": current.get("mode") or "lead",
+            "mode": lesson_mode,
             "components": components,
             "outcome": outcome,
-            "support": "explanation_or_retry" if (assisted_flag or not accepted) else "verification",
+            "attribution": attribution,
+            "attempt": attempt_num,
+            "support": "ai_resolved" if attribution == ATTRIBUTION_AI else ("explanation_or_retry" if attribution == ATTRIBUTION_ASSISTED else "verification"),
             "summary": decision.objective,
         }
         evidence_event = {
             "skill_id": decision.skill_id,
+            "concept_id": concept_id,
+            "skill_name": decision.skill_name,
             "decision_id": decision.id,
+            "task_title": plan_title,
+            "mode": lesson_mode,
+            "attempt": attempt_num,
             "accepted": accepted,
-            "assisted": assisted_flag,
+            "assisted": attribution != ATTRIBUTION_SOLO,
+            "attribution": attribution,
+            "pending_retry": pending_retry,
             "outcome": outcome,
-            "score": 1.0 if (accepted and not assisted_flag) else (0.75 if accepted else 0.0),
-            "hints": 1 if assisted_flag else 0,
+            "score": ev_score,
+            "hints": ev_hints,
             "note": f"teaching_{outcome}",
+            "question": decision.question,
+            "user_answer": submitted_answer,
+            "objective": decision.objective,
+            "feedback": current.get("feedback") or "",
         }
         if accepted:
             current.setdefault("resolved", {})[decision.id] = {
                 "resolution": resolution,
-                "source": "learner",
+                "source": "ai" if attribution == ATTRIBUTION_AI else "learner",
             }
+        elif attempt_num >= 2:
+            # Incorrect on 2nd try -> AI resolves with default resolution and attributes to AI.
+            current.setdefault("resolved", {})[decision.id] = {
+                "resolution": decision.default_resolution,
+                "source": "ai",
+            }
+            if current["feedback"]:
+                current["feedback"] = (
+                    f"{current['feedback']} Using Kalo's fallback decision so we can keep moving: "
+                    f"{decision.default_resolution}"
+                )
+            else:
+                current["feedback"] = (
+                    f"AI resolved this step after two attempts: {decision.default_resolution}"
+                )
         else:
             current.setdefault("assisted", {})[decision.id] = True
     else:

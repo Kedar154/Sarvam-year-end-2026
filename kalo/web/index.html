@@ -161,7 +161,30 @@
         <div id="recent-tasks-root" class="recent-tasks"></div>
       </section>
 
-      <section id="panel-skills" class="tab-panel" role="tabpanel" aria-labelledby="tab-skills" hidden>
+      <section id="panel-skills" class="tab-panel stack-lg" role="tabpanel" aria-labelledby="tab-skills" hidden>
+        <div class="card stack-md" id="knowledge-graph-card">
+          <div class="card-header skills-header">
+            <div>
+              <h2 class="card-title">Skill Knowledge Graph</h2>
+              <p class="card-subtitle">3-level concept graph (Domain &#8594; Subtopic &#8594; Concept). Node size reflects Elo; node opacity reflects confidence.</p>
+            </div>
+            <button type="button" id="refresh-graph-btn" class="btn btn-secondary btn-sm">Refresh graph</button>
+          </div>
+          <div id="graph-error" class="notice notice-danger" role="alert" hidden></div>
+          <div id="graph-summary-pills" class="meta-row"></div>
+          <div id="graph-domain-filters" class="graph-filters" role="group" aria-label="Filter knowledge graph by domain"></div>
+          <div class="graph-legend" aria-label="Graph visual legend">
+            <span class="graph-legend-item"><span class="legend-dot legend-solo"></span>Solo (You Lead, 1st try)</span>
+            <span class="graph-legend-item"><span class="legend-dot legend-assisted"></span>Assisted (Assist or 2nd try)</span>
+            <span class="graph-legend-item"><span class="legend-dot legend-ai"></span>AI (2nd try wrong / explained)</span>
+            <span class="graph-legend-item"><span class="legend-dot legend-untested"></span>Untested</span>
+            <span class="graph-legend-item hint-text">Size = Elo &middot; Opacity = Confidence</span>
+          </div>
+          <div class="graph-workspace">
+            <div id="skill-graph-canvas" class="graph-svg-wrap" aria-label="Interactive skill knowledge graph"></div>
+            <aside id="skill-graph-inspector" class="graph-inspector card-subtle stack-sm" aria-label="Selected concept details"></aside>
+          </div>
+        </div>
         <div class="card stack-md">
           <div class="card-header">
             <h2 class="card-title">Describe your past work (optional)</h2>

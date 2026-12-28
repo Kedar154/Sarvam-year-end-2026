@@ -1409,3 +1409,260 @@ a:hover {
   margin: 6px 0 0;
   padding-left: 18px;
 }
+
+/* Skill Knowledge Graph */
+.graph-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.graph-filter-btn {
+  min-height: 34px;
+  padding: 4px 11px;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: rgb(var(--w-ink));
+  background: rgb(var(--w-field));
+  border: 2px solid rgb(var(--w-ink));
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.graph-filter-btn:hover {
+  background: rgb(var(--w-sand));
+}
+
+.graph-filter-btn[aria-pressed="true"] {
+  background: rgb(var(--w-invert));
+  color: rgb(var(--w-oninvert));
+}
+
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  font-size: 0.82rem;
+  color: rgb(var(--w-text));
+  padding: 8px 12px;
+  background: rgb(var(--w-field));
+  border: 1.5px solid rgb(var(--w-line));
+  border-radius: 10px;
+}
+
+.graph-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.legend-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.5px solid rgb(var(--w-ink));
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.legend-solo {
+  background: #0fa3a3;
+}
+
+.legend-assisted {
+  background: #d99a26;
+}
+
+.legend-ai {
+  background: #c44d42;
+}
+
+.legend-untested {
+  background: #c9b896;
+  opacity: 0.45;
+}
+
+.graph-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.graph-svg-wrap {
+  width: 100%;
+  background: rgb(var(--w-paper));
+  border: 2px solid rgb(var(--w-ink));
+  border-radius: 12px;
+  overflow-x: auto;
+  padding: 8px;
+}
+
+.graph-svg {
+  display: block;
+  width: 100%;
+  min-width: 560px;
+  height: auto;
+}
+
+.graph-edge {
+  fill: none;
+  stroke: rgb(var(--w-line));
+  stroke-width: 1.75;
+}
+
+.graph-edge.is-active {
+  stroke: rgb(var(--w-muted));
+  stroke-width: 2.25;
+}
+
+.graph-node {
+  cursor: pointer;
+}
+
+.graph-node:focus {
+  outline: none;
+}
+
+.graph-node-circle {
+  stroke: rgb(var(--w-ink));
+  stroke-width: 2;
+  transition: stroke-width 0.12s ease;
+}
+
+.graph-node:hover .graph-node-circle,
+.graph-node.is-selected .graph-node-circle {
+  stroke-width: 3.5;
+}
+
+.graph-node-ring {
+  fill: none;
+  stroke: rgb(var(--w-ink));
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
+}
+
+.graph-node-label {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  fill: rgb(var(--w-ink));
+  pointer-events: none;
+}
+
+.graph-node-sub {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  fill: rgb(var(--w-muted));
+  pointer-events: none;
+}
+
+.graph-inspector {
+  background: rgb(var(--w-field));
+}
+
+.graph-inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.graph-breadcrumb {
+  margin: 0;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: rgb(var(--w-muted));
+}
+
+.graph-concept-title {
+  margin: 2px 0 0;
+  font-size: 1.15rem;
+  color: rgb(var(--w-ink));
+}
+
+.graph-metrics-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.graph-est-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.graph-text-box {
+  background: rgb(var(--w-card));
+  border: 1.5px solid rgb(var(--w-line));
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.graph-text-box h4 {
+  margin: 0 0 4px;
+  font-size: 0.86rem;
+  color: rgb(var(--w-ink));
+}
+
+.graph-text-box p {
+  margin: 0;
+  font-size: 0.88rem;
+  color: rgb(var(--w-text));
+  overflow-wrap: anywhere;
+}
+
+.graph-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.graph-log-item {
+  background: rgb(var(--w-card));
+  border: 1.5px solid rgb(var(--w-line));
+  border-radius: 10px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.graph-log-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.attr-pill-solo {
+  background: rgb(var(--w-mint));
+  color: rgb(var(--w-ink));
+}
+
+.attr-pill-assisted {
+  background: rgb(var(--w-lemon));
+  color: rgb(var(--w-ink));
+}
+
+.attr-pill-ai {
+  background: rgb(var(--w-rose));
+  color: rgb(var(--w-danger));
+}
+
+.attr-pill-untested {
+  background: rgb(var(--w-sand));
+  color: rgb(var(--w-muted));
+}
+
+@media (max-width: 600px) {
+  .graph-svg {
+    min-width: 520px;
+  }
+}

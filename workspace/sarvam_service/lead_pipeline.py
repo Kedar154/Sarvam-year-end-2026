@@ -3,11 +3,20 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from knowledge_graph import (
+    ATTRIBUTION_AI,
+    ATTRIBUTION_ASSISTED,
+    ATTRIBUTION_SOLO,
+    classify_attribution,
+    curated_catalogue_for_planner,
+    resolve_concept_id,
+)
 from sarvam_client import SarvamError
 
 
@@ -103,7 +112,9 @@ async def build_plan(provider, task: str, skills: dict) -> Plan:
                 "Decompose this developer task into 2-6 ordered design decisions covering its key concepts. "
                 "Generate a complete implementable plan through focused teaching, not coding exercises. "
                 "Every decision needs a short verbatim contiguous excerpt from the task that motivates it. Copy its spelling exactly. "
-                "Use canonical reusable snake_case skill IDs, reuse supplied catalogue IDs when appropriate. "
+                "Map each decision's skill_id to a curated Level-2 concept ID from skills.concept_graph_catalogue whenever one fits "
+                "(e.g., caching_ttl, pagination_filtering, grpo, oauth_jwt, streaming_etl, linear_regression); "
+                "reuse supplied catalogue IDs when appropriate and only invent a new concise snake_case concept ID if none fits. "
                 "Make every question self-contained with task-specific constraints, four plausible options, "
                 "option-specific misconception feedback, an objective rubric and a viable default resolution. "
                 "Accept multiple alternatives when the stated constraints permit them. No generic components/data-flow questions. "
@@ -195,13 +206,22 @@ def lead_prompt(flow: dict, user_text: str | None = None) -> str:
 async def initialize_lead(flow: dict, provider, profile: dict, catalogue: list) -> None:
     lead = {
         "version": 1, "lesson_id": str(uuid4()), "revision": 1, "question_id": str(uuid4()),
-        "status": "awaiting_response", "plan": None, "resolved": {}, "assisted": {}, "contributions": {},
+        "status": "awaiting_response", "plan": None, "resolved": {}, "assisted": {}, "attempts": {},
+        "ai_explained": {}, "contributions": {}, "concept_events": [],
         "known_skills": {}, "feedback": "", "error": None,
         "mode": "partial_assist" if flow["mode"] == "partial_assist" else "lead",
     }
     flow["lead"] = lead
     try:
-        plan = await build_plan(provider, flow["task"], {"profile": profile, "catalogue": catalogue})
+        plan = await build_plan(
+            provider,
+            flow["task"],
+            {
+                "profile": profile,
+                "catalogue": catalogue,
+                "concept_graph_catalogue": curated_catalogue_for_planner(),
+            },
+        )
         lead["plan"] = plan.model_dump()
         for d in plan.decisions:
             history = profile.get(d.skill_id, {})
@@ -229,9 +249,28 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
     d = current_decision(lead)
     if action in ("skip", "cancel"):
         if action == "skip" and lead.get("plan"):
+            plan_title = str(lead["plan"].get("title") or "")
             for item in lead["plan"]["decisions"]:
                 if item["id"] not in lead["resolved"]:
                     lead["resolved"][item["id"]] = {"resolution": item["default_resolution"], "source": "ai"}
+                    lead.setdefault("concept_events", []).append({
+                        "event_key": f"{lead['lesson_id']}:{item['id']}:skip",
+                        "concept_id": resolve_concept_id(item.get("skill_id", ""), item.get("skill_name", "")),
+                        "skill_id": item.get("skill_id", ""),
+                        "skill_name": item.get("skill_name", ""),
+                        "decision_id": item["id"],
+                        "task_title": plan_title,
+                        "mode": lead.get("mode", "lead"),
+                        "attempt": max(1, int((lead.get("attempts") or {}).get(item["id"]) or 1)),
+                        "accepted": False,
+                        "attribution": ATTRIBUTION_AI,
+                        "pending_retry": False,
+                        "question": item.get("question", ""),
+                        "user_answer": "[ended learning early]",
+                        "objective": item.get("objective", ""),
+                        "feedback": "AI completed this decision after learning was ended early.",
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                    })
         lead["status"] = "released"
         flow["stage"] = "released"
         flow["cancelled"] = action == "cancel"
@@ -268,6 +307,8 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
             raise SarvamError("The answer could not be converted into a validated decision. Please retry.")
     if kind in ("uncertainty", "clarification", "question_feedback"):
         lead["assisted"][d.id] = True
+        if kind in ("uncertainty", "clarification"):
+            lead.setdefault("ai_explained", {})[d.id] = True
         if kind in ("question_feedback", "uncertainty", "clarification"):
             revised = Scaffold.model_validate(await provider.teaching_json(Scaffold, (
                 "Explain this same decision more simply with a concrete example, addressing the user's "
@@ -280,18 +321,61 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
                     lead["plan"]["decisions"][index] = updated.model_dump()
         lead["feedback"] = lead["feedback"] or "Let's work through a smaller example before deciding."
     elif kind in ("valid_answer", "incorrect_answer"):
-        supported = lead["assisted"].get(d.id, False)
+        attempts_map = lead.setdefault("attempts", {})
+        attempt_num = int(attempts_map.get(d.id) or 0) + 1
+        attempts_map[d.id] = attempt_num
+        lead_mode = lead.get("mode", "lead")
+        ai_explained_flag = bool((lead.get("ai_explained") or {}).get(d.id))
+        attribution = classify_attribution(
+            mode=lead_mode,
+            accepted=accepted,
+            attempt=attempt_num,
+            ai_explained=ai_explained_flag,
+        )
+        concept_id = resolve_concept_id(d.skill_id, d.skill_name)
+        pending_retry = (not accepted) and attempt_num < 2
+        outcome = (
+            "independent_success"
+            if accepted and not lead["assisted"].get(d.id) and not selected
+            else ("assisted_success" if accepted else "needs_practice")
+        )
+
         prior = lead["contributions"].get(d.skill_id, {})
         lead["contributions"][d.skill_id] = {
-            "skill_id": d.skill_id, "skill_name": d.skill_name, "mode": lead.get("mode", "lead"),
+            "skill_id": d.skill_id, "concept_id": concept_id, "skill_name": d.skill_name, "mode": lead_mode,
             "components": sorted(set(prior.get("components", []) + [d.component])),
-            "outcome": "assisted_success" if accepted and supported else "independent_success" if accepted else "needs_practice",
-            "support": "explanation_or_retry" if supported or not accepted else "verification",
+            "outcome": outcome,
+            "attribution": attribution,
+            "attempt": attempt_num,
+            "support": "ai_resolved" if attribution == ATTRIBUTION_AI else ("explanation_or_retry" if attribution == ATTRIBUTION_ASSISTED else "verification"),
             "summary": d.objective, "rubric_version": "lead-v1",
             "task_id": flow.get("task_id"), "task_title": lead["plan"]["title"],
         }
+        lead.setdefault("concept_events", []).append({
+            "event_key": f"{lead['lesson_id']}:{d.id}:{attempt_num}:{lead['revision']}",
+            "concept_id": concept_id,
+            "skill_id": d.skill_id,
+            "skill_name": d.skill_name,
+            "decision_id": d.id,
+            "task_title": lead["plan"]["title"],
+            "mode": lead_mode,
+            "attempt": attempt_num,
+            "accepted": accepted,
+            "attribution": attribution,
+            "pending_retry": pending_retry,
+            "question": d.question,
+            "user_answer": selected.text if selected else text,
+            "objective": d.objective,
+            "feedback": lead.get("feedback") or "",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        })
         if accepted:
-            lead["resolved"][d.id] = {"resolution": resolution, "source": "learner"}
+            lead["resolved"][d.id] = {"resolution": resolution, "source": "ai" if attribution == ATTRIBUTION_AI else "learner"}
+        elif attempt_num >= 2:
+            lead["resolved"][d.id] = {"resolution": d.default_resolution, "source": "ai"}
+            lead["feedback"] = (
+                f"{lead['feedback']} AI resolved this step after two attempts: {d.default_resolution}".strip()
+            )
         else:
             lead["assisted"][d.id] = True
     else:

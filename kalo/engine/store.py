@@ -89,10 +89,40 @@ CREATE TABLE IF NOT EXISTS rate_limits (
     created_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS concept_nodes (
+    user_id TEXT NOT NULL,
+    concept_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    parent_id TEXT,
+    description TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, concept_id)
+);
+
+CREATE TABLE IF NOT EXISTS concept_logs (
+    id INTEGER PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    concept_id TEXT NOT NULL,
+    task_id TEXT,
+    task_title TEXT DEFAULT '',
+    decision_id TEXT DEFAULT '',
+    mode TEXT DEFAULT 'lead',
+    attempt INTEGER DEFAULT 1,
+    accepted INTEGER DEFAULT 0,
+    attribution TEXT NOT NULL,
+    pending_retry INTEGER DEFAULT 0,
+    question TEXT DEFAULT '',
+    user_answer TEXT DEFAULT '',
+    objective TEXT DEFAULT '',
+    feedback TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_evidence_user_skill ON evidence (user_id, skill, created_at);
 CREATE INDEX IF NOT EXISTS idx_tasks_user_created ON tasks (user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_task ON decisions (task_id);
 CREATE INDEX IF NOT EXISTS idx_rate_limits_lookup ON rate_limits (bucket, user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_concept_logs_lookup ON concept_logs (user_id, concept_id, created_at);
 """
 
 EXTRA_TASK_COLUMNS: dict[str, str] = {
@@ -993,5 +1023,170 @@ class Store:
                 (limit,),
             ).fetchall()
             return [dict(row) for row in rows]
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # Skill Knowledge Graph: per-concept nodes & interaction logs
+    # ------------------------------------------------------------------
+    def register_concept_node(
+        self,
+        user_id: str,
+        concept_id: str,
+        name: str,
+        *,
+        parent_id: str | None = None,
+        description: str = "",
+    ) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                "INSERT INTO concept_nodes (user_id, concept_id, name, parent_id, description, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(user_id, concept_id) DO UPDATE SET "
+                "name = COALESCE(NULLIF(excluded.name, ''), concept_nodes.name), "
+                "parent_id = COALESCE(excluded.parent_id, concept_nodes.parent_id)",
+                (user_id, concept_id, name, parent_id, description[:400], format_utc()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def get_custom_concepts(self, user_id: str) -> dict[str, dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT concept_id, name, parent_id, description, created_at FROM concept_nodes WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+            return {
+                str(r["concept_id"]): {
+                    "id": str(r["concept_id"]),
+                    "name": str(r["name"]),
+                    "parent_id": r["parent_id"],
+                    "description": str(r["description"] or ""),
+                    "created_at": str(r["created_at"]),
+                }
+                for r in rows
+            }
+        finally:
+            conn.close()
+
+    def add_concept_log(
+        self,
+        user_id: str,
+        concept_id: str,
+        *,
+        attribution: str,
+        accepted: bool,
+        mode: str = "lead",
+        attempt: int = 1,
+        pending_retry: bool = False,
+        task_id: str | None = None,
+        task_title: str = "",
+        decision_id: str = "",
+        question: str = "",
+        user_answer: str = "",
+        objective: str = "",
+        feedback: str = "",
+        created_at: str | None = None,
+    ) -> int:
+        ts = created_at or format_utc()
+        conn = self._connect()
+        try:
+            cur = conn.execute(
+                "INSERT INTO concept_logs ("
+                "user_id, concept_id, task_id, task_title, decision_id, mode, attempt, accepted, "
+                "attribution, pending_retry, question, user_answer, objective, feedback, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    user_id,
+                    concept_id,
+                    task_id,
+                    str(task_title or "")[:200],
+                    str(decision_id or "")[:100],
+                    str(mode or "lead")[:32],
+                    max(1, int(attempt)),
+                    1 if accepted else 0,
+                    str(attribution),
+                    1 if pending_retry else 0,
+                    str(question or "")[:600],
+                    str(user_answer or "")[:1000],
+                    str(objective or "")[:400],
+                    str(feedback or "")[:800],
+                    ts,
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+        finally:
+            conn.close()
+
+    def get_concept_logs(
+        self,
+        user_id: str,
+        concept_id: str | None = None,
+    ) -> dict[str, list[dict[str, Any]]]:
+        conn = self._connect()
+        try:
+            if concept_id is not None:
+                rows = conn.execute(
+                    "SELECT * FROM concept_logs WHERE user_id = ? AND concept_id = ? "
+                    "ORDER BY created_at ASC, id ASC",
+                    (user_id, concept_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM concept_logs WHERE user_id = ? ORDER BY created_at ASC, id ASC",
+                    (user_id,),
+                ).fetchall()
+        finally:
+            conn.close()
+
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            item = dict(row)
+            item["accepted"] = bool(item.get("accepted"))
+            item["pending_retry"] = bool(item.get("pending_retry"))
+            cid = str(item["concept_id"])
+            grouped.setdefault(cid, []).append(item)
+        return grouped
+
+    def replace_concept_profile_seeds(
+        self,
+        user_id: str,
+        seed_logs: list[dict[str, Any]],
+    ) -> None:
+        now = utc_now()
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM concept_logs WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM concept_nodes WHERE user_id = ?", (user_id,))
+            for item in seed_logs:
+                age_days = float(item.get("age_days", 0))
+                created_at = format_utc(now - timedelta(days=age_days))
+                conn.execute(
+                    "INSERT INTO concept_logs ("
+                    "user_id, concept_id, task_id, task_title, decision_id, mode, attempt, accepted, "
+                    "attribution, pending_retry, question, user_answer, objective, feedback, created_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
+                    (
+                        user_id,
+                        str(item["concept_id"]),
+                        item.get("task_id"),
+                        str(item.get("task_title") or "Sample profile history"),
+                        str(item.get("decision_id") or "sample"),
+                        str(item.get("mode") or "lead"),
+                        int(item.get("attempt") or 1),
+                        1 if item.get("accepted", True) else 0,
+                        str(item["attribution"]),
+                        str(item.get("question") or ""),
+                        str(item.get("user_answer") or ""),
+                        str(item.get("objective") or ""),
+                        str(item.get("feedback") or ""),
+                        created_at,
+                    ),
+                )
+            conn.commit()
         finally:
             conn.close()

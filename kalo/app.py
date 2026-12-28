@@ -526,6 +526,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def list_skills(request: Request) -> dict[str, Any]:
         return flow.list_skills(_uid(request))
 
+    @app.get("/skills/graph")
+    async def get_skill_graph(request: Request) -> dict[str, Any]:
+        return flow.get_skill_graph(_uid(request))
+
+    @app.get("/skills/graph/{concept_id}")
+    async def get_concept_detail(concept_id: str, request: Request) -> dict[str, Any]:
+        return flow.get_concept_detail(_uid(request), concept_id)
+
     @app.patch("/skills/{skill}")
     async def update_skill(skill: str, body: KeepSkillRequest, request: Request) -> dict[str, Any]:
         return flow.set_skill_keep(_uid(request), skill, body.keep)

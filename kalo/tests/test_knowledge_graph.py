@@ -1,0 +1,492 @@
+"""Tests for Kalo's 3-level Skill Knowledge Graph, per-concept logs, Elo, and attribution rules."""
+from __future__ import annotations
+
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import create_app
+from config import Settings
+from engine.knowledge_graph import (
+    ATTRIBUTION_AI,
+    ATTRIBUTION_ASSISTED,
+    ATTRIBUTION_SOLO,
+    CONCEPT_NODES,
+    DEFAULT_ELO,
+    DOMAIN_IDS,
+    build_knowledge_graph_payload,
+    classify_attribution,
+    compute_concept_metrics,
+    curated_catalogue_for_planner,
+    get_concept_path,
+    infer_parent_subtopic,
+    resolve_concept_id,
+)
+from engine.store import Store
+from engine.teaching import apply_lesson_action
+from flow import FlowService
+from sarvam.prism import TagRiskResult
+
+
+def _make_app(tmp_path: Path):
+    return create_app(
+        Settings(
+            kalo_db=str(tmp_path / "kg_api.db"),
+            runner="demo",
+            kalo_mock=True,
+            kalo_public=False,
+            sarvam_api_key="sk_test_hidden",
+            mcp_token="mcp_test_hidden",
+        )
+    )
+
+
+def _mock_tag(skill: str = "caching", prob: float = 0.92) -> TagRiskResult:
+    return TagRiskResult(
+        skill=skill,
+        tag_probability=prob,
+        top_skills=[(skill, prob), ("rest_api", 0.05), ("sql", 0.03)],
+        harm_probability=0.10,
+        prism_high_risk=False,
+        ok=True,
+        error=None,
+    )
+
+
+def _sample_lesson(mode: str = "lead", skill_id: str = "grpo", skill_name: str = "GRPO") -> dict:
+    return {
+        "lesson_id": "lesson-test-1",
+        "mode": mode,
+        "status": "awaiting_response",
+        "revision": 1,
+        "plan": {
+            "title": "Implement GRPO reward normalization",
+            "constraints": ["Unit test verifies group normalization"],
+            "assumptions": ["Rewards are scalar per completion"],
+            "decisions": [
+                {
+                    "id": "d1",
+                    "component": "Advantage Estimator",
+                    "skill_id": skill_id,
+                    "skill_name": skill_name,
+                    "requirement_excerpt": "Implement GRPO",
+                    "objective": "Normalize rewards within each sampled response group without a critic network",
+                    "context": "GRPO replaces a separate value model with group-relative baselines.",
+                    "explanation": "Subtract the group mean and divide by the group standard deviation.",
+                    "example": "For rewards [1, 3, 5], mean is 3 and centered advantages are [-2, 0, 2].",
+                    "question": "How should GRPO compute the advantage for each sampled completion?",
+                    "options": [
+                        {
+                            "id": "A",
+                            "text": "Subtract the group mean reward and normalize by the group standard deviation.",
+                            "acceptable": True,
+                            "feedback": "Correct: group-relative normalization removes the need for a value critic.",
+                        },
+                        {
+                            "id": "B",
+                            "text": "Train a separate value critic network on every batch step.",
+                            "acceptable": False,
+                            "feedback": "That describes PPO rather than GRPO; GRPO avoids a separate critic.",
+                        },
+                        {
+                            "id": "C",
+                            "text": "Use raw unnormalized rewards directly as policy gradients.",
+                            "acceptable": False,
+                            "feedback": "Unnormalized rewards cause high variance and unstable updates.",
+                        },
+                        {
+                            "id": "D",
+                            "text": "Keep only the lowest-reward completion in each group.",
+                            "acceptable": False,
+                            "feedback": "Using only the worst completion trains the policy in the wrong direction.",
+                        },
+                    ],
+                    "rubric": ["Uses group mean baseline", "Avoids value critic network"],
+                    "default_resolution": "Subtract the group mean reward and divide by group std + 1e-8.",
+                },
+                {
+                    "id": "d2",
+                    "component": "KL Penalty",
+                    "skill_id": skill_id,
+                    "skill_name": skill_name,
+                    "requirement_excerpt": "Implement GRPO",
+                    "objective": "Keep the updated policy close to the reference policy with a direct KL penalty",
+                    "context": "GRPO adds the KL divergence penalty directly into the loss objective.",
+                    "explanation": "Add beta * KL(pi_theta || pi_ref) directly to the GRPO loss.",
+                    "example": "Set beta=0.04 and compute per-token unbiased KL estimator.",
+                    "question": "Where should the KL penalty be applied in GRPO?",
+                    "options": [
+                        {"id": "A", "text": "Directly in the GRPO loss term against the reference policy.", "acceptable": True, "feedback": "Correct: GRPO applies KL directly in the loss."},
+                        {"id": "B", "text": "Omit KL regularization completely.", "acceptable": False, "feedback": "Without KL regularization the policy can drift."},
+                        {"id": "C", "text": "Apply KL only during evaluation.", "acceptable": False, "feedback": "KL must constrain training updates."},
+                        {"id": "D", "text": "Replace rewards with random noise.", "acceptable": False, "feedback": "Random rewards prevent learning."},
+                    ],
+                    "rubric": ["Applies KL penalty directly in loss"],
+                    "default_resolution": "Add unbiased KL divergence penalty directly to the GRPO loss.",
+                },
+            ],
+        },
+        "resolved": {"d2": {"resolution": "Add unbiased KL divergence penalty directly to the GRPO loss.", "source": "user"}},
+        "assisted": {},
+        "attempts": {},
+        "ai_explained": {},
+        "contributions": {},
+        "feedback": "",
+        "error": None,
+        "processed_events": [],
+    }
+
+
+def test_curated_taxonomy_is_three_levels_with_grpo_and_eight_domains():
+    assert len(DOMAIN_IDS) == 8
+    for expected in (
+        "databases",
+        "machine_learning",
+        "cybersecurity",
+        "blockchain",
+        "backend_apis",
+        "systems_concurrency",
+        "frontend_ui",
+        "devops_testing",
+    ):
+        assert expected in DOMAIN_IDS
+
+    # Every curated node respects depth <= 3 (levels 0, 1, 2)
+    assert max(node.level for node in CONCEPT_NODES.values()) == 2
+    assert "grpo" in CONCEPT_NODES
+    grpo_path = get_concept_path("grpo")
+    assert [step["id"] for step in grpo_path] == [
+        "machine_learning",
+        "reinforcement_learning",
+        "grpo",
+    ]
+    assert [step["level"] for step in grpo_path] == ["0", "1", "2"]
+
+    # Legacy flat skill IDs map cleanly to curated concepts
+    assert resolve_concept_id("caching") == "caching_ttl"
+    assert resolve_concept_id("sql") == "joins_aggregations"
+
+    # Dynamic concepts attach under closest Level-1 subtopic and never exceed depth 3
+    parent = infer_parent_subtopic("dpo_beta_tuning", "DPO Beta Tuning", "reinforcement learning preference loss")
+    assert parent == "reinforcement_learning"
+    dyn_path = get_concept_path("dpo_beta_tuning", {"dpo_beta_tuning": {"name": "DPO Beta Tuning", "parent_id": parent}})
+    assert len(dyn_path) == 3
+    assert dyn_path[0]["id"] == "machine_learning"
+    assert dyn_path[1]["id"] == "reinforcement_learning"
+    assert dyn_path[2]["id"] == "dpo_beta_tuning"
+
+    # Planner catalogue covers all 8 domains
+    catalogue = curated_catalogue_for_planner()
+    assert len(catalogue) == 8
+
+
+def test_exact_solo_assisted_ai_attribution_rules():
+    # You Lead + 1st try correct -> solo
+    assert classify_attribution(mode="lead", accepted=True, attempt=1) == ATTRIBUTION_SOLO
+    # You Lead + 2nd try correct (after hint) -> assisted
+    assert classify_attribution(mode="lead", accepted=True, attempt=2) == ATTRIBUTION_ASSISTED
+    # Assist + correct -> assisted (even on 1st try)
+    assert classify_attribution(mode="assist", accepted=True, attempt=1) == ATTRIBUTION_ASSISTED
+    assert classify_attribution(mode="partial_assist", accepted=True, attempt=1) == ATTRIBUTION_ASSISTED
+    # Incorrect on 2nd try (either mode) -> ai
+    assert classify_attribution(mode="lead", accepted=False, attempt=2) == ATTRIBUTION_AI
+    assert classify_attribution(mode="assist", accepted=False, attempt=2) == ATTRIBUTION_AI
+    # AI had to explain the concept -> ai even if eventually accepted
+    assert classify_attribution(mode="lead", accepted=True, attempt=1, ai_explained=True) == ATTRIBUTION_AI
+    assert classify_attribution(mode="assist", accepted=True, attempt=1, ai_explained=True) == ATTRIBUTION_AI
+    # Skipped -> ai
+    assert classify_attribution(mode="lead", accepted=False, attempt=1, skipped=True) == ATTRIBUTION_AI
+
+
+def test_elo_confidence_text_estimations_and_parent_rollups():
+    solo_logs = [
+        {
+            "id": 1,
+            "attribution": ATTRIBUTION_SOLO,
+            "mode": "lead",
+            "attempt": 1,
+            "objective": "Group-relative advantage normalization",
+            "user_answer": "Subtract group mean and divide by std",
+            "created_at": "2026-12-26T10:00:00+00:00",
+        },
+        {
+            "id": 2,
+            "attribution": ATTRIBUTION_SOLO,
+            "mode": "lead",
+            "attempt": 1,
+            "objective": "KL penalty placement in GRPO loss",
+            "user_answer": "Add KL directly to the loss term",
+            "created_at": "2026-12-27T10:00:00+00:00",
+        },
+    ]
+    assisted_logs = [
+        {
+            "id": 3,
+            "attribution": ATTRIBUTION_ASSISTED,
+            "mode": "assist",
+            "attempt": 1,
+            "objective": "Reward hacking mitigation",
+            "created_at": "2026-12-27T11:00:00+00:00",
+        }
+    ]
+    ai_logs = [
+        {
+            "id": 4,
+            "attribution": ATTRIBUTION_AI,
+            "mode": "lead",
+            "attempt": 2,
+            "objective": "Clipping ratio bounds",
+            "feedback": "Confused PPO critic loss with GRPO group baseline",
+            "created_at": "2026-12-27T12:00:00+00:00",
+        }
+    ]
+
+    m_solo = compute_concept_metrics(solo_logs)
+    m_assisted = compute_concept_metrics(assisted_logs)
+    m_ai = compute_concept_metrics(ai_logs)
+
+    assert m_solo["elo"] > m_assisted["elo"] > DEFAULT_ELO > m_ai["elo"]
+    assert m_solo["confidence"] > m_assisted["confidence"]
+    assert "Group-relative advantage normalization" in m_solo["what_user_knows"]
+    assert "Confused PPO critic loss" in m_ai["what_user_mistakes"]
+    assert m_solo["dominant_attribution"] == ATTRIBUTION_SOLO
+    assert m_ai["dominant_attribution"] == ATTRIBUTION_AI
+
+    graph = build_knowledge_graph_payload({"grpo": solo_logs, "ppo_policy_gradients": ai_logs})
+    by_id = {n["id"]: n for n in graph["nodes"]}
+
+    assert graph["max_depth"] == 3
+    assert by_id["grpo"]["elo"] == m_solo["elo"]
+    # Parent Level-1 subtopic and Level-0 domain roll up counts and Elo
+    rl = by_id["reinforcement_learning"]
+    ml = by_id["machine_learning"]
+    assert rl["solo_count"] == 2
+    assert rl["ai_count"] == 1
+    assert ml["solo_count"] == 2
+    assert ml["ai_count"] == 1
+    assert ml["confidence"] > 0.0
+    assert "GRPO" in rl["what_user_knows"]
+    assert "Reinforcement Learning" in ml["what_user_knows"]
+
+
+@pytest.mark.asyncio
+async def test_teaching_engine_second_try_wrong_auto_resolves_to_ai():
+    async def _fake_gen(schema, instructions, payload):
+        return {
+            "explanation": "Try thinking about normalizing within the sampled group.",
+            "example": "Subtract the mean of [1, 3, 5].",
+            "context": "GRPO removes the value critic.",
+            "question": "How does GRPO compute advantages?",
+            "options": _sample_lesson()["plan"]["decisions"][0]["options"],
+            "rubric": ["Uses group mean baseline"],
+        }
+
+    async def _fake_assess(**kwargs):
+        return {"kind": "valid_answer", "criteria": []}
+
+    # 1st wrong answer in You Lead keeps decision open with pending_retry=True
+    lesson = _sample_lesson(mode="lead")
+    updated1, status1, ev1 = await apply_lesson_action(
+        lesson,
+        task_text="Implement GRPO",
+        text="B",
+        action="answer",
+        option_id="B",
+        question_id=None,
+        revision=None,
+        event_id="evt-1",
+        generate_json=_fake_gen,
+        assess_response=_fake_assess,
+        skills_context={},
+        known_skill_ids={"grpo"},
+    )
+    assert status1 == "advanced"
+    assert ev1["accepted"] is False
+    assert ev1["pending_retry"] is True
+    assert "d1" not in updated1["resolved"]
+
+    # 2nd wrong answer auto-resolves with AI default_resolution and attribution == 'ai'
+    updated2, status2, ev2 = await apply_lesson_action(
+        updated1,
+        task_text="Implement GRPO",
+        text="C",
+        action="answer",
+        option_id="C",
+        question_id=None,
+        revision=None,
+        event_id="evt-2",
+        generate_json=_fake_gen,
+        assess_response=_fake_assess,
+        skills_context={},
+        known_skill_ids={"grpo"},
+    )
+    assert status2 == "released"
+    assert ev2["accepted"] is False
+    assert ev2["attribution"] == ATTRIBUTION_AI
+    assert ev2["pending_retry"] is False
+    assert updated2["resolved"]["d1"]["source"] == "ai"
+    assert updated2["status"] == "released"
+
+
+@pytest.mark.asyncio
+async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try_is_solo():
+    async def _fake_gen(schema, instructions, payload):
+        return {
+            "explanation": "Subtract the group mean and divide by the standard deviation.",
+            "example": "Rewards [1, 3, 5] become [-2, 0, 2] before scaling.",
+            "context": "GRPO removes the value critic.",
+            "question": "How does GRPO compute advantages?",
+            "options": _sample_lesson()["plan"]["decisions"][0]["options"],
+            "rubric": ["Uses group mean baseline"],
+        }
+
+    async def _fake_assess(**kwargs):
+        return {"kind": "valid_answer", "criteria": []}
+
+    common = dict(
+        task_text="Implement GRPO",
+        generate_json=_fake_gen,
+        assess_response=_fake_assess,
+        skills_context={},
+        known_skill_ids={"grpo"},
+        question_id=None,
+        revision=None,
+    )
+
+    # 1st try correct in You Lead -> solo
+    _, status_solo, ev_solo = await apply_lesson_action(
+        _sample_lesson(mode="lead"),
+        text="A",
+        action="answer",
+        option_id="A",
+        event_id="evt-solo",
+        **common,
+    )
+    assert status_solo == "released"
+    assert ev_solo["accepted"] is True
+    assert ev_solo["attribution"] == ATTRIBUTION_SOLO
+
+    # 1st try wrong -> 2nd try correct in You Lead -> assisted
+    lesson_after_miss, _, _ = await apply_lesson_action(
+        _sample_lesson(mode="lead"),
+        text="B",
+        action="answer",
+        option_id="B",
+        event_id="evt-miss",
+        **common,
+    )
+    _, _, ev_hit = await apply_lesson_action(
+        lesson_after_miss,
+        text="A",
+        action="answer",
+        option_id="A",
+        event_id="evt-hit",
+        **common,
+    )
+    assert ev_hit["accepted"] is True
+    assert ev_hit["attribution"] == ATTRIBUTION_ASSISTED
+
+    # 1st try correct in Assist mode -> assisted
+    _, _, ev_assist = await apply_lesson_action(
+        _sample_lesson(mode="assist"),
+        text="A",
+        action="answer",
+        option_id="A",
+        event_id="evt-assist",
+        **common,
+    )
+    assert ev_assist["accepted"] is True
+    assert ev_assist["attribution"] == ATTRIBUTION_ASSISTED
+
+    # AI explained (uncertainty) -> subsequent correct answer still counts as ai
+    lesson_after_unc, _, _ = await apply_lesson_action(
+        _sample_lesson(mode="lead"),
+        text="I don't know",
+        action="uncertainty",
+        option_id=None,
+        event_id="evt-unc",
+        **common,
+    )
+    assert lesson_after_unc["ai_explained"]["d1"] is True
+    _, _, ev_after = await apply_lesson_action(
+        lesson_after_unc,
+        text="A",
+        action="answer",
+        option_id="A",
+        event_id="evt-after",
+        **common,
+    )
+    assert ev_after["accepted"] is True
+    assert ev_after["attribution"] == ATTRIBUTION_AI
+
+
+def test_knowledge_graph_http_endpoints_and_profile_seeding(tmp_path):
+    client = TestClient(_make_app(tmp_path))
+
+    # Empty graph still returns all 8 curated domains at depth 3
+    empty = client.get("/skills/graph")
+    assert empty.status_code == 200
+    g0 = empty.json()
+    assert g0["max_depth"] == 3
+    assert len(g0["domains"]) == 8
+    assert g0["summary"]["total_interactions"] == 0
+
+    # Loading rusty_expert seeds rich multi-domain concept logs (including GRPO, caching, SQL, security)
+    prof = client.post("/profile", json={"id": "rusty_expert"})
+    assert prof.status_code == 200
+
+    g1 = client.get("/skills/graph").json()
+    assert g1["summary"]["active_concepts"] >= 4
+    assert g1["summary"]["solo_count"] > 0
+
+    # Concept detail endpoint returns full breadcrumb + concept interaction log
+    detail = client.get("/skills/graph/caching_ttl")
+    assert detail.status_code == 200
+    body = detail.json()
+    d = body["concept"]
+    assert d["id"] == "caching_ttl"
+    assert [step["id"] for step in d["path"]] == ["databases", "indexing_storage", "caching_ttl"]
+    assert d["solo_count"] >= 2
+    assert d["elo"] > DEFAULT_ELO
+    assert len(body["logs"]) >= 2
+
+    # Curated GRPO path exists and is also seeded cleanly under beginner
+    grpo = client.get("/skills/graph/grpo").json()["concept"]
+    assert [step["id"] for step in grpo["path"]] == ["machine_learning", "reinforcement_learning", "grpo"]
+    assert grpo["dominant_attribution"] == "untested"
+
+    # Unknown concept returns 404
+    assert client.get("/skills/graph/not_a_real_concept_xyz").status_code == 404
+
+
+def test_flow_persists_concept_logs_and_updates_graph_in_sqlite(tmp_path):
+    store = Store(str(tmp_path / "flow_kg.db"))
+    cfg = Settings(kalo_db=str(tmp_path / "flow_kg.db"), runner="demo", kalo_mock=True)
+    flow = FlowService(store, cfg)
+
+    store.add_concept_log(
+        user_id="u1",
+        concept_id="grpo",
+        task_id="task-1",
+        task_title="Train reasoning policy with GRPO",
+        mode="lead",
+        attempt=1,
+        accepted=True,
+        attribution=ATTRIBUTION_SOLO,
+        question="How does GRPO compute advantages?",
+        user_answer="Normalize rewards relative to group mean and std",
+        objective="Group-relative reward normalization",
+        feedback="Accurate group baseline explanation.",
+    )
+    graph = flow.get_skill_graph("u1")
+    nodes = {n["id"]: n for n in graph["nodes"]}
+    assert nodes["grpo"]["solo_count"] == 1
+    assert nodes["grpo"]["elo"] > DEFAULT_ELO
+    assert nodes["reinforcement_learning"]["solo_count"] == 1
+    assert nodes["machine_learning"]["solo_count"] == 1
+
+    # Other users stay isolated
+    other_graph = flow.get_skill_graph("u2")
+    assert other_graph["summary"]["total_interactions"] == 0
