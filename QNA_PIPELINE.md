@@ -1,6 +1,6 @@
 # QnA pipeline and UI changes
 
-This branch preserves the standalone Kalo application on main and adds the local Classroom integration developed on December 27.
+The repository preserves the standalone Kalo application, including RU's main-branch fixes and BJ's audit fixes, alongside the Classroom integration developed on December 27. These are separate application stacks; fixes in `kalo/` do not automatically change the teaching proxy in `sarvam_service/`.
 
 - `workspace/`: Loka UI, Classroom, Experience, task form, Kalo branding, teaching runtime guards and session fix. Upstream base: godofwar1007/loka at da98a182c2186c2a98689ae76e53937e563e2a2f. Its license is preserved in workspace/LICENSE.
 - `sarvam_service/`: Python intake, task-driven QnA plans, Sarvam 105B generation, Prism assessment, existing Saaras transcription and backend task handoff.
@@ -22,11 +22,11 @@ python -m venv .venv
 
 The frontend in workspace/frontend uses API_URL=http://127.0.0.1:8081. Existing local databases and runtime settings are intentionally not distributed.
 
-## Validation
+## Historical validation before reconciliation
 
 - Python service: 93 tests passed after the chat-to-task handoff fix.
 - Frontend: 1,030 tests passed; TypeScript passed before the final backend-only handoff fix.
 - Live teaching: regression and CSV-import journeys reached their final plans and task handoffs. The MNIST chat handoff was recovered and assigned to Priya.
 - Native microphone capture was not exercised. General task generation was exercised on multiple topics, not validated for every possible task.
 
-No remote main branch was replaced; all additions are isolated to QnA.
+The reconciliation preserves the QnA implementation and its history. See [MERGE_RECONCILIATION.md](MERGE_RECONCILIATION.md) for current merge checks. Teaching acceptance testing after the merge is left to the maintainer.

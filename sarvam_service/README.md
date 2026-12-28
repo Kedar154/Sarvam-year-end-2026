@@ -1,6 +1,6 @@
 # Loka x Sarvam Python Layer (Directly on Top of Rust)
 
-A self-contained Python FastAPI layer that sits **directly on top of Loka's existing Rust backend** — **zero edits to Rust and zero edits to Next.js/frontend**.
+A Python FastAPI layer that sits on top of the Rust backend in `workspace/`. The repository includes the Classroom frontend and Rust runtime changes used by this integration. See [QNA_PIPELINE.md](../QNA_PIPELINE.md) for the current teaching flow; the Prism-only diagrams and live results below describe earlier checks.
 
 ## Architecture
 
@@ -19,18 +19,9 @@ Python Layer — sarvam_service (:8081)
 Loka Existing Rust Backend (PORT=8082, untouched!)
 ```
 
-## How to Commit to Your GitHub Branch
+## Repository layout
 
-1. Copy this entire `sarvam_service/` folder into the root of your `loka` repo (next to `api/`, `frontend/`, `agent/`).
-2. `.gitignore` inside `sarvam_service/` automatically excludes `.env`, `.venv/`, `__pycache__/`, `.pytest_cache/`, and local `data/skills.json` so secrets and virtualenvs are **never** pushed.
-3. Commit and push to your branch:
-   ```bash
-   git checkout <your-branch-name>
-   git add sarvam_service
-   git status   # double-check that .env and .venv are NOT listed!
-   git commit -m "Add Python Sarvam Prism teaching layer and Saaras v4 STT over Rust API"
-   git push origin <your-branch-name>
-   ```
+`sarvam_service/` and `workspace/` are sibling directories. Run the commands below from the repository root. Keep API credentials in the local `.env` file. The standalone application in `kalo/` uses a separate environment and does not need to run for Classroom.
 
 ## How to Run & Check Integration
 
@@ -40,13 +31,15 @@ Copy `sarvam_service/.env.example` to `sarvam_service/.env` and paste your real 
 ### 2. Start Loka's existing Rust backend on port `8082`
 ```bash
 # macOS / Linux
+cd workspace
 PORT=8082 cargo run -p loka-api
 
 # Windows PowerShell
+cd workspace
 $env:PORT=8082; cargo run -p loka-api
 ```
 
-### 3. Start the Python layer on port `8081`
+### 3. Start the Python layer on port `8081` from the repository root in another terminal
 ```bash
 # macOS / Linux
 bash sarvam_service/run.sh
@@ -55,7 +48,11 @@ bash sarvam_service/run.sh
 powershell -ExecutionPolicy Bypass -File sarvam_service\run.ps1
 ```
 
-### 4. Verify Integration (1 Command)
+### 4. Start the frontend
+
+In another terminal, run `npm ci` and `npm run dev` from `workspace/frontend/`. Set `API_URL=http://127.0.0.1:8081` in that frontend's local `.env.local`. The Rust API also requires its database and app session setup from [workspace/CONTRIBUTING.md](../workspace/CONTRIBUTING.md).
+
+### 5. Verify integration
 In a new terminal inside `sarvam_service/`:
 ```bash
 # Offline unit tests (no API key needed)
