@@ -274,6 +274,49 @@ def test_exposure_gives_zero_elo_gain_and_requires_fresh_question():
     assert "[E1]" in m["what_user_knows"]
     assert "fresh unaided question" in m["what_user_knows"].lower()
 
+    # Adding a hint-assisted answer afterwards STILL must NOT clear needs_fresh_question when solo_count == 0
+    exposure_then_hint = exposure_only + [
+        {
+            "id": 2,
+            "task_id": "t-hint-2",
+            "task_title": "Second GRPO task",
+            "decision_id": "d2",
+            "mode": "lead",
+            "attempt": 2,
+            "accepted": True,
+            "assistance_level": ASSISTANCE_HINT,
+            "attribution": ATTRIBUTION_ASSISTED,
+            "objective": "KL regularization in GRPO",
+            "user_answer": "Add KL divergence directly to the policy loss",
+            "created_at": "2026-12-27T11:00:00+00:00",
+        }
+    ]
+    m_hint = compute_concept_metrics(exposure_then_hint)
+    assert m_hint["solo_count"] == 0
+    assert m_hint["assisted_count"] == 1
+    assert m_hint["needs_fresh_question"] is True
+
+    # Only an independent solo success clears needs_fresh_question
+    then_solo = exposure_then_hint + [
+        {
+            "id": 3,
+            "task_id": "t-solo-3",
+            "task_title": "Third GRPO task",
+            "decision_id": "d3",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "assistance_level": ASSISTANCE_NONE,
+            "attribution": ATTRIBUTION_SOLO,
+            "objective": "Group-relative advantage estimation",
+            "user_answer": "Center each completion reward by the group mean and divide by std",
+            "created_at": "2026-12-27T12:00:00+00:00",
+        }
+    ]
+    m_solo = compute_concept_metrics(then_solo)
+    assert m_solo["solo_count"] == 1
+    assert m_solo["needs_fresh_question"] is False
+
 
 def test_confidence_and_counts_resist_100x_identical_replay_and_parent_union_tasks():
     repeated_100 = [

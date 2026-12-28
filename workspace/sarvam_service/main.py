@@ -33,7 +33,14 @@ from task_intake import extract_chat_intake, intake_request, is_task_request, mi
 from skill_store import SkillStore
 from teaching_engine import TeachingEngine, heuristic_skill_score_from_text
 from teaching_flow import TeachingFlowStore, classroom_discussion, classroom_task, intake_details_turn, needs_scaffolding, scaffold_turn, teaching_turn
-from lead_pipeline import Submission, initialize_lead, lead_prompt, public_lead, respond as respond_to_lead
+from lead_pipeline import (
+    Submission,
+    initialize_lead,
+    lead_prompt,
+    public_lead,
+    respond as respond_to_lead,
+    synthesize_concept_assessment,
+)
 from task_brief import implementation_brief
 
 MAX_AUDIO_BYTES = 16 * 1024 * 1024
@@ -909,6 +916,30 @@ def create_app(
         flow["receipt"] = receipt
         data = {"fingerprint": fingerprint, "receipt": receipt, "stage": flow["stage"]}
         flows.save(scope, flow, event_id=event_id, event_data=data)
+        if not flow.get("test_run") and flow.get("lead") and flow["lead"].get("concept_events"):
+            last_ev = flow["lead"]["concept_events"][-1]
+            cid = str(last_ev.get("concept_id") or last_ev.get("skill_id") or "")
+            if cid:
+                detail = flows.concept_detail(flow["user_id"], cid)
+                if detail:
+                    node = detail["concept"]
+                    log_count = len(detail["logs"])
+                    existing = flows.get_concept_summaries(flow["user_id"]).get(node["id"])
+                    if not existing or int(existing.get("log_count") or 0) != log_count:
+                        synth = await synthesize_concept_assessment(
+                            sarvam,
+                            concept_name=node["name"],
+                            metrics=node,
+                        )
+                        if synth:
+                            flows.save_concept_summary(
+                                flow["user_id"],
+                                node["id"],
+                                log_count=log_count,
+                                what_user_knows=synth["what_user_knows"],
+                                what_user_mistakes=synth["what_user_mistakes"],
+                                source=synth["source"],
+                            )
         if flow["stage"] == "released":
             await _release_intake_task(request, flow, scope)
         return JSONResponse(status_code=201, content=receipt, headers={"X-Sarvam-Teaching-Stage": flow["stage"], "X-Sarvam-Teaching-Mode": flow["mode"]})

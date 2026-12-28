@@ -8,6 +8,7 @@ import httpx
 
 from knowledge_graph import (
     ASSISTANCE_EXPLANATION,
+    ASSISTANCE_HINT,
     ASSISTANCE_NONE,
     ATTRIBUTION_AI,
     ATTRIBUTION_ASSISTED,
@@ -19,6 +20,7 @@ from knowledge_graph import (
     compute_concept_metrics,
     get_concept_path,
 )
+from lead_pipeline import synthesize_concept_assessment
 from test_lead_pipeline import PATH, TASK, Provider, TaskBackend, answer, ask, state, task_payload
 from test_service import make_test_client
 
@@ -50,6 +52,11 @@ def test_sarvam_service_knowledge_graph_exposure_then_fresh_question_solo(tmp_pa
         assert graph["summary"]["exposure_count"] == 3
         assert graph["summary"]["distinct_tasks"] == 1
         assert graph["summary"]["average_elo"] == DEFAULT_ELO
+
+        # Learning history MUST agree 100% with the graph: learning_exposure (NOT assisted_success!)
+        history1 = client.get("/api/sarvam/learning/history").json()
+        assert all(c["outcome"] == "learning_exposure" for c in history1["contributions"])
+        assert all(s["learning_exposures"] == 1 and s["assisted_successes"] == 0 for s in history1["skills"].values())
 
         # Concept detail confirms learning exposure, zero Elo gain, and needs_fresh_question=True
         detail = client.get("/api/sarvam/skills/graph/learner-one/validation").json()
@@ -92,6 +99,11 @@ def test_sarvam_service_knowledge_graph_exposure_then_fresh_question_solo(tmp_pa
         assert detail2["concept"]["solo_count"] == 1
         assert detail2["concept"]["elo"] > DEFAULT_ELO
         assert detail2["concept"]["needs_fresh_question"] is False
+
+        # Learning history for Task 2 also reflects independent_success consistently
+        history2 = client.get("/api/sarvam/learning/history").json()
+        assert any(c["outcome"] == "independent_success" for c in history2["contributions"])
+        assert all(s["independent_successes"] == 1 for s in history2["skills"].values())
 
         # Curated GRPO path exists even before practice
         grpo = client.get("/api/sarvam/skills/graph/learner-one/grpo").json()["concept"]
@@ -182,6 +194,125 @@ def test_sarvam_service_duplicate_100x_and_parent_task_union():
     assert by_id["reinforcement_learning"]["distinct_tasks"] == 1
     assert by_id["machine_learning"]["distinct_tasks"] == 1
     assert graph["summary"]["distinct_tasks"] == 1
+
+    # Hint-assisted answer with 0 solo successes MUST NOT clear needs_fresh_question
+    hint_only = [
+        {
+            "id": 1,
+            "task_id": "t1",
+            "decision_id": "d1",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "assistance_level": ASSISTANCE_EXPLANATION,
+            "attribution": ATTRIBUTION_EXPOSURE,
+            "user_answer": "Use group baseline",
+            "created_at": "2026-12-27T10:00:00+00:00",
+        },
+        {
+            "id": 2,
+            "task_id": "t2",
+            "decision_id": "d2",
+            "mode": "lead",
+            "attempt": 2,
+            "accepted": True,
+            "assistance_level": ASSISTANCE_HINT,
+            "attribution": ATTRIBUTION_ASSISTED,
+            "user_answer": "Normalize by group std after retry hint",
+            "created_at": "2026-12-27T11:00:00+00:00",
+        },
+    ]
+    m_hint = compute_concept_metrics(hint_only)
+    assert m_hint["solo_count"] == 0
+    assert m_hint["assisted_count"] == 1
+    assert m_hint["needs_fresh_question"] is True
+
+
+def test_sarvam_service_model_written_concept_synthesis_and_guardrails(tmp_path):
+    import asyncio
+
+    class SynthProvider:
+        def __init__(self, payload):
+            self.payload = payload
+
+        async def teaching_json(self, contract, instructions, data):
+            assert contract.__name__ == "ConceptSynthesis"
+            return self.payload
+
+    exposure_metrics = compute_concept_metrics([
+        {
+            "id": 1,
+            "task_id": "t1",
+            "decision_id": "d1",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "assistance_level": ASSISTANCE_EXPLANATION,
+            "attribution": ATTRIBUTION_EXPOSURE,
+            "objective": "Validate rows before durable writes",
+            "user_answer": "Validate each CSV row before committing and report invalid rows",
+            "created_at": "2026-12-27T10:00:00+00:00",
+        }
+    ])
+
+    # Guardrail: rejects ungrounded synthesis that falsely claims "independent mastery" when solo == 0
+    inflated = asyncio.run(
+        synthesize_concept_assessment(
+            SynthProvider({
+                "what_user_knows": "User has achieved independent mastery of validation [E1].",
+                "what_user_mistakes": "No mistakes observed [E1].",
+            }),
+            concept_name="Validation",
+            metrics=exposure_metrics,
+        )
+    )
+    assert inflated is None
+
+    # Guardrail: rejects synthesis without [E#] citations
+    uncited = asyncio.run(
+        synthesize_concept_assessment(
+            SynthProvider({
+                "what_user_knows": "User saw an explanation of validation and answered correctly.",
+                "what_user_mistakes": "No errors logged yet.",
+            }),
+            concept_name="Validation",
+            metrics=exposure_metrics,
+        )
+    )
+    assert uncited is None
+
+    # Valid evidence-linked model synthesis is accepted and merged into the graph payload
+    valid = asyncio.run(
+        synthesize_concept_assessment(
+            SynthProvider({
+                "what_user_knows": "Following the upfront explanation, the user correctly applied pre-write validation [E1], though a fresh unaided question is still needed for mastery.",
+                "what_user_mistakes": "No incorrect answers recorded yet; independent recall has not been tested [E1].",
+            }),
+            concept_name="Validation",
+            metrics=exposure_metrics,
+        )
+    )
+    assert valid is not None
+    assert valid["source"] == "sarvam_105b"
+    graph = build_knowledge_graph_payload(
+        {"validation": [{
+            "id": 1,
+            "task_id": "t1",
+            "decision_id": "d1",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "assistance_level": ASSISTANCE_EXPLANATION,
+            "attribution": ATTRIBUTION_EXPOSURE,
+            "objective": "Validate rows before durable writes",
+            "user_answer": "Validate each CSV row before committing and report invalid rows",
+            "created_at": "2026-12-27T10:00:00+00:00",
+        }]},
+        synthesized_summaries={"validation": {**valid, "log_count": 1}},
+    )
+    node = next(n for n in graph["nodes"] if n["id"] == "validation")
+    assert node["assessment"]["source"] == "sarvam_105b"
+    assert "correctly applied pre-write validation [E1]" in node["what_user_knows"]
 
 
 def test_sarvam_service_attribution_matrix():

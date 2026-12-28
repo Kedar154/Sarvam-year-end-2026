@@ -107,6 +107,65 @@ class Scaffold(Contract):
     rubric: list[str] = Field(min_length=1, max_length=4)
 
 
+class ConceptSynthesis(Contract):
+    what_user_knows: str = Field(min_length=20, max_length=900)
+    what_user_mistakes: str = Field(min_length=15, max_length=900)
+
+
+async def synthesize_concept_assessment(
+    provider,
+    *,
+    concept_name: str,
+    metrics: dict,
+) -> dict | None:
+    """Use Sarvam 105B to synthesise an evidence-linked assessment grounded strictly in [E#] refs.
+
+    Fails soft (returns None) on model error, missing citations, or inflated mastery claims.
+    """
+    assessment = metrics.get("assessment") or {}
+    refs = assessment.get("evidence_refs") or []
+    if not refs or not hasattr(provider, "teaching_json"):
+        return None
+    valid_tags = {f"[{r['ref']}]" for r in refs if r.get("ref")}
+    try:
+        raw = await provider.teaching_json(
+            ConceptSynthesis,
+            (
+                "Synthesise a concise, evidence-linked assessment of what this developer understands and where "
+                "they struggle on this single concept, based ONLY on the supplied evidence_refs. "
+                "Cite supporting attempt IDs like [E1] or [E2] directly in your prose. "
+                "Distinguish independent mastery (solo), hint-assisted success (assisted), learning exposure after "
+                "an explanation (exposure: NEVER claim independent mastery from exposure alone), and unresolved vs "
+                "resolved mistakes. Keep both fields factual, concise (1-3 sentences), and free of fluff."
+            ),
+            {
+                "concept": concept_name,
+                "counts": {
+                    "solo": metrics.get("solo_count", 0),
+                    "assisted": metrics.get("assisted_count", 0),
+                    "exposure": metrics.get("exposure_count", 0),
+                    "ai": metrics.get("ai_count", 0),
+                    "distinct_tasks": metrics.get("distinct_tasks", 0),
+                    "needs_fresh_question": bool(metrics.get("needs_fresh_question")),
+                },
+                "evidence_refs": refs[-8:],
+            },
+        )
+        synth = ConceptSynthesis.model_validate(raw)
+        combined = f"{synth.what_user_knows} {synth.what_user_mistakes}"
+        if valid_tags and not any(tag in combined for tag in valid_tags):
+            return None
+        if int(metrics.get("solo_count") or 0) == 0 and re.search(r"\bindependent mastery\b", synth.what_user_knows, re.I):
+            return None
+        return {
+            "what_user_knows": synth.what_user_knows.strip(),
+            "what_user_mistakes": synth.what_user_mistakes.strip(),
+            "source": "sarvam_105b",
+        }
+    except Exception:
+        return None
+
+
 async def build_plan(provider, task: str, skills: dict) -> Plan:
     problems = []
     proposal = None
@@ -375,11 +434,14 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
         )
         concept_id = resolve_concept_id(d.skill_id, d.skill_name)
         pending_retry = (not accepted) and attempt_num < 2
-        outcome = (
-            "independent_success"
-            if accepted and not lead["assisted"].get(d.id) and not selected
-            else ("assisted_success" if accepted else "needs_practice")
-        )
+        if attribution == ATTRIBUTION_SOLO:
+            outcome = "independent_success"
+        elif attribution == ATTRIBUTION_ASSISTED:
+            outcome = "assisted_success"
+        elif attribution == ATTRIBUTION_EXPOSURE:
+            outcome = "learning_exposure"
+        else:
+            outcome = "needs_practice"
 
         prior = lead["contributions"].get(d.skill_id, {})
         lead["contributions"][d.skill_id] = {

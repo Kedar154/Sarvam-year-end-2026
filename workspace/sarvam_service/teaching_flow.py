@@ -41,6 +41,13 @@ class TeachingFlowStore:
             cols = {row[1] for row in db.execute("PRAGMA table_info(concept_logs)").fetchall()}
             if "assistance_level" not in cols:
                 db.execute("ALTER TABLE concept_logs ADD COLUMN assistance_level TEXT DEFAULT 'none'")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS concept_summaries ("
+                "user_id TEXT NOT NULL, concept_id TEXT NOT NULL, log_count INTEGER NOT NULL, "
+                "what_user_knows TEXT NOT NULL, what_user_mistakes TEXT NOT NULL, "
+                "source TEXT NOT NULL, updated_at TEXT NOT NULL, "
+                "PRIMARY KEY(user_id, concept_id))"
+            )
             db.execute("CREATE INDEX IF NOT EXISTS idx_ws_concept_logs ON concept_logs (user_id, concept_id, created_at)")
         path.chmod(0o600)
 
@@ -146,10 +153,24 @@ class TeachingFlowStore:
         with self.connect() as db:
             rows = db.execute("SELECT skill_id, data FROM lead_contributions WHERE user_id=?", (user_id,)).fetchall()
         for skill_id, raw in rows:
-            item = summary.setdefault(skill_id, {"tasks_practiced": 0, "independent_successes": 0, "assisted_successes": 0, "needs_practice": 0})
+            item = summary.setdefault(
+                skill_id,
+                {
+                    "tasks_practiced": 0,
+                    "independent_successes": 0,
+                    "assisted_successes": 0,
+                    "learning_exposures": 0,
+                    "needs_practice": 0,
+                },
+            )
             item["tasks_practiced"] += 1
             outcome = json.loads(raw)["outcome"]
-            key = {"independent_success": "independent_successes", "assisted_success": "assisted_successes", "needs_practice": "needs_practice"}[outcome]
+            key = {
+                "independent_success": "independent_successes",
+                "assisted_success": "assisted_successes",
+                "learning_exposure": "learning_exposures",
+                "needs_practice": "needs_practice",
+            }.get(outcome, "needs_practice")
             item[key] += 1
         return summary
 
@@ -192,10 +213,51 @@ class TeachingFlowStore:
             for r in rows
         }
 
+    def save_concept_summary(
+        self,
+        user_id: str,
+        concept_id: str,
+        *,
+        log_count: int,
+        what_user_knows: str,
+        what_user_mistakes: str,
+        source: str = "sarvam_105b",
+    ) -> None:
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO concept_summaries "
+                "(user_id, concept_id, log_count, what_user_knows, what_user_mistakes, source, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(user_id, concept_id) DO UPDATE SET "
+                "log_count = excluded.log_count, what_user_knows = excluded.what_user_knows, "
+                "what_user_mistakes = excluded.what_user_mistakes, source = excluded.source, "
+                "updated_at = excluded.updated_at",
+                (
+                    user_id,
+                    resolve_concept_id(concept_id),
+                    int(log_count),
+                    what_user_knows[:900],
+                    what_user_mistakes[:900],
+                    str(source)[:40],
+                    datetime.now(timezone.utc).isoformat(),
+                ),
+            )
+
+    def get_concept_summaries(self, user_id: str) -> dict[str, dict]:
+        with self.connect() as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute(
+                "SELECT concept_id, log_count, what_user_knows, what_user_mistakes, source, updated_at "
+                "FROM concept_summaries WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        return {str(r["concept_id"]): dict(r) for r in rows}
+
     def knowledge_graph(self, user_id: str) -> dict:
         return build_knowledge_graph_payload(
             self.get_concept_logs(user_id),
             self.get_custom_concepts(user_id),
+            self.get_concept_summaries(user_id),
         )
 
     def concept_detail(self, user_id: str, concept_id: str) -> dict | None:

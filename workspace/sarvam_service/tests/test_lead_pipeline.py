@@ -121,9 +121,10 @@ def test_plan_decisions_control_release_and_task_history(tmp_path):
         assert backend.assignments == [root["id"]]
         history = client.get("/api/sarvam/learning/history").json()
         assert len(history["contributions"]) == 3
-        assert all(c["outcome"] == "assisted_success" for c in history["contributions"])
+        assert all(c["outcome"] == "learning_exposure" for c in history["contributions"])
         assert all("answer" not in c and "evidence_excerpt" not in c for c in history["contributions"])
         assert all(s["tasks_practiced"] == 1 for s in history["skills"].values())
+        assert all(s["learning_exposures"] == 1 for s in history["skills"].values())
 
 
 def test_wrong_answer_uncertainty_and_clarification_do_not_release(tmp_path):

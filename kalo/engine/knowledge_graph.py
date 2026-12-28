@@ -1272,7 +1272,9 @@ def _compute_concept_metrics_with_tasks(logs: list[dict[str, Any]]) -> tuple[dic
             elo = max(float(MIN_ELO), min(float(MAX_ELO), elo + k_factor * (actual - exp)))
             numeric_outcomes.append(actual)
             task_evidence_weights[task_key] = min(1.35, task_evidence_weights.get(task_key, 0.0) + (0.85 if task_key not in task_evidence_weights else 0.20))
-            needs_fresh_question = False
+            # A hint-assisted answer NEVER clears needs_fresh_question when independent mastery (solo) is still absent.
+            if solo_count == 0:
+                needs_fresh_question = True
 
             via = "after a retry hint" if attempt_num >= 2 else "with structured guidance"
             claim_detail = (
@@ -1288,6 +1290,7 @@ def _compute_concept_metrics_with_tasks(logs: list[dict[str, Any]]) -> tuple[dic
                         {
                             "from_ref": g["ref"],
                             "resolved_by": ref_id,
+                            "resolved_by_level": "hint",
                             "summary": f"{g['summary']} [{g['ref']}] -> corrected with hint in [{ref_id}]",
                         }
                     )
@@ -1441,6 +1444,7 @@ def _compute_concept_metrics_with_tasks(logs: list[dict[str, Any]]) -> tuple[dic
 
     assessment = {
         "status": status_label,
+        "source": "deterministic",
         "needs_fresh_question": needs_fresh_question,
         "mastery_claims": mastery_claims[-5:],
         "active_gaps": open_gaps[-4:],
@@ -1495,9 +1499,11 @@ def _format_summary_text(items: list[str], *, empty: str, prefix: str) -> str:
 def build_knowledge_graph_payload(
     concept_logs_by_id: dict[str, list[dict[str, Any]]],
     custom_concepts: dict[str, dict[str, Any]] | None = None,
+    synthesized_summaries: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build the full 3-level Knowledge Graph JSON payload (nodes, edges, hierarchy, rollups)."""
     custom_map = custom_concepts or {}
+    synth_map = synthesized_summaries or {}
 
     logs_by_node: dict[str, list[dict[str, Any]]] = {}
     for raw_cid, entries in (concept_logs_by_id or {}).items():
@@ -1539,6 +1545,17 @@ def build_knowledge_graph_payload(
             continue
         logs = logs_by_node.get(nid, [])
         metrics, leaf_task_keys = _compute_concept_metrics_with_tasks(logs)
+        cached_synth = synth_map.get(nid)
+        if (
+            cached_synth
+            and int(cached_synth.get("log_count") or 0) == len(logs)
+            and len(logs) > 0
+            and str(cached_synth.get("what_user_knows") or "").strip()
+            and str(cached_synth.get("what_user_mistakes") or "").strip()
+        ):
+            metrics["what_user_knows"] = str(cached_synth["what_user_knows"]).strip()
+            metrics["what_user_mistakes"] = str(cached_synth["what_user_mistakes"]).strip()
+            metrics["assessment"]["source"] = str(cached_synth.get("source") or "sarvam_105b")
         task_keys_by_node[nid] = leaf_task_keys
         node_payloads[nid] = {
             "id": ndef.id,
