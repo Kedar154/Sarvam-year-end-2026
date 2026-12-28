@@ -230,6 +230,7 @@ def test_sarvam_service_duplicate_100x_and_parent_task_union():
 
 def test_sarvam_service_model_written_concept_synthesis_and_guardrails(tmp_path):
     import asyncio
+    from lead_pipeline import _has_unsupported_independence_wording
 
     class SynthProvider:
         def __init__(self, payload):
@@ -239,28 +240,38 @@ def test_sarvam_service_model_written_concept_synthesis_and_guardrails(tmp_path)
             assert contract.__name__ == "ConceptSynthesis"
             return self.payload
 
-    exposure_metrics = compute_concept_metrics([
-        {
-            "id": 1,
-            "task_id": "t1",
-            "decision_id": "d1",
-            "mode": "lead",
-            "attempt": 1,
-            "accepted": True,
-            "assistance_level": ASSISTANCE_EXPLANATION,
-            "attribution": ATTRIBUTION_EXPOSURE,
-            "objective": "Validate rows before durable writes",
-            "user_answer": "Validate each CSV row before committing and report invalid rows",
-            "created_at": "2026-12-27T10:00:00+00:00",
-        }
-    ])
+    # Stage 1 direct-negation wording checks:
+    # - Reported bypass ("no mistakes" must NOT excuse "Independently understands") -> REJECTED (True)
+    assert _has_unsupported_independence_wording("Independently understands validation with no mistakes.") is True
+    assert _has_unsupported_independence_wording("Unaided understanding demonstrated with no errors.") is True
+    assert _has_unsupported_independence_wording("Solved on their own with zero mistakes.") is True
+    # - Valid negative/requirement statements where negation directly applies to independence -> ACCEPTED (False)
+    assert _has_unsupported_independence_wording("Independent understanding has not been demonstrated yet.") is False
+    assert _has_unsupported_independence_wording("No independent mastery has been verified.") is False
+    assert _has_unsupported_independence_wording("Requires a fresh unaided question before mastery credit.") is False
 
-    # Guardrail 1: rejects nonexistent citation [E999] even when another sentence contains a valid [E1]
+    exposure_log = {
+        "id": 1,
+        "task_id": "t1",
+        "decision_id": "d1",
+        "mode": "lead",
+        "attempt": 1,
+        "accepted": True,
+        "assistance_level": ASSISTANCE_EXPLANATION,
+        "attribution": ATTRIBUTION_EXPOSURE,
+        "objective": "Validate rows before durable writes",
+        "user_answer": "Validate each CSV row before committing and report invalid rows",
+        "created_at": "2026-12-27T10:00:00+00:00",
+    }
+    exposure_metrics = compute_concept_metrics([exposure_log])
+
+    # Guardrail 1: rejects nonexistent citation E999 even alongside valid E1
     hallucinated_ref = asyncio.run(
         synthesize_concept_assessment(
             SynthProvider({
-                "what_user_knows": "Applied validation after explanation [E1]. Also showed unaided understanding [E999].",
-                "what_user_mistakes": "No errors logged yet [E1].",
+                "claims": [
+                    {"observation": "Applied validation after explanation.", "category": "exposure", "evidence_ids": ["E1", "E999"]},
+                ]
             }),
             concept_name="Validation",
             metrics=exposure_metrics,
@@ -268,39 +279,35 @@ def test_sarvam_service_model_written_concept_synthesis_and_guardrails(tmp_path)
     )
     assert hallucinated_ref is None
 
-    # Guardrail 2: rejects unsupported "unaided understanding" / "independent mastery" when solo == 0 (even with valid [E1])
-    for bad_claim in (
-        "User has achieved independent mastery of validation [E1].",
-        "User demonstrated unaided understanding of pre-write validation [E1].",
-        "User solved pre-write validation on their own [E1].",
-        "User applied validation cleanly without help [E1].",
-    ):
-        inflated = asyncio.run(
-            synthesize_concept_assessment(
-                SynthProvider({
-                    "what_user_knows": bad_claim,
-                    "what_user_mistakes": "No mistakes observed [E1].",
-                }),
-                concept_name="Validation",
-                metrics=exposure_metrics,
-            )
-        )
-        assert inflated is None, f"Should have rejected inflated claim: {bad_claim}"
-
-    # Guardrail 3: rejects uncited sentences in what_user_knows even if what_user_mistakes cites [E1]
-    uncited_knows = asyncio.run(
+    # Guardrail 2: rejects an 'independent' claim citing real but insufficient evidence (E1 is exposure, NOT solo!)
+    wrong_category = asyncio.run(
         synthesize_concept_assessment(
             SynthProvider({
-                "what_user_knows": "User saw an explanation of validation and answered correctly.",
-                "what_user_mistakes": "No errors logged yet [E1].",
+                "claims": [
+                    {"observation": "Validated CSV rows before writes.", "category": "independent", "evidence_ids": ["E1"]},
+                ]
             }),
             concept_name="Validation",
             metrics=exposure_metrics,
         )
     )
-    assert uncited_knows is None
+    assert wrong_category is None
 
-    # Guardrail 4: rejects "no mistakes" when active_gaps exist, or missing gap citation
+    # Guardrail 3: rejects reported wording bypass ("Independently understands with no mistakes") even inside 'exposure' category
+    bypass_wording = asyncio.run(
+        synthesize_concept_assessment(
+            SynthProvider({
+                "claims": [
+                    {"observation": "Independently understands pre-write validation with no mistakes.", "category": "exposure", "evidence_ids": ["E1"]},
+                ]
+            }),
+            concept_name="Validation",
+            metrics=exposure_metrics,
+        )
+    )
+    assert bypass_wording is None
+
+    # Guardrail 4: rejects ignoring active mistakes (active_gaps non-empty without a citing mistake claim)
     gap_metrics = compute_concept_metrics([
         {
             "id": 1,
@@ -317,24 +324,30 @@ def test_sarvam_service_model_written_concept_synthesis_and_guardrails(tmp_path)
             "created_at": "2026-12-27T10:00:00+00:00",
         }
     ])
-    contradicted_gaps = asyncio.run(
+    ignored_gaps = asyncio.run(
         synthesize_concept_assessment(
             SynthProvider({
-                "what_user_knows": "No verified understanding yet; previous attempt failed [E1].",
-                "what_user_mistakes": "No mistakes recorded so far [E1].",
+                "claims": [
+                    {"observation": "No mistakes recorded on validation.", "category": "mistake", "evidence_ids": ["E1"]},
+                ]
             }),
             concept_name="Validation",
             metrics=gap_metrics,
         )
     )
-    assert contradicted_gaps is None
+    assert ignored_gaps is None
 
-    # Valid evidence-linked model synthesis is accepted and merged into the graph payload
+    # Guardrail 5: accepts valid structured exposure claim with direct negative statement, renders grounded prose
     valid = asyncio.run(
         synthesize_concept_assessment(
             SynthProvider({
-                "what_user_knows": "Following the upfront explanation, the user correctly applied pre-write validation [E1], though a fresh unaided question is still needed for mastery.",
-                "what_user_mistakes": "No incorrect answers recorded yet; independent recall has not been tested [E1].",
+                "claims": [
+                    {
+                        "observation": "Applied pre-write validation after seeing the explanation; independent understanding has not been demonstrated yet.",
+                        "category": "exposure",
+                        "evidence_ids": ["E1"],
+                    },
+                ]
             }),
             concept_name="Validation",
             metrics=exposure_metrics,
@@ -342,25 +355,61 @@ def test_sarvam_service_model_written_concept_synthesis_and_guardrails(tmp_path)
     )
     assert valid is not None
     assert valid["source"] == "sarvam_105b"
+    assert "[E1]" in valid["what_user_knows"]
+    assert "fresh unaided question" in valid["what_user_knows"].lower()
+    assert len(valid["claims"]) == 1
+
+    # Guardrail 6: accepts valid 'independent' claim ONLY when backed by an actual solo ref
+    solo_log = {
+        "id": 2,
+        "task_id": "t2",
+        "decision_id": "d1",
+        "mode": "lead",
+        "attempt": 1,
+        "accepted": True,
+        "assistance_level": ASSISTANCE_NONE,
+        "attribution": ATTRIBUTION_SOLO,
+        "objective": "Validate rows before durable writes",
+        "user_answer": "Validate schema before committing transactions",
+        "created_at": "2026-12-28T10:00:00+00:00",
+    }
+    solo_metrics = compute_concept_metrics([exposure_log, solo_log])
+    # Citing E1 (exposure) as independent MUST fail even though E2 (solo) exists!
+    bad_solo_ref = asyncio.run(
+        synthesize_concept_assessment(
+            SynthProvider({
+                "claims": [
+                    {"observation": "Independently validated schemas before writes.", "category": "independent", "evidence_ids": ["E1"]},
+                ]
+            }),
+            concept_name="Validation",
+            metrics=solo_metrics,
+        )
+    )
+    assert bad_solo_ref is None
+
+    # Citing E2 (actual solo ref) as independent SUCCEEDS!
+    good_solo = asyncio.run(
+        synthesize_concept_assessment(
+            SynthProvider({
+                "claims": [
+                    {"observation": "Independently validated schemas before committing transactions.", "category": "independent", "evidence_ids": ["E2"]},
+                ]
+            }),
+            concept_name="Validation",
+            metrics=solo_metrics,
+        )
+    )
+    assert good_solo is not None
+    assert "[E2]" in good_solo["what_user_knows"]
+
     graph = build_knowledge_graph_payload(
-        {"validation": [{
-            "id": 1,
-            "task_id": "t1",
-            "decision_id": "d1",
-            "mode": "lead",
-            "attempt": 1,
-            "accepted": True,
-            "assistance_level": ASSISTANCE_EXPLANATION,
-            "attribution": ATTRIBUTION_EXPOSURE,
-            "objective": "Validate rows before durable writes",
-            "user_answer": "Validate each CSV row before committing and report invalid rows",
-            "created_at": "2026-12-27T10:00:00+00:00",
-        }]},
+        {"validation": [exposure_log]},
         synthesized_summaries={"validation": {**valid, "log_count": 1}},
     )
     node = next(n for n in graph["nodes"] if n["id"] == "validation")
     assert node["assessment"]["source"] == "sarvam_105b"
-    assert "correctly applied pre-write validation [E1]" in node["what_user_knows"]
+    assert "[E1]" in node["what_user_knows"]
 
 
 def test_sarvam_service_attribution_matrix():

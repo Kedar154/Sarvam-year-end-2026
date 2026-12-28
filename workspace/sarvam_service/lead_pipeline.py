@@ -107,19 +107,31 @@ class Scaffold(Contract):
     rubric: list[str] = Field(min_length=1, max_length=4)
 
 
+class SynthesisClaim(Contract):
+    observation: str = Field(min_length=12, max_length=320)
+    category: Literal["independent", "hint_assisted", "exposure", "mistake", "resolved_mistake"]
+    evidence_ids: list[str] = Field(min_length=1, max_length=6)
+
+
 class ConceptSynthesis(Contract):
-    what_user_knows: str = Field(min_length=20, max_length=900)
-    what_user_mistakes: str = Field(min_length=15, max_length=900)
+    claims: list[SynthesisClaim] = Field(min_length=1, max_length=8)
 
 
-_CITATION_RE = re.compile(r"\[E\d+\]")
 _ANY_BRACKET_E_RE = re.compile(r"\[E[^\]]*\]", re.IGNORECASE)
-_UNAIDED_CLAIM_RE = re.compile(
-    r"\b(unaided|independent(?:ly)?|solo|master(?:ed|y)|on (?:their|his|her) own|without (?:help|hints?|assistance|guidance|explanation))\b",
+_EVIDENCE_ID_RE = re.compile(r"^E\d+$")
+_INDEPENDENCE_TERM_RE = re.compile(
+    r"\b(?:unaided|independent(?:ly)?|solo|master(?:ed|y)|on (?:their|his|her) own|without (?:help|hints?|assistance|guidance|explanation))\b",
     re.IGNORECASE,
 )
-_CAVEAT_NEGATION_RE = re.compile(
-    r"\b(no|not|never|none|zero|hasn't|has not|haven't|have not|needed|required|requires|awaiting|before|lacks|lacking|still needs?|yet|cannot|can't)\b",
+_DIRECT_PRE_NEGATION_RE = re.compile(
+    r"\b(?:no|not|not yet|never|zero|lacks?|lacking|requires?(?: a)?(?: fresh)?|needs?(?: a)?(?: fresh)?|awaiting(?: a)?(?: fresh)?|before(?: claiming)?)\s+(?:(?:unaided|independent|solo)\s+)?$",
+    re.IGNORECASE,
+)
+_DIRECT_POST_NEGATION_RE = re.compile(
+    r"^(?:\s+(?:understanding|mastery|recall|verification|success|knowledge|credit|question|attempt))?"
+    r"\s+(?:(?:has|have|is|was|were)\s+(?:not|never)(?:\s+yet)?\s+(?:been\s+)?(?:demonstrated|verified|proven|established|tested|shown|achieved|confirmed|earned)"
+    r"|(?:is|are)\s+(?:still\s+)?(?:needed|required|pending|unverified|absent)"
+    r"|(?:remains?\s+unverified))",
     re.IGNORECASE,
 )
 _NO_MISTAKES_CLAIM_RE = re.compile(
@@ -128,54 +140,135 @@ _NO_MISTAKES_CLAIM_RE = re.compile(
 )
 
 
+def _has_unsupported_independence_wording(text: str) -> bool:
+    """Return True if ANY independence/mastery term is not directly negated or framed as still required.
+
+    Examples:
+      - "Independent understanding has not been demonstrated" -> False (valid negative statement)
+      - "Fresh unaided question is required before mastery credit" -> False (valid requirement)
+      - "Independently understands with no mistakes" -> True (REJECTED: "no" modifies "mistakes", not "Independently")
+    """
+    for match in _INDEPENDENCE_TERM_RE.finditer(text):
+        before = text[max(0, match.start() - 48):match.start()]
+        after = text[match.end():min(len(text), match.end() + 96)]
+        directly_negated_before = bool(_DIRECT_PRE_NEGATION_RE.search(before))
+        directly_negated_after = bool(_DIRECT_POST_NEGATION_RE.search(after))
+        if not (directly_negated_before or directly_negated_after):
+            return True
+    return False
+
+
+def _render_validated_claims(claims: list[SynthesisClaim], metrics: dict) -> tuple[str, str]:
+    """Render grounded prose directly from validated structured claims."""
+    knows_lines: list[str] = []
+    mistake_lines: list[str] = []
+
+    def _with_refs(claim: SynthesisClaim) -> str:
+        obs = claim.observation.strip().rstrip(".")
+        # Strip any inline [E#] already present and append canonical validated refs.
+        obs_clean = _ANY_BRACKET_E_RE.sub("", obs).strip().rstrip(".,;")
+        tags = " ".join(f"[{eid}]" for eid in claim.evidence_ids)
+        return f"{obs_clean} {tags}."
+
+    for claim in claims:
+        line = _with_refs(claim)
+        if claim.category in ("independent", "hint_assisted", "exposure"):
+            knows_lines.append(line)
+        else:
+            mistake_lines.append(line)
+
+    if not knows_lines:
+        knows_text = "No verified understanding demonstrated yet; a fresh unaided question is required."
+    else:
+        knows_text = " ".join(knows_lines)
+        if metrics.get("needs_fresh_question") and "fresh unaided" not in knows_text.lower():
+            knows_text = f"{knows_text} A fresh unaided question is still required for independent mastery."
+
+    if not mistake_lines:
+        mistakes_text = "No mistakes or explanation requests recorded so far."
+    else:
+        mistakes_text = " ".join(mistake_lines)
+
+    return knows_text, mistakes_text
+
+
 def _validate_concept_synthesis(synth: ConceptSynthesis, metrics: dict) -> bool:
-    """Strictly verify that every citation exists and no sentence inflates mastery or contradicts gaps."""
+    """Validate every structured claim's category, evidence IDs, and wording against actual recorded evidence."""
     assessment = metrics.get("assessment") or {}
     refs = assessment.get("evidence_refs") or []
-    valid_tags = {f"[{r['ref']}]" for r in refs if r.get("ref")}
-    if not valid_tags:
+    ref_by_id = {str(r["ref"]): r for r in refs if r.get("ref")}
+    ref_order = {str(r["ref"]): idx for idx, r in enumerate(refs) if r.get("ref")}
+    if not ref_by_id:
         return False
 
-    knows = synth.what_user_knows.strip()
-    mistakes = synth.what_user_mistakes.strip()
+    solo_count = int(metrics.get("solo_count") or 0)
+    active_gaps = assessment.get("active_gaps") or []
+    active_gap_ids = {str(g["ref"]) for g in active_gaps if g.get("ref")}
+    covered_active_gaps: set[str] = set()
 
-    # 1. Reject any invented, malformed, or nonexistent [E...] reference anywhere in either field.
-    for text in (knows, mistakes):
-        for raw_tag in _ANY_BRACKET_E_RE.findall(text):
-            if raw_tag not in valid_tags:
+    for claim in synth.claims:
+        # 1. Every evidence ID must be strictly valid and exist in ref_by_id.
+        if len(claim.evidence_ids) != len(set(claim.evidence_ids)):
+            return False
+        for eid in claim.evidence_ids:
+            if not _EVIDENCE_ID_RE.match(eid) or eid not in ref_by_id:
                 return False
 
-    knows_tags = set(_CITATION_RE.findall(knows))
-    mistakes_tags = set(_CITATION_RE.findall(mistakes))
+        # Reject any inline [E...] tag in observation that is not in this claim's validated evidence_ids.
+        for raw_tag in _ANY_BRACKET_E_RE.findall(claim.observation):
+            tag_id = raw_tag[1:-1]
+            if tag_id not in claim.evidence_ids:
+                return False
 
-    # 2. Both fields must be grounded: what_user_knows always needs a real citation,
-    #    and what_user_mistakes needs a real citation whenever any gaps/mistakes exist.
-    if not knows_tags or not knows_tags.issubset(valid_tags):
-        return False
-    if not mistakes_tags.issubset(valid_tags):
-        return False
+        cited = [ref_by_id[eid] for eid in claim.evidence_ids]
 
-    active_gaps = assessment.get("active_gaps") or []
-    resolved_gaps = assessment.get("resolved_gaps") or []
-    gap_tags = {
-        f"[{g['ref']}]" for g in active_gaps if g.get("ref")
-    } | {
-        f"[{g['from_ref']}]" for g in resolved_gaps if g.get("from_ref")
-    }
-    if gap_tags and not (mistakes_tags & gap_tags):
-        return False
-    if active_gaps and _NO_MISTAKES_CLAIM_RE.search(mistakes):
-        return False
+        # 2. Enforce strict category-to-evidence alignment.
+        if claim.category == "independent":
+            if solo_count <= 0:
+                return False
+            if not any(
+                r.get("attribution") == ATTRIBUTION_SOLO
+                and bool(r.get("accepted"))
+                and r.get("assistance_level") == "none"
+                for r in cited
+            ):
+                return False
 
-    # 3. Every sentence in what_user_knows making an affirmative claim must cite a valid [E#]
-    #    and cannot claim unaided/independent mastery when solo_count == 0.
-    solo_count = int(metrics.get("solo_count") or 0)
-    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", knows) if s.strip()]
-    for sentence in sentences:
-        if not _CITATION_RE.search(sentence):
-            return False
-        if solo_count == 0 and _UNAIDED_CLAIM_RE.search(sentence) and not _CAVEAT_NEGATION_RE.search(sentence):
-            return False
+        elif claim.category == "hint_assisted":
+            if not any(r.get("attribution") == ATTRIBUTION_ASSISTED and bool(r.get("accepted")) for r in cited):
+                return False
+            if _has_unsupported_independence_wording(claim.observation):
+                return False
+
+        elif claim.category == "exposure":
+            if not any(r.get("attribution") == ATTRIBUTION_EXPOSURE for r in cited):
+                return False
+            if _has_unsupported_independence_wording(claim.observation):
+                return False
+
+        elif claim.category == "mistake":
+            if not any(not bool(r.get("accepted")) for r in cited):
+                return False
+            if _NO_MISTAKES_CLAIM_RE.search(claim.observation):
+                return False
+            covered_active_gaps.update(eid for eid in claim.evidence_ids if eid in active_gap_ids)
+
+        elif claim.category == "resolved_mistake":
+            mistake_idxs = [ref_order[eid] for eid in claim.evidence_ids if not bool(ref_by_id[eid].get("accepted"))]
+            fix_idxs = [
+                ref_order[eid]
+                for eid in claim.evidence_ids
+                if ref_by_id[eid].get("attribution") in {ATTRIBUTION_SOLO, ATTRIBUTION_ASSISTED}
+                and bool(ref_by_id[eid].get("accepted"))
+            ]
+            if not mistake_idxs or not fix_idxs or max(fix_idxs) <= min(mistake_idxs):
+                return False
+            if solo_count == 0 and _has_unsupported_independence_wording(claim.observation):
+                return False
+
+    # 3. If active unresolved gaps exist, at least one mistake claim must cite an active gap.
+    if active_gap_ids and not covered_active_gaps:
+        return False
 
     return True
 
@@ -186,9 +279,9 @@ async def synthesize_concept_assessment(
     concept_name: str,
     metrics: dict,
 ) -> dict | None:
-    """Use Sarvam 105B to synthesise an evidence-linked assessment grounded strictly in [E#] refs.
+    """Use Sarvam 105B to produce structured evidence-typed claims, validate each against evidence_refs, and render text.
 
-    Fails soft (returns None) on model error, nonexistent citations, uncited sentences, or inflated claims.
+    Fails soft (returns None) on model error, nonexistent citations, category/evidence mismatch, or inflated claims.
     """
     assessment = metrics.get("assessment") or {}
     refs = assessment.get("evidence_refs") or []
@@ -198,13 +291,16 @@ async def synthesize_concept_assessment(
         raw = await provider.teaching_json(
             ConceptSynthesis,
             (
-                "Synthesise a concise, evidence-linked assessment of what this developer understands and where "
-                "they struggle on this single concept, based ONLY on the supplied evidence_refs. "
-                "Every sentence in what_user_knows MUST cite at least one exact existing attempt ID like [E1] "
-                "from evidence_refs; NEVER invent citation IDs. "
-                "Distinguish independent mastery (solo), hint-assisted success (assisted), learning exposure after "
-                "an explanation (exposure: NEVER claim unaided or independent understanding when solo is 0), and "
-                "unresolved vs resolved mistakes. Keep both fields factual, concise (1-3 sentences), and free of fluff."
+                "Return structured evidence-linked claims about this developer's understanding and mistakes "
+                "for this single concept, grounded ONLY in the supplied evidence_refs. "
+                "Each claim MUST include: observation (1 concise sentence), category "
+                "('independent' ONLY when citing a solo ref with assistance_level='none', "
+                "'hint_assisted' ONLY when citing an assisted ref, "
+                "'exposure' ONLY when citing an exposure ref, "
+                "'mistake' ONLY when citing a non-accepted ref, or "
+                "'resolved_mistake' ONLY when citing an earlier mistake ref and a later solo/assisted ref), "
+                "and evidence_ids (exact existing IDs like ['E1'] from evidence_refs; NEVER invent IDs). "
+                "Never describe exposure or hint_assisted claims as independent or unaided mastery."
             ),
             {
                 "concept": concept_name,
@@ -222,9 +318,11 @@ async def synthesize_concept_assessment(
         synth = ConceptSynthesis.model_validate(raw)
         if not _validate_concept_synthesis(synth, metrics):
             return None
+        what_knows, what_mistakes = _render_validated_claims(synth.claims, metrics)
         return {
-            "what_user_knows": synth.what_user_knows.strip(),
-            "what_user_mistakes": synth.what_user_mistakes.strip(),
+            "what_user_knows": what_knows,
+            "what_user_mistakes": what_mistakes,
+            "claims": [c.model_dump() for c in synth.claims],
             "source": "sarvam_105b",
         }
     except Exception:
