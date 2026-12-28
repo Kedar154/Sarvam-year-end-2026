@@ -983,14 +983,15 @@ def classify_attribution(
     accepted: bool,
     attempt: int,
     ai_explained: bool = False,
+    explanation_shown: bool = False,
     skipped: bool = False,
 ) -> str:
     """Apply exact Solo / Assisted / AI credit rules.
 
-    - solo:     You Lead mode + correct on 1st try + AI did not explain the concept first.
-    - assisted: (Assist mode + correct) OR (You Lead mode + correct on 2nd try after hint),
-                provided AI did not have to explain/reveal the concept.
-    - ai:       Skipped/ended learning, OR AI had to explain the concept, OR incorrect on 2nd+ try.
+    - solo:     You Lead mode + correct on 1st try + NO upfront concept explanation shown + AI did not explain.
+    - assisted: (Assist mode + correct) OR (You Lead mode + correct on 2nd try after hint)
+                OR (correct on 1st try after an upfront teaching explanation was displayed before the question).
+    - ai:       Skipped/ended learning, OR AI had to explain (uncertainty/clarification), OR incorrect on 2nd+ try.
     """
     if skipped or ai_explained:
         return ATTRIBUTION_AI
@@ -1000,7 +1001,7 @@ def classify_attribution(
     attempt_num = max(1, int(attempt))
 
     if accepted:
-        if not is_assist and attempt_num == 1:
+        if not is_assist and attempt_num == 1 and not explanation_shown:
             return ATTRIBUTION_SOLO
         return ATTRIBUTION_ASSISTED
 
@@ -1011,16 +1012,53 @@ def _expected_score(player_elo: float, opp_elo: float) -> float:
     return 1.0 / (1.0 + 10.0 ** ((opp_elo - player_elo) / 400.0))
 
 
-def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
-    """Derive Elo, confidence, attribution counts, and text estimations from a concept's chronological log.
+_NON_SUBSTANTIVE_ANSWERS = frozenset({
+    "",
+    "a",
+    "b",
+    "c",
+    "d",
+    "[ended learning early]",
+    "[uncertainty]",
+    "[clarification]",
+})
 
-    `logs` must be ordered oldest-first. Each entry represents one resolved or logged concept interaction.
+
+def _substantive_answer(text: str) -> str:
+    cleaned = _clean_snippet(text, max_len=130)
+    if cleaned.lower() in _NON_SUBSTANTIVE_ANSWERS:
+        return ""
+    if len(cleaned) < 4:
+        return ""
+    return cleaned
+
+
+def _task_diversity_cap(distinct_tasks: int) -> float:
+    if distinct_tasks <= 0:
+        return 0.0
+    if distinct_tasks == 1:
+        return 0.42
+    if distinct_tasks == 2:
+        return 0.62
+    if distinct_tasks == 3:
+        return 0.78
+    if distinct_tasks == 4:
+        return 0.88
+    return MAX_CONFIDENCE
+
+
+def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Derive Elo, task-variety-aware confidence, attribution counts, and answer-derived summaries.
+
+    `logs` must be ordered oldest-first. Identical repeated evidence is deduplicated so replaying
+    the same task/answer cannot artificially inflate confidence or Elo.
     """
     if not logs:
         return {
             "elo": DEFAULT_ELO,
             "score": 0.0,
             "confidence": INITIAL_CONFIDENCE,
+            "distinct_tasks": 0,
             "solo_count": 0,
             "assisted_count": 0,
             "ai_count": 0,
@@ -1037,11 +1075,15 @@ def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
     ai_count = 0
 
     numeric_outcomes: list[float] = []
-    knows_snippets: list[str] = []
-    mistake_snippets: list[str] = []
+    solo_answers: list[str] = []
+    assisted_answers: list[str] = []
+    mistake_entries: list[str] = []
     last_ts: str | None = None
 
-    for entry in logs:
+    seen_evidence_keys: set[tuple[str, str, str, str]] = set()
+    task_evidence_counts: dict[str, int] = {}
+
+    for idx_log, entry in enumerate(logs):
         attr = str(entry.get("attribution") or ATTRIBUTION_AI).strip().lower()
         mode = str(entry.get("mode") or "lead").strip().lower()
         ts = entry.get("created_at") or entry.get("timestamp")
@@ -1049,61 +1091,93 @@ def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
             last_ts = ts.strip()
 
         is_pending = bool(entry.get("pending_retry"))
-        objective = str(entry.get("objective") or entry.get("component") or "").strip()
-        feedback = str(entry.get("feedback") or entry.get("misconception") or "").strip()
-        answer_excerpt = str(entry.get("user_answer") or "").strip()
+        objective = _clean_snippet(str(entry.get("objective") or entry.get("component") or ""), max_len=110)
+        feedback = _clean_snippet(str(entry.get("feedback") or entry.get("misconception") or ""), max_len=120)
+        raw_answer = str(entry.get("user_answer") or "").strip()
+        answer_text = _substantive_answer(raw_answer)
 
         if is_pending:
-            snippet = _clean_snippet(feedback or objective or answer_excerpt)
-            if snippet and snippet not in mistake_snippets:
-                mistake_snippets.append(snippet)
+            mistake_item = (
+                f"Answered '{answer_text}' ({feedback})"
+                if answer_text and feedback
+                else (feedback or (f"Missed on '{answer_text}'" if answer_text else objective))
+            )
+            if mistake_item and mistake_item not in mistake_entries:
+                mistake_entries.append(mistake_item)
             continue
 
-        difficulty = 1080.0 if mode == "lead" else 1000.0
-        exp = _expected_score(elo, difficulty)
+        task_key = (
+            str(entry.get("task_id") or "").strip().lower()
+            or str(entry.get("task_title") or "").strip().lower()
+            or f"untagged_task_{idx_log}"
+        )
+        decision_key = str(entry.get("decision_id") or "").strip().lower()
+        norm_answer = re.sub(r"\s+", " ", raw_answer.lower()).strip()
+        dedup_key = (task_key, decision_key, norm_answer, attr)
+
+        is_duplicate_evidence = dedup_key in seen_evidence_keys
+        seen_evidence_keys.add(dedup_key)
 
         if attr == ATTRIBUTION_SOLO:
             solo_count += 1
             actual = 1.0
             k_factor = 48.0
-            snippet = _clean_snippet(objective or answer_excerpt)
-            if snippet and snippet not in knows_snippets:
-                knows_snippets.append(snippet)
+            item = answer_text or objective
+            if item and item not in solo_answers:
+                solo_answers.append(item)
         elif attr == ATTRIBUTION_ASSISTED:
             assisted_count += 1
             actual = 0.68
             k_factor = 36.0
-            snippet = _clean_snippet(objective or answer_excerpt)
-            if snippet and snippet not in knows_snippets:
-                knows_snippets.append(f"{snippet} (with guidance)")
+            item = answer_text or objective
+            if item and item not in assisted_answers:
+                assisted_answers.append(item)
             if int(entry.get("attempt") or 1) >= 2 and feedback:
-                m_snip = _clean_snippet(feedback)
-                if m_snip and m_snip not in mistake_snippets:
-                    mistake_snippets.append(m_snip)
+                m_item = f"Needed retry before resolving: {feedback}"
+                if m_item not in mistake_entries:
+                    mistake_entries.append(m_item)
         else:
             ai_count += 1
             actual = 0.10
             k_factor = 36.0
-            m_snip = _clean_snippet(feedback or objective or answer_excerpt)
-            if m_snip and m_snip not in mistake_snippets:
-                mistake_snippets.append(m_snip)
+            lower_fb = feedback.lower()
+            if "explanation" in lower_fb or "clarification" in lower_fb or "uncertainty" in lower_fb:
+                m_item = (
+                    f"Requested explanation ({answer_text}) on {objective}"
+                    if answer_text and objective
+                    else (f"Requested explanation on {objective or answer_text}")
+                )
+            elif "ended learning" in lower_fb or raw_answer.lower() == "[ended learning early]":
+                m_item = f"Ended learning early before resolving {objective}" if objective else "Ended learning early"
+            elif answer_text and feedback:
+                m_item = f"Answered '{answer_text}' ({feedback})"
+            else:
+                m_item = feedback or answer_text or objective
+            if m_item and m_item not in mistake_entries:
+                mistake_entries.append(m_item)
 
-        elo = max(float(MIN_ELO), min(float(MAX_ELO), elo + k_factor * (actual - exp)))
-        numeric_outcomes.append(actual)
+        if not is_duplicate_evidence:
+            difficulty = 1080.0 if mode == "lead" else 1000.0
+            exp = _expected_score(elo, difficulty)
+            elo = max(float(MIN_ELO), min(float(MAX_ELO), elo + k_factor * (actual - exp)))
+            numeric_outcomes.append(actual)
+            task_evidence_counts[task_key] = task_evidence_counts.get(task_key, 0) + 1
 
     total = solo_count + assisted_count + ai_count
+    distinct_tasks = len(task_evidence_counts)
     if total == 0:
         return {
             "elo": DEFAULT_ELO,
             "score": 0.0,
             "confidence": MIN_ACTIVE_CONFIDENCE,
+            "distinct_tasks": 0,
             "solo_count": 0,
             "assisted_count": 0,
             "ai_count": 0,
             "total_interactions": 0,
-            "what_user_knows": "Attempted this concept; awaiting a confirmed correct resolution.",
+            "what_user_knows": "Attempted this concept; awaiting a confirmed resolution.",
             "what_user_mistakes": _format_summary_text(
-                mistake_snippets,
+                mistake_entries[-4:],
                 empty="No recorded mistakes yet.",
                 prefix="Needs work on: ",
             ),
@@ -1111,16 +1185,28 @@ def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
             "last_practiced_at": last_ts,
         }
 
-    running_sum = numeric_outcomes[0]
-    misses: list[float] = []
-    for idx in range(1, len(numeric_outcomes)):
-        prior_mean = running_sum / idx
-        misses.append(abs(numeric_outcomes[idx] - prior_mean))
-        running_sum += numeric_outcomes[idx]
-    recent_misses = misses[-5:]
-    agreement = 1.0 - (sum(recent_misses) / len(recent_misses)) if recent_misses else 1.0
-    raw_conf = (total / (total + 3.5)) * max(0.35, agreement)
-    confidence = round(max(MIN_ACTIVE_CONFIDENCE, min(MAX_CONFIDENCE, raw_conf)), 3)
+    # Effective evidence applies diminishing returns within any single task so repeated answers
+    # on one task cannot inflate confidence to high certainty without cross-task variety.
+    effective_n = 0.0
+    for count_in_task in task_evidence_counts.values():
+        per_task_weight = 1.0 + min(0.35, 0.25 * max(0, count_in_task - 1))
+        effective_n += per_task_weight
+
+    if len(numeric_outcomes) >= 2:
+        running_sum = numeric_outcomes[0]
+        misses: list[float] = []
+        for idx in range(1, len(numeric_outcomes)):
+            prior_mean = running_sum / idx
+            misses.append(abs(numeric_outcomes[idx] - prior_mean))
+            running_sum += numeric_outcomes[idx]
+        recent_misses = misses[-5:]
+        agreement = 1.0 - (sum(recent_misses) / len(recent_misses))
+    else:
+        agreement = 1.0
+
+    raw_conf = (effective_n / (effective_n + 3.5)) * max(0.35, agreement)
+    diversity_cap = _task_diversity_cap(distinct_tasks)
+    confidence = round(max(MIN_ACTIVE_CONFIDENCE, min(diversity_cap, raw_conf)), 3)
 
     score_100 = round(max(0.0, min(100.0, (elo - 650.0) / 8.5)), 1)
 
@@ -1131,25 +1217,31 @@ def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
     else:
         dominant = ATTRIBUTION_AI
 
-    knows_text = _format_summary_text(
-        knows_snippets[-4:],
-        empty=(
-            f"Practiced {total} time(s) mostly with AI support; independent recall not yet confirmed."
-            if ai_count > 0
-            else "Not enough evidence yet."
-        ),
-        prefix="Demonstrated understanding of: ",
-    )
+    task_phrase = f"across {distinct_tasks} task" + ("s" if distinct_tasks != 1 else "")
+    knows_segments: list[str] = []
+    if solo_answers:
+        knows_segments.append(f"Independently demonstrated ({task_phrase}): {'; '.join(solo_answers[-3:])}")
+    if assisted_answers:
+        prefix = "Applied with guidance" if solo_answers else f"Applied with guidance ({task_phrase}, not yet verified independently)"
+        knows_segments.append(f"{prefix}: {'; '.join(assisted_answers[-3:])}")
+    if knows_segments:
+        knows_text = ". ".join(knows_segments) + "."
+    elif ai_count > 0:
+        knows_text = f"No independent mastery demonstrated yet ({task_phrase}); resolved with AI explanations or defaults."
+    else:
+        knows_text = "Not enough evidence yet."
+
     mistakes_text = _format_summary_text(
-        mistake_snippets[-4:],
-        empty="No recurring mistakes logged so far.",
-        prefix="Common gaps / mistakes: ",
+        mistake_entries[-4:],
+        empty="No recurring mistakes or explanation requests logged so far.",
+        prefix="Observed mistakes & explanations needed: ",
     )
 
     return {
         "elo": int(round(elo)),
         "score": score_100,
         "confidence": confidence,
+        "distinct_tasks": distinct_tasks,
         "solo_count": solo_count,
         "assisted_count": assisted_count,
         "ai_count": ai_count,
@@ -1320,6 +1412,7 @@ def build_knowledge_graph_payload(
             "elo": elo,
             "score": score_100,
             "confidence": confidence,
+            "distinct_tasks": sum(int(node_payloads[c].get("distinct_tasks") or 0) for c in child_ids) + (int(direct_metrics.get("distinct_tasks") or 0) if direct_metrics else 0),
             "solo_count": solo,
             "assisted_count": assisted,
             "ai_count": ai,

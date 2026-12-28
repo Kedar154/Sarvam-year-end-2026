@@ -39,22 +39,29 @@ def test_sarvam_service_knowledge_graph_endpoints_and_solo_attribution(tmp_path)
             resp, _ = answer(client, flow)
             assert resp.status_code == 201
 
-        # Authenticated /api/sarvam/learning/graph reflects all 3 solo interactions
+        # Authenticated /api/sarvam/learning/graph reflects all 3 interactions.
+        # Because this is the learner's first task on unfamiliar concepts, an upfront explanation
+        # was displayed before each question, so first-try correct answers count as 'assisted' (NEVER 'solo').
         graph_resp = client.get("/api/sarvam/learning/graph")
         assert graph_resp.status_code == 200
         graph = graph_resp.json()
-        assert graph["summary"]["solo_count"] == 3
+        assert graph["summary"]["solo_count"] == 0
+        assert graph["summary"]["assisted_count"] == 3
         assert graph["summary"]["active_concepts"] >= 2
         assert graph["summary"]["average_elo"] > DEFAULT_ELO
 
-        # Concept detail endpoint returns breadcrumb, Elo, confidence, and concept log
+        # Concept detail endpoint returns breadcrumb, Elo, confidence, and answer-derived summary
         detail = client.get("/api/sarvam/skills/graph/learner-one/validation")
         assert detail.status_code == 200
         body = detail.json()
         node = body["concept"]
         assert node["id"] == "validation"
         assert len(node["path"]) == 3
-        assert node["solo_count"] == 1
+        assert node["assisted_count"] == 1
+        assert node["solo_count"] == 0
+        assert node["distinct_tasks"] == 1
+        assert node["confidence"] <= 0.42
+        assert "Validate the record" in node["what_user_knows"]
         assert node["elo"] > DEFAULT_ELO
         assert len(body["logs"]) >= 1
 
@@ -66,6 +73,26 @@ def test_sarvam_service_knowledge_graph_endpoints_and_solo_attribution(tmp_path)
             "grpo",
         ]
         assert grpo["dominant_attribution"] == "untested"
+
+
+def test_sarvam_service_clarification_turn_logs_concept_event_immediately(tmp_path):
+    backend, provider = TaskBackend(), Provider()
+    with make_test_client(tmp_path, rust_handler=backend, teaching_provider=provider, structured_lead=True) as client:
+        payload = task_payload()
+        payload.update(title="CSV importer", description=TASK)
+        client.post("/api/tasks", json=payload)
+
+        flow = state(tmp_path)
+        ask(backend, flow)
+        resp, _ = answer(client, flow, "Can you explain how row validation should work?", action="clarification")
+        assert resp.status_code == 201
+
+        # Explanation-only turn MUST appear immediately in concept_logs before any answer is given
+        detail = client.get("/api/sarvam/skills/graph/learner-one/validation").json()
+        assert len(detail["logs"]) == 1
+        assert detail["logs"][0]["attribution"] == ATTRIBUTION_AI
+        assert detail["concept"]["ai_count"] == 1
+        assert "Requested explanation" in detail["concept"]["what_user_mistakes"]
 
 
 def test_sarvam_service_second_wrong_try_resolves_to_ai_in_graph(tmp_path):
@@ -95,11 +122,12 @@ def test_sarvam_service_second_wrong_try_resolves_to_ai_in_graph(tmp_path):
         by_id = {n["id"]: n for n in graph["nodes"]}
         assert by_id["validation"]["ai_count"] == 1
         assert by_id["validation"]["elo"] < DEFAULT_ELO
-        assert "Common gaps" in by_id["validation"]["what_user_mistakes"] or "Needs work" in by_id["validation"]["what_user_mistakes"]
+        assert "Observed mistakes" in by_id["validation"]["what_user_mistakes"] or "Needs work" in by_id["validation"]["what_user_mistakes"]
 
 
 def test_sarvam_service_attribution_matrix():
-    assert classify_attribution(mode="lead", accepted=True, attempt=1) == ATTRIBUTION_SOLO
+    assert classify_attribution(mode="lead", accepted=True, attempt=1, explanation_shown=False) == ATTRIBUTION_SOLO
+    assert classify_attribution(mode="lead", accepted=True, attempt=1, explanation_shown=True) == ATTRIBUTION_ASSISTED
     assert classify_attribution(mode="lead", accepted=True, attempt=2) == ATTRIBUTION_ASSISTED
     assert classify_attribution(mode="assist", accepted=True, attempt=1) == ATTRIBUTION_ASSISTED
     assert classify_attribution(mode="lead", accepted=False, attempt=2) == ATTRIBUTION_AI

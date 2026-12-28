@@ -309,6 +309,25 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
         lead["assisted"][d.id] = True
         if kind in ("uncertainty", "clarification"):
             lead.setdefault("ai_explained", {})[d.id] = True
+            concept_id = resolve_concept_id(d.skill_id, d.skill_name)
+            lead.setdefault("concept_events", []).append({
+                "event_key": f"{lead['lesson_id']}:{d.id}:explain:{lead['revision']}",
+                "concept_id": concept_id,
+                "skill_id": d.skill_id,
+                "skill_name": d.skill_name,
+                "decision_id": d.id,
+                "task_title": lead["plan"]["title"],
+                "mode": lead.get("mode", "lead"),
+                "attempt": int((lead.get("attempts") or {}).get(d.id) or 0),
+                "accepted": False,
+                "attribution": ATTRIBUTION_AI,
+                "pending_retry": False,
+                "question": d.question,
+                "user_answer": text or f"[{kind}]",
+                "objective": d.objective,
+                "feedback": f"Requested concept explanation ({kind}) before answering.",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            })
         if kind in ("question_feedback", "uncertainty", "clarification"):
             revised = Scaffold.model_validate(await provider.teaching_json(Scaffold, (
                 "Explain this same decision more simply with a concrete example, addressing the user's "
@@ -326,11 +345,16 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
         attempts_map[d.id] = attempt_num
         lead_mode = lead.get("mode", "lead")
         ai_explained_flag = bool((lead.get("ai_explained") or {}).get(d.id))
+        explanation_shown = not (
+            bool(lead.get("known_skills", {}).get(d.skill_id, False))
+            and not bool(lead.get("assisted", {}).get(d.id, False))
+        )
         attribution = classify_attribution(
             mode=lead_mode,
             accepted=accepted,
             attempt=attempt_num,
             ai_explained=ai_explained_flag,
+            explanation_shown=explanation_shown,
         )
         concept_id = resolve_concept_id(d.skill_id, d.skill_name)
         pending_retry = (not accepted) and attempt_num < 2

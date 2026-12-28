@@ -7,6 +7,7 @@ import { SettingsCard, SettingsGroup } from "./settings-shell";
 import { ErrorState } from "./error-ui";
 import { Shimmer } from "./shimmer";
 import { BTN_SECONDARY_SM } from "./styles";
+import { SkillKnowledgeGraph, type KnowledgeGraphPayload } from "./skill-knowledge-graph";
 
 type Assessment = {
   timestamp: string;
@@ -65,11 +66,19 @@ export function ExperiencePage({ userId }: { userId: string }) {
     if (!response.ok) throw new Error("Could not load task learning history");
     return response.json();
   } });
+  const knowledgeGraph = useQuery({ queryKey: ["world", "experience", userId, "knowledge-graph"], queryFn: async ({ signal }): Promise<KnowledgeGraphPayload> => {
+    const response = await fetch("/api/sarvam/learning/graph", { cache: "no-store", signal });
+    if (response.ok) return response.json();
+    const fallback = await fetch(`/api/sarvam/skills/graph/${encodeURIComponent(userId)}`, { cache: "no-store", signal });
+    if (!fallback.ok) throw new Error("Could not load skill knowledge graph");
+    return fallback.json();
+  } });
   const refresh = useCallback(() => {
     void learning.refetch();
     void skills.refetch();
     void taskLearning.refetch();
-  }, [learning.refetch, skills.refetch, taskLearning.refetch]);
+    void knowledgeGraph.refetch();
+  }, [learning.refetch, skills.refetch, taskLearning.refetch, knowledgeGraph.refetch]);
   useWorldEvent(useCallback((event) => {
     if (["challenge.graded", "challenge.submitted", "adventure.completed", "practice.updated"].includes(event.type)) refresh();
   }, [refresh]));
@@ -80,12 +89,17 @@ export function ExperiencePage({ userId }: { userId: string }) {
   const assessments = topics.flatMap((topic) => topic.history.map((entry, index) => ({ ...entry, topic: topic.topic, index }))).sort((a, b) => b.timestamp.localeCompare(a.timestamp));
   return (
     <div className="space-y-8">
-      <SettingsGroup title="Experience" description="Your skills and the learning work you have submitted. Coding tasks completed by agents do not count as your practice." action={<button type="button" className={BTN_SECONDARY_SM} disabled={learning.isFetching || skills.isFetching} onClick={refresh}>Refresh</button>}>
+      <SettingsGroup title="Experience" description="Your skills and the learning work you have submitted. Coding tasks completed by agents do not count as your practice." action={<button type="button" className={BTN_SECONDARY_SM} disabled={learning.isFetching || skills.isFetching || knowledgeGraph.isFetching} onClick={refresh}>Refresh</button>}>
         {learning.isPending ? <Shimmer>Loading your experience</Shimmer> : learning.isError ? <ErrorState title="Could not load your learning record" onRetry={() => learning.refetch()} /> : progress && (
           <div className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
             {[{ label: "Total XP", value: progress.xp }, { label: "Level", value: progress.level }, { label: "Challenges solved", value: progress.solved }, { label: "Practice attempts", value: progress.attempts }].map(({ label, value }) => <SettingsCard key={label}><p className="text-w-xs text-w-muted">{label}</p><p className="mt-2 text-2xl font-semibold tabular-nums text-w-strong">{value}</p></SettingsCard>)}
           </div>
         )}
+      </SettingsGroup>
+      <SettingsGroup title="Skill Knowledge Graph" description="3-level concept graph (Domain -> Subtopic -> Concept). Node size reflects Elo and node opacity reflects confidence across distinct tasks.">
+        {knowledgeGraph.isPending && <Shimmer>Loading skill knowledge graph</Shimmer>}
+        {knowledgeGraph.isError && <ErrorState title="Skill knowledge graph is unavailable" onRetry={() => knowledgeGraph.refetch()} />}
+        {knowledgeGraph.data && <SkillKnowledgeGraph graph={knowledgeGraph.data} />}
       </SettingsGroup>
       <SettingsGroup title="Learning through tasks" description="Concepts you discussed in Classroom, recorded once per task and skill. Assisted practice and independent verification are kept separate.">
         {taskLearning.isPending && <Shimmer>Loading task learning</Shimmer>}

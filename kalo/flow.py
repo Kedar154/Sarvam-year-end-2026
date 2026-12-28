@@ -2163,7 +2163,11 @@ class FlowService:
                             feedback=str(item.get("feedback") or ""),
                         )
             else:
-                if sid != "other" and not bool(evidence_event.get("pending_retry")):
+                if (
+                    sid != "other"
+                    and not bool(evidence_event.get("pending_retry"))
+                    and not bool(evidence_event.get("skip_legacy_evidence"))
+                ):
                     self.store.add_evidence(
                         user_id,
                         sid,

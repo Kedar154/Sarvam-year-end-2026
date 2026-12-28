@@ -509,6 +509,30 @@ async def apply_lesson_action(
         current.setdefault("assisted", {})[decision.id] = True
         if kind in {"uncertainty", "clarification"}:
             current.setdefault("ai_explained", {})[decision.id] = True
+            concept_id = resolve_concept_id(decision.skill_id, decision.skill_name)
+            plan_title = str((current.get("plan") or {}).get("title") or "")
+            evidence_event = {
+                "skill_id": decision.skill_id,
+                "concept_id": concept_id,
+                "skill_name": decision.skill_name,
+                "decision_id": decision.id,
+                "task_title": plan_title,
+                "mode": current.get("mode") or "lead",
+                "attempt": int((current.get("attempts") or {}).get(decision.id) or 0),
+                "accepted": False,
+                "assisted": True,
+                "attribution": ATTRIBUTION_AI,
+                "pending_retry": False,
+                "skip_legacy_evidence": True,
+                "outcome": "needs_practice",
+                "score": 0.0,
+                "hints": 1,
+                "note": f"teaching_{kind}",
+                "question": decision.question,
+                "user_answer": clean_text or f"[{kind}]",
+                "objective": decision.objective,
+                "feedback": f"Requested concept explanation ({kind}) before answering.",
+            }
         try:
             scaf_raw = await generate_json(
                 TeachingScaffold,
@@ -535,11 +559,16 @@ async def apply_lesson_action(
         attempts_map[decision.id] = attempt_num
         lesson_mode = current.get("mode") or "lead"
         ai_explained_flag = bool((current.get("ai_explained") or {}).get(decision.id))
+        explanation_shown = not (
+            bool((current.get("known_skills") or {}).get(decision.skill_id))
+            and not bool((current.get("assisted") or {}).get(decision.id))
+        )
         attribution = classify_attribution(
             mode=lesson_mode,
             accepted=accepted,
             attempt=attempt_num,
             ai_explained=ai_explained_flag,
+            explanation_shown=explanation_shown,
         )
         concept_id = resolve_concept_id(decision.skill_id, decision.skill_name)
         plan_title = str((current.get("plan") or {}).get("title") or "")

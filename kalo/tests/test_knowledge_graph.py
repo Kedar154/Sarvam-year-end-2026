@@ -55,12 +55,19 @@ def _mock_tag(skill: str = "caching", prob: float = 0.92) -> TagRiskResult:
     )
 
 
-def _sample_lesson(mode: str = "lead", skill_id: str = "grpo", skill_name: str = "GRPO") -> dict:
+def _sample_lesson(
+    mode: str = "lead",
+    skill_id: str = "grpo",
+    skill_name: str = "GRPO",
+    *,
+    known_skill: bool = True,
+) -> dict:
     return {
         "lesson_id": "lesson-test-1",
         "mode": mode,
         "status": "awaiting_response",
         "revision": 1,
+        "known_skills": {skill_id: known_skill},
         "plan": {
             "title": "Implement GRPO reward normalization",
             "constraints": ["Unit test verifies group normalization"],
@@ -205,8 +212,10 @@ def test_curated_taxonomy_is_three_levels_with_post_ai_and_core_domains():
 
 
 def test_exact_solo_assisted_ai_attribution_rules():
-    # You Lead + 1st try correct -> solo
-    assert classify_attribution(mode="lead", accepted=True, attempt=1) == ATTRIBUTION_SOLO
+    # You Lead + 1st try correct + NO explanation shown -> solo
+    assert classify_attribution(mode="lead", accepted=True, attempt=1, explanation_shown=False) == ATTRIBUTION_SOLO
+    # You Lead + 1st try correct AFTER upfront explanation shown -> assisted (NEVER solo)
+    assert classify_attribution(mode="lead", accepted=True, attempt=1, explanation_shown=True) == ATTRIBUTION_ASSISTED
     # You Lead + 2nd try correct (after hint) -> assisted
     assert classify_attribution(mode="lead", accepted=True, attempt=2) == ATTRIBUTION_ASSISTED
     # Assist + correct -> assisted (even on 1st try)
@@ -220,6 +229,45 @@ def test_exact_solo_assisted_ai_attribution_rules():
     assert classify_attribution(mode="assist", accepted=True, attempt=1, ai_explained=True) == ATTRIBUTION_AI
     # Skipped -> ai
     assert classify_attribution(mode="lead", accepted=False, attempt=1, skipped=True) == ATTRIBUTION_AI
+
+
+def test_confidence_resists_100x_identical_replay_and_grows_with_task_variety():
+    repeated_100 = [
+        {
+            "id": i,
+            "task_id": "same-task-1",
+            "decision_id": "d1",
+            "attribution": ATTRIBUTION_SOLO,
+            "mode": "lead",
+            "attempt": 1,
+            "objective": "Group-relative advantage normalization",
+            "user_answer": "Subtract the group mean and divide by group std",
+            "created_at": f"2026-12-27T10:00:{i % 60:02d}+00:00",
+        }
+        for i in range(100)
+    ]
+    m_replay = compute_concept_metrics(repeated_100)
+    assert m_replay["distinct_tasks"] == 1
+    assert m_replay["confidence"] <= 0.42
+
+    multi_task = [
+        {
+            "id": i,
+            "task_id": f"distinct-task-{i}",
+            "decision_id": f"d{i}",
+            "attribution": ATTRIBUTION_SOLO,
+            "mode": "lead",
+            "attempt": 1,
+            "objective": f"Task {i} design",
+            "user_answer": f"Concrete answer for task {i} applying group normalization",
+            "created_at": f"2026-12-2{min(8, i + 1)}T10:00:00+00:00",
+        }
+        for i in range(5)
+    ]
+    m_multi = compute_concept_metrics(multi_task)
+    assert m_multi["distinct_tasks"] == 5
+    assert m_multi["confidence"] > m_replay["confidence"]
+    assert "Concrete answer for task 4" in m_multi["what_user_knows"]
 
 
 def test_elo_confidence_text_estimations_and_parent_rollups():
@@ -271,7 +319,7 @@ def test_elo_confidence_text_estimations_and_parent_rollups():
 
     assert m_solo["elo"] > m_assisted["elo"] > DEFAULT_ELO > m_ai["elo"]
     assert m_solo["confidence"] > m_assisted["confidence"]
-    assert "Group-relative advantage normalization" in m_solo["what_user_knows"]
+    assert "Subtract group mean and divide by std" in m_solo["what_user_knows"]
     assert "Confused PPO critic loss" in m_ai["what_user_mistakes"]
     assert m_solo["dominant_attribution"] == ATTRIBUTION_SOLO
     assert m_ai["dominant_attribution"] == ATTRIBUTION_AI
@@ -377,9 +425,9 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
         revision=None,
     )
 
-    # 1st try correct in You Lead -> solo
+    # 1st try correct in You Lead with NO upfront explanation (known skill) -> solo
     _, status_solo, ev_solo = await apply_lesson_action(
-        _sample_lesson(mode="lead"),
+        _sample_lesson(mode="lead", known_skill=True),
         text="A",
         action="answer",
         option_id="A",
@@ -390,9 +438,22 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
     assert ev_solo["accepted"] is True
     assert ev_solo["attribution"] == ATTRIBUTION_SOLO
 
+    # 1st try correct in You Lead AFTER upfront explanation is displayed (unfamiliar skill) -> assisted, NEVER solo
+    _, status_exp_shown, ev_exp_shown = await apply_lesson_action(
+        _sample_lesson(mode="lead", known_skill=False),
+        text="A",
+        action="answer",
+        option_id="A",
+        event_id="evt-exp-shown",
+        **common,
+    )
+    assert status_exp_shown == "released"
+    assert ev_exp_shown["accepted"] is True
+    assert ev_exp_shown["attribution"] == ATTRIBUTION_ASSISTED
+
     # 1st try wrong -> 2nd try correct in You Lead -> assisted
     lesson_after_miss, _, _ = await apply_lesson_action(
-        _sample_lesson(mode="lead"),
+        _sample_lesson(mode="lead", known_skill=True),
         text="B",
         action="answer",
         option_id="B",
@@ -412,7 +473,7 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
 
     # 1st try correct in Assist mode -> assisted
     _, _, ev_assist = await apply_lesson_action(
-        _sample_lesson(mode="assist"),
+        _sample_lesson(mode="assist", known_skill=True),
         text="A",
         action="answer",
         option_id="A",
@@ -422,9 +483,9 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
     assert ev_assist["accepted"] is True
     assert ev_assist["attribution"] == ATTRIBUTION_ASSISTED
 
-    # AI explained (uncertainty) -> subsequent correct answer still counts as ai
-    lesson_after_unc, _, _ = await apply_lesson_action(
-        _sample_lesson(mode="lead"),
+    # AI explained (uncertainty) -> logged immediately AND subsequent correct answer still counts as ai
+    lesson_after_unc, _, ev_unc = await apply_lesson_action(
+        _sample_lesson(mode="lead", known_skill=True),
         text="I don't know",
         action="uncertainty",
         option_id=None,
@@ -432,6 +493,9 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
         **common,
     )
     assert lesson_after_unc["ai_explained"]["d1"] is True
+    assert ev_unc is not None
+    assert ev_unc["attribution"] == ATTRIBUTION_AI
+    assert ev_unc["accepted"] is False
     _, _, ev_after = await apply_lesson_action(
         lesson_after_unc,
         text="A",
