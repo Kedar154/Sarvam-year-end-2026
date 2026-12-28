@@ -295,7 +295,7 @@ def test_prism_numeric_index_score_probabilities() -> None:
 
 
 def test_demo_serves_valid_javascript(tmp_path: Path) -> None:
-    node = shutil.which("node")
+    node = shutil.which("node") or shutil.which("node.exe")
     if node is None:
         pytest.skip("Node.js is required to check the demo's JavaScript syntax")
     with make_test_client(tmp_path) as client:
