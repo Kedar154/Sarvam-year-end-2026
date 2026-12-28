@@ -144,7 +144,7 @@ def test_exact_reason_templates():
     assert format_reason("learn", skill="caching", hours_left=144, risk_reason=None, days_since=1) == "Caching is new to you, the risk is low and you have 6 days."
     assert (
         format_reason("practise", skill="rest_api", hours_left=144, risk_reason=None, days_since=1)
-        == "You know some REST API. You make the key decision and I'll do the rest."
+        == "You know some REST API. You make the key decisions and I'll do the rest."
     )
     assert format_reason("practise", skill="caching", hours_left=144, risk_reason=None, days_since=40) == "You haven't done Caching yourself in 40 days."
     assert format_reason("skipped_question", skill="sql", hours_left=144, risk_reason=None, days_since=None) == "You skipped the check, so I'll do it."
@@ -404,7 +404,7 @@ def test_practise_reason_distinguishes_low_medium_and_rusty():
         days_since=1.0,
         score=25.0,
     )
-    assert low_reason == "Caching is new to you, but you only have 24 hours. You make the key decision and I'll do the rest."
+    assert low_reason == "Caching is new to you, but you only have 24 hours. You make the key decisions and I'll do the rest."
 
     mid_reason = format_reason(
         "practise",
@@ -414,7 +414,7 @@ def test_practise_reason_distinguishes_low_medium_and_rusty():
         days_since=1.0,
         score=55.0,
     )
-    assert mid_reason == "You know some Caching. You make the key decision and I'll do the rest."
+    assert mid_reason == "You know some Caching. You make the key decisions and I'll do the rest."
 
     rusty_reason = format_reason(
         "practise",

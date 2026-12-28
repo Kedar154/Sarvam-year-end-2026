@@ -92,7 +92,7 @@ Most developer tools push you into one of two broken extremes: **pure autopilot 
   <tr>
     <td width="50%" valign="top">
       <h4>🧭 Experienced engineers in a rusty stack</h4>
-      Skip beginner courses — get one sharp decision check to refresh muscle memory, then let your agent handle the rest.
+      Skip beginner courses — make the key design decisions to refresh muscle memory, then let your agent handle the rest.
     </td>
     <td width="50%" valign="top">
       <h4>🛡️ Teams protecting production</h4>
@@ -123,7 +123,7 @@ Before any agent touches a file, fixed rules inspect **5 signals** (`skill neede
       </p>
       <h4 align="center">Orders API pagination · Due in 3 days</h4>
       <p><b>Signals:</b> Low risk + you already know some of this (or are slightly rusty).</p>
-      <p><b>What happens:</b> Kalo asks you to make the <b>one key design decision</b>, and your agent builds cleanly around it.</p>
+      <p><b>What happens:</b> Kalo walks you through the <b>key design decisions</b>, and your agent builds cleanly around your choices.</p>
     </td>
     <td width="33%" valign="top" align="left">
       <p align="center">
@@ -251,7 +251,7 @@ flowchart TD
     A["1. Your Task<br/>Chat · Tasks tab · Voice · Sketch Photo"] --> B["2. Gather 5 Signals<br/>Skill · Level · Recency · Risk · Deadline"]
     B --> C{"3. Deterministic Rules<br/>(Python Policy Engine)"}
     C -->|"Urgent · High Risk · Strong · Override"| D["Direct<br/>Agent builds, you approve"]
-    C -->|"Some Skill · Rusty · Medium Deadline"| E["Assist<br/>You make the key decision"]
+    C -->|"Some Skill · Rusty · Medium Deadline"| E["Assist<br/>You make the key decisions"]
     C -->|"New Skill · Low Risk · 48h+ Slack"| F["You Lead<br/>Classroom design discussion"]
     E --> G["4. Confirmed Build Brief"]
     F --> G
@@ -284,7 +284,7 @@ Rules run top to bottom; the first match wins:
 | 7 | Confidence `< 0.40` (not yet checked) | **Quick check** | Ask one short calibration question before choosing. |
 | 8 | Score `>= 70` and practiced within 28 days | **Direct** | Don't slow down someone who is already sharp. |
 | 9 | Score `< 40` and `>= 48` hours left | **You Lead** | Enough slack to genuinely learn by designing. |
-| 10 | Everything else (medium skill, rusty `> 28` days, or 4–48h) | **Assist** | One focused decision check, then the agent builds the rest. |
+| 10 | Everything else (medium skill, rusty `> 28` days, or 4–48h) | **Assist** | Focused checks on the key decisions, then the agent builds the rest. |
 
 ### Repository Layout
 

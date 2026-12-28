@@ -2372,9 +2372,9 @@
 
     return el("div", { className: "card stack-md" }, [
       el("div", { className: "card-header" }, [
-        el("span", { className: "pill pill-assist", text: "Assist: key decision" }),
+        el("span", { className: "pill pill-assist", text: "Assist: key decisions" }),
         el("h2", { className: "card-title", text: questionText }),
-        el("p", { className: "card-subtitle", text: "Make the key decision and Kalo handles the rest." })
+        el("p", { className: "card-subtitle", text: "Make the key decisions and Kalo handles the rest." })
       ]),
       buildAiVoiceRow(questionText),
       optBlock,

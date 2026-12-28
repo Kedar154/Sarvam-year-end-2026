@@ -211,9 +211,9 @@ def format_reason(
         if score is not None and score < 40:
             return (
                 f"{label} is new to you, but you only have {format_time(hours_left)}. "
-                "You make the key decision and I'll do the rest."
+                "You make the key decisions and I'll do the rest."
             )
-        return f"You know some {label}. You make the key decision and I'll do the rest."
+        return f"You know some {label}. You make the key decisions and I'll do the rest."
     if rule == "skipped_question":
         return "You skipped the check, so I'll do it."
     if rule == "unsure_skill":
@@ -310,7 +310,7 @@ def build_brief(
         return (
             "[KALO MODE: ASSIST]\n"
             f"Task: {task_text}\n"
-            f"Key decision made by the user: {decision_block}\n\n"
+            f"Key decisions made by the user: {decision_block}\n\n"
             "Done means:\n"
             "Implement the task respecting the user's decision.\n\n"
             f"{done_line}{risk_line}"

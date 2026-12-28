@@ -189,7 +189,7 @@ def test_demo_beginner_cache_deadlines_and_no_answer_leak(tmp_path, monkeypatch)
     assert t_24h["high_risk"] is False
     assert t_24h["mode"] == "assist"
     assert t_24h["rule"] == "practise"
-    assert t_24h["reason"] == "Caching is new to you, but you only have 24 hours. You make the key decision and I'll do the rest."
+    assert t_24h["reason"] == "Caching is new to you, but you only have 24 hours. You make the key decisions and I'll do the rest."
     assert "expected_key_point" not in r_24h.text
 
     r_144h = client.post("/tasks", json={"text": "Add a cache to the product list endpoint", "hours_left": 144})
