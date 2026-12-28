@@ -81,25 +81,25 @@ Before any agent writes a line of code, fixed rules inspect **5 signals** — **
   <tr>
     <td width="33%" valign="top" align="left">
       <p align="center">
-        <img alt="Direct Mode" src="https://img.shields.io/badge/MODE_1-DIRECT-b8405e?style=for-the-badge&labelColor=1b171f" />
+        <img alt="Direct Mode" src="https://img.shields.io/badge/MODE_1-DIRECT-b8405e?style=for-the-badge&labelColor=1b171f" /><br />
+        <b>Payment bug · Due in 2h</b>
       </p>
-      <h4 align="center">Payment bug · Due in 2h</h4>
       <p><b>Signals:</b> Tight deadline + costly mistake.</p>
       <p><b>What happens:</b> No time for a lesson. Your agent fixes it immediately in an isolated copy of your repo, and you review and approve.</p>
     </td>
     <td width="33%" valign="top" align="left">
       <p align="center">
-        <img alt="Assist Mode" src="https://img.shields.io/badge/MODE_2-ASSIST-e5a93c?style=for-the-badge&labelColor=1b171f" />
+        <img alt="Assist Mode" src="https://img.shields.io/badge/MODE_2-ASSIST-e5a93c?style=for-the-badge&labelColor=1b171f" /><br />
+        <b>Orders API · Due in 3d</b>
       </p>
-      <h4 align="center">Orders API · Due in 3d</h4>
       <p><b>Signals:</b> Low risk + partial skill (or rusty).</p>
       <p><b>What happens:</b> Kalo walks you through the <b>key design decisions</b>, and your agent builds cleanly around your choices.</p>
     </td>
     <td width="33%" valign="top" align="left">
       <p align="center">
-        <img alt="You Lead Mode" src="https://img.shields.io/badge/MODE_3-YOU_LEAD-1e7e78?style=for-the-badge&labelColor=1b171f" />
+        <img alt="You Lead Mode" src="https://img.shields.io/badge/MODE_3-YOU_LEAD-1e7e78?style=for-the-badge&labelColor=1b171f" /><br />
+        <b>Caching · Due next week</b>
       </p>
-      <h4 align="center">Caching · Due next week</h4>
       <p><b>Signals:</b> Low risk + new skill + slack to learn.</p>
       <p><b>What happens:</b> Kalo opens <b>Classroom</b>. You design by typing, speaking, or sketching; the agent builds <i>your</i> plan and grows your skill bar.</p>
     </td>
