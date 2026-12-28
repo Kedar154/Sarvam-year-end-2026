@@ -75,16 +75,16 @@ Most tools force an unfair choice: **autopilot agents** that quietly erode your 
 
 ## Three Real Tasks, Three Modes
 
-Before any agent writes a line of code, fixed rules inspect **5 signals** — `skill needed` · `your level` · `recency` · `risk` · `deadline` — and pick one of **3 modes**:
+Before any agent writes a line of code, fixed rules inspect **5 signals** — **skill needed**, **your level**, **recency**, **risk**, and **deadline** — and pick one of **3 modes**:
 
 | Real task | What Kalo sees | Mode | What happens next |
 | :--- | :--- | :---: | :--- |
-| **Payment bug due in 2 hours** | Tight deadline · Costly mistake | <kbd>Direct</kbd> | No time for a lesson. Your agent fixes it in an isolated copy of your repo, and you review and approve. |
-| **Orders API pagination due in 3 days** | Low risk · Partial familiarity (or rusty) | <kbd>Assist</kbd> | Kalo walks you through the **key design decisions**, and your agent builds cleanly around your choices. |
-| **Caching due next week** | Low risk · New to you · Time to learn | <kbd>You Lead</kbd> | Kalo opens **Classroom**. You design it by typing, speaking, or sketching; the agent builds *your* design, and explaining it grows your skill bar. |
+| **Payment bug due in 2 hours** | Tight deadline · Costly mistake | ![Direct](https://img.shields.io/badge/Direct-b8405e?style=flat-square) | No time for a lesson. Your agent fixes it in an isolated copy of your repo, and you review and approve. |
+| **Orders API pagination due in 3 days** | Low risk · Partial familiarity (or rusty) | ![Assist](https://img.shields.io/badge/Assist-d48c1c?style=flat-square) | Kalo walks you through the **key design decisions**, and your agent builds cleanly around your choices. |
+| **Caching due next week** | Low risk · New to you · Time to learn | ![You Lead](https://img.shields.io/badge/You_Lead-1e7e78?style=flat-square) | Kalo opens **Classroom**. You design it by typing, speaking, or sketching; the agent builds *your* design, and explaining it grows your skill bar. |
 
 > [!TIP]
-> **Always in your control:** Clicking <kbd>Just do it</kbd> switches any task straight to <kbd>Direct</kbd> in one click — Kalo never blocks real delivery.
+> **Always in your control:** Clicking **"Just do it"** switches any task straight to **Direct** in one click — Kalo never blocks real delivery.
 
 ---
 
@@ -123,10 +123,10 @@ Organize a team of specialist agents — like **Priya**, **Kalo Coder**, and **S
 
 No API key needed. Start the standalone web app in mock mode (see [Run Kalo locally](#run-kalo-locally)) and try this 60-second walkthrough:
 
-1. **Pick a sample profile** at the top (<kbd>Beginner</kbd>) so Kalo knows you are new to caching.
+1. **Pick a sample profile** at the top (**Beginner**) so Kalo knows you are new to caching.
 2. **Type or speak a normal task:** `"Add a cache to the product list endpoint"`.
-3. **Set the deadline to <kbd>1 hour</kbd>** → Kalo picks <kbd>Direct</kbd> (*"It's due in 1 hour, so I'll do it"*).
-4. **Slide the deadline to <kbd>6 days</kbd>** → On the exact same task, Kalo flips live to <kbd>You Lead</kbd> so you design it first.
+3. **Set the deadline to `1 hour`** → Kalo picks **Direct** (*"It's due in 1 hour, so I'll do it"*).
+4. **Slide the deadline to `6 days`** → On the exact same task, Kalo flips live to **You Lead** so you design it first.
 5. **Try voice or another language** — pick any of the **11 supported languages**, speak an answer (editable before sending), or upload a whiteboard sketch photo, then open **My skills** to watch your score and confidence update.
 
 ### Everyday capabilities included
