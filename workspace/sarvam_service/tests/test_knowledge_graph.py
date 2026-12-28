@@ -21,12 +21,12 @@ from test_service import make_test_client
 def test_sarvam_service_knowledge_graph_endpoints_and_solo_attribution(tmp_path):
     backend, provider = TaskBackend(), Provider()
     with make_test_client(tmp_path, rust_handler=backend, teaching_provider=provider, structured_lead=True) as client:
-        # Initial empty graph has all 8 domains and max_depth == 3
+        # Initial empty graph has all 14 domains and max_depth == 3
         empty = client.get("/api/sarvam/skills/graph/learner-one")
         assert empty.status_code == 200
         g0 = empty.json()
         assert g0["max_depth"] == 3
-        assert len(g0["domains"]) == 8
+        assert len(g0["domains"]) == 14
         assert g0["summary"]["total_interactions"] == 0
 
         # Run a structured You Lead task and answer all 3 decisions correctly on 1st try

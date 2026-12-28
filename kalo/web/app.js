@@ -1008,7 +1008,7 @@
       navBtns.push(el("button", {
         type: "button",
         className: "btn btn-ghost btn-sm",
-        text: "Back to all 8 domains",
+        text: "Back to all domains",
         onClick: function () {
           appState.graphDomain = "all";
           renderSkillGraph();
@@ -1105,10 +1105,12 @@
       nodeById[n.id] = n;
     });
 
+    var domainIds = Array.isArray(graph.domains) ? graph.domains : [];
+
     if (summaryRow) {
       clearNode(summaryRow);
       var s = graph.summary || {};
-      summaryRow.appendChild(el("span", { className: "pill pill-sand", text: (s.domain_count || 8) + " Domains \u00b7 Max depth " + (graph.max_depth || 3) }));
+      summaryRow.appendChild(el("span", { className: "pill pill-sand", text: (s.domain_count || domainIds.length) + " Domains \u00b7 " + (s.total_nodes || 0) + " Nodes \u00b7 Max depth " + (graph.max_depth || 3) }));
       summaryRow.appendChild(el("span", { className: "pill pill-aqua", text: "Active concepts: " + Number(s.active_concepts || 0) }));
       summaryRow.appendChild(el("span", { className: "pill pill-sand", text: "Avg Elo: " + Number(s.average_elo || 1000) }));
       summaryRow.appendChild(el("span", { className: "pill attr-pill-solo", text: "Solo: " + Number(s.solo_count || 0) }));
@@ -1117,12 +1119,11 @@
     }
 
     clearNode(filters);
-    var domainIds = Array.isArray(graph.domains) ? graph.domains : [];
     filters.appendChild(el("button", {
       type: "button",
       className: "graph-filter-btn",
       "aria-pressed": appState.graphDomain === "all" ? "true" : "false",
-      text: "All 8 domains",
+      text: "All " + domainIds.length + " domains",
       onClick: function () {
         appState.graphDomain = "all";
         renderSkillGraph();
@@ -1214,15 +1215,15 @@
     }
 
     if (appState.graphDomain === "all") {
-      var w = 820;
-      var h = 470;
-      var cx = 410;
-      var cy = 235;
+      var w = 900;
+      var h = 580;
+      var cx = 450;
+      var cy = 290;
       var svg = svgEl("svg", {
         class: "graph-svg",
         viewBox: "0 0 " + w + " " + h,
         role: "img",
-        "aria-label": "Overview of all 8 knowledge domains branching to subtopics and active concepts"
+        "aria-label": "Overview of all " + domainIds.length + " knowledge domains branching to subtopics and active concepts"
       });
 
       var edgeLayer = svgEl("g");
@@ -1245,12 +1246,12 @@
         text: "KALO"
       }));
 
-      var domRx = 185;
-      var domRy = 122;
-      var subRx = 305;
-      var subRy = 192;
-      var leafRx = 372;
-      var leafRy = 216;
+      var domRx = 250;
+      var domRy = 172;
+      var subRx = 355;
+      var subRy = 238;
+      var leafRx = 415;
+      var leafRy = 266;
 
       domainIds.forEach(function (domId, idx) {
         var dom = nodeById[domId];

@@ -1,283 +1,650 @@
-"""3-level Skill Knowledge Graph: curated taxonomy, per-concept logs, attribution, and Elo/confidence rollups.
+"""3-level Skill Knowledge Graph, per-concept interaction logs, Elo, and attribution engine.
 
-Hierarchy (max depth 3):
-  Level 0: Central Domain (e.g. machine_learning)
-  Level 1: Subtopic       (e.g. reinforcement_learning)
-  Level 2: Leaf Concept   (e.g. grpo)
+Hierarchy (strictly max depth 3):
+  Level 0: Central Domain (14 Post-AI & core production engineering domains)
+  Level 1: Subtopic (52 subtopics across those domains)
+  Level 2: Leaf Concept (156 curated production-grade concepts + dynamic task concepts attached at Level 2)
 
-Attribution rules (per user specification):
-  - solo:     You Lead mode + correct on 1st try (without prior AI explanation/scaffolding)
+For each concept, Kalo maintains a chronological interaction log and derives:
+  - what_user_knows: text estimation derived from verified correct answers
+  - what_user_mistakes: text estimation derived from mistakes, retries, and AI explanations
+  - confidence: numerical confidence score [0.0, 0.98] in our estimation
+  - attribution counts: solo, assisted, ai
+  - elo: chess-style Elo rating (600-1800, baseline 1000) used to size nodes in the graph UI
+
+Exact attribution rules:
+  - solo:     You Lead mode + correct on 1st try (without prior AI explanation)
   - assisted: (Assist mode + correct) OR (You Lead mode + correct on 2nd try after hint)
-  - ai:       (Assist or You Lead + incorrect on 2nd try) OR (AI had to explain/reveal) OR (skipped/ended learning)
+  - ai:       (Assist or You Lead + incorrect on 2nd try) OR (AI had to explain the concept) OR (skipped)
 """
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass
 from typing import Any
 
-DEFAULT_ELO = 1000
-MIN_ELO = 600
-MAX_ELO = 1800
-
-INITIAL_CONFIDENCE = 0.0
-MIN_ACTIVE_CONFIDENCE = 0.15
-MAX_CONFIDENCE = 0.98
-
 ATTRIBUTION_SOLO = "solo"
 ATTRIBUTION_ASSISTED = "assisted"
 ATTRIBUTION_AI = "ai"
-VALID_ATTRIBUTIONS = frozenset({ATTRIBUTION_SOLO, ATTRIBUTION_ASSISTED, ATTRIBUTION_AI})
+VALID_ATTRIBUTIONS = {ATTRIBUTION_SOLO, ATTRIBUTION_ASSISTED, ATTRIBUTION_AI}
+
+DEFAULT_ELO = 1000
+MIN_ELO = 600
+MAX_ELO = 1800
+INITIAL_CONFIDENCE = 0.0
+MIN_ACTIVE_CONFIDENCE = 0.22
+MAX_CONFIDENCE = 0.98
 
 
 @dataclass(frozen=True)
 class ConceptNodeDef:
     id: str
     name: str
-    level: int  # 0 = domain, 1 = subtopic, 2 = concept
+    level: int  # 0 = Domain, 1 = Subtopic, 2 = Concept
     parent_id: str | None
     domain_id: str
     description: str
 
 
-# Curated 3-level concept tree (8 central domains -> 24 subtopics -> 72 leaf concepts).
+# Curated 3-level taxonomy: 14 Central Domains -> 52 Subtopics -> 156 Concepts (max depth = 3).
+# Covers all 2026 Post-AI Engineering Tracks (roadmap.sh) plus core production engineering foundations.
 _RAW_TAXONOMY: tuple[dict[str, Any], ...] = (
+    # ------------------------------------------------------------------
+    # 1. AI Engineering (AI Engineer + AI Product Builders)
+    # ------------------------------------------------------------------
     {
-        "id": "databases",
-        "name": "Databases",
-        "description": "Data modeling, SQL querying, indexing, caching, and safe schema changes.",
+        "id": "ai_engineering",
+        "name": "AI Engineering",
+        "description": "Building production user-facing applications with LLMs, RAG, evals, observability, and AI UX.",
         "children": [
             {
-                "id": "sql_querying",
-                "name": "SQL & Querying",
-                "description": "Writing accurate joins, aggregations, and efficient query plans.",
+                "id": "ai_foundations",
+                "name": "AI Foundations & Models",
+                "description": "Role boundaries, LLM APIs, tokens, structured outputs, and model trade-offs.",
                 "children": [
-                    ("joins_aggregations", "Joins & Aggregations", "Combining relational tables and grouping rows accurately."),
-                    ("query_plans", "Query Plans & Tuning", "Reading EXPLAIN output and avoiding full table scans."),
-                    ("window_functions", "Window Functions", "Ranking, running totals, and partitioned analytics in SQL."),
+                    ("ai_role_model_selection", "Model Selection & Open vs Closed", "Choosing open-weight vs frontier models by latency, cost, privacy, and capability."),
+                    ("llm_apis_structured_outputs", "LLM APIs & Structured Outputs", "JSON schemas, strict tool/output contracts, retries, and token accounting."),
+                    ("token_cost_economics", "Token Economics & Rate Budgets", "Prompt caching, token budgeting, fallback routing, and cost control."),
                 ],
             },
             {
-                "id": "indexing_storage",
-                "name": "Indexing & Caching",
-                "description": "Speeding up reads via indexes, cache keys, TTLs, and invalidation.",
+                "id": "rag_retrieval",
+                "name": "RAG & Retrieval",
+                "description": "Chunking, embeddings, vector databases, hybrid search, and reranking.",
                 "children": [
-                    ("btree_vs_hash", "B-Tree vs Hash Indexes", "Choosing index structures for range vs equality lookups."),
-                    ("composite_indexes", "Composite Indexes", "Leftmost prefix ordering and read/write index trade-offs."),
-                    ("caching_ttl", "Caching & Invalidation", "TTL expiry, cache-aside reads, and stale-write invalidation."),
+                    ("chunking_embeddings", "Chunking & Embeddings", "Semantic/structural chunking, overlap tuning, and embedding model selection."),
+                    ("rag_hybrid_search", "Vector DBs & Hybrid Search", "Combining dense vector similarity with BM25 lexical search and metadata filters."),
+                    ("reranking_rag_vs_ft", "Reranking & RAG vs Fine-Tuning", "Cross-encoder reranking and deciding between retrieval, prompting, and fine-tuning."),
                 ],
             },
             {
-                "id": "transactions_migrations",
-                "name": "Transactions & Migrations",
-                "description": "Concurrency guarantees, locking, and safe production schema evolution.",
+                "id": "ai_evaluation",
+                "name": "AI Evaluation & Evals",
+                "description": "Golden datasets, heuristics, LLM-as-a-Judge, rubrics, and automated regressions.",
                 "children": [
-                    ("acid_isolation", "ACID & Isolation Levels", "Preventing dirty, non-repeatable, and phantom reads."),
-                    ("mvcc_locking", "MVCC & Row Locking", "Handling concurrent writes without deadlocks or lost updates."),
-                    ("zero_downtime_migrations", "Schema Migrations", "Expand-contract migrations, backfills, and safe rollbacks."),
+                    ("golden_datasets_heuristics", "Golden Datasets & Heuristics", "Curating representative eval sets, deterministic assertions, and edge-case coverage."),
+                    ("llm_as_judge_rubrics", "LLM-as-a-Judge & Rubrics", "Single-output, pairwise, and reference-based scoring for groundedness and faithfulness."),
+                    ("eval_regression_ci", "Automated Eval Regressions", "Gating prompt and model changes on reproducible accuracy, safety, and latency evals."),
+                ],
+            },
+            {
+                "id": "ai_observability",
+                "name": "AI Observability & Tracing",
+                "description": "OpenTelemetry/OpenInference tracing, span tagging, alerts, and drift detection.",
+                "children": [
+                    ("otel_openinference_tracing", "OpenTelemetry & Span Tracing", "Instrumenting prompts, model versions, tool spans, and end-to-end traces."),
+                    ("token_latency_drift_alerts", "Cost, Latency & Drift Alerts", "Detecting token spikes, quality regressions, and output distribution drift."),
+                    ("agent_waterfall_replay", "Agent Waterfall & Replay", "Debugging multi-step tool failures with deterministic trace replay."),
+                ],
+            },
+            {
+                "id": "ai_product_ux",
+                "name": "AI Product & UX Patterns",
+                "description": "Rapid AI prototyping, non-deterministic UX, and eval-driven iteration.",
+                "children": [
+                    ("rapid_ai_prototyping", "Rapid AI Prototyping", "Validating AI feasibility quickly before investing in heavy infrastructure."),
+                    ("nondeterministic_ux", "Non-Deterministic UX Patterns", "Streaming previews, editable outputs, uncertainty cues, and graceful human overrides."),
+                    ("eval_driven_iteration", "Eval-Driven Product Iteration", "Turning real user corrections and failure logs into targeted product improvements."),
                 ],
             },
         ],
     },
+    # ------------------------------------------------------------------
+    # 2. AI Agents
+    # ------------------------------------------------------------------
+    {
+        "id": "ai_agents",
+        "name": "AI Agents",
+        "description": "Tool-calling loops, MCP, memory, multi-agent orchestration, gateways, and sandboxing.",
+        "children": [
+            {
+                "id": "agent_loops_tools",
+                "name": "Core Loops & Tool Use",
+                "description": "Plan-act-observe loops, tool interfaces, code/DB/API execution.",
+                "children": [
+                    ("plan_act_observe_loops", "Plan-Act-Observe Loops", "Designing bounded reasoning loops, stop conditions, and error recovery."),
+                    ("tool_schemas_descriptions", "Tool Schemas & Descriptions", "Writing unambiguous tool contracts and parameter specs so models pick reliably."),
+                    ("execution_sandboxing", "Execution Sandboxing", "Isolating bash, code, DB, and web tool calls with least-privilege permissions."),
+                ],
+            },
+            {
+                "id": "mcp_protocols",
+                "name": "Protocols & Extensions (MCP)",
+                "description": "Model Context Protocol servers/clients, security, and reusable skills.",
+                "children": [
+                    ("mcp_servers_clients", "MCP Servers & Clients", "Exposing tools, resources, and prompts over standard Model Context Protocol."),
+                    ("mcp_security_auth", "MCP Security & Permissions", "Preventing tool poisoning, scoping write tokens, and enforcing approval gates."),
+                    ("reusable_agent_skills", "Reusable Agent Skills", "Packaging domain procedures and workflows cleanly for progressive disclosure."),
+                ],
+            },
+            {
+                "id": "agent_memory",
+                "name": "Memory & State Management",
+                "description": "Short-term working state, persistent memory stores, and context compaction.",
+                "children": [
+                    ("working_memory_state", "Short-Term Working State", "Persisting checkpoints, step state, and idempotent turn progress."),
+                    ("persistent_memory_stores", "Persistent Memory Stores", "Separating episodic logs, semantic user profiles, and retrieval hygiene."),
+                    ("context_compaction", "Context Compaction", "Summarizing long trajectories without losing critical constraints or decisions."),
+                ],
+            },
+            {
+                "id": "multi_agent_systems",
+                "name": "Multi-Agent Architectures",
+                "description": "Orchestrator-worker patterns, delegation, parallel and async subagents.",
+                "children": [
+                    ("orchestrator_worker_patterns", "Orchestrator & Worker Patterns", "Decomposing complex workflows with clear ownership and verification gates."),
+                    ("parallel_subagents", "Parallel Subagent Delegation", "Fanning out independent research/coding slices safely and merging results."),
+                    ("async_background_agents", "Async & Background Agents", "Event-driven wakeups, durable queues, and human-in-the-loop checkpoints."),
+                ],
+            },
+            {
+                "id": "agent_infrastructure",
+                "name": "Agent Infrastructure & Gateways",
+                "description": "LLM gateways, loop detection, runtime guardrails, and reliability.",
+                "children": [
+                    ("llm_gateways_routing", "LLM Gateways & Routing", "Multi-provider routing (LiteLLM/OpenRouter), fallbacks, and unified telemetry."),
+                    ("loop_detection_budgets", "Loop Detection & Budgets", "Catching runaway tool loops, max-turn caps, and credit/latency circuit breakers."),
+                    ("runtime_agent_guardrails", "Runtime Guardrails & Approvals", "Deterministic policy enforcement before irreversible or production actions."),
+                ],
+            },
+        ],
+    },
+    # ------------------------------------------------------------------
+    # 3. Prompt & Context Engineering
+    # ------------------------------------------------------------------
+    {
+        "id": "prompt_context",
+        "name": "Prompt & Context Engineering",
+        "description": "Context layers, just-in-time retrieval, subagent briefing, and robustness.",
+        "children": [
+            {
+                "id": "prompt_fundamentals",
+                "name": "Prompt & Model Fundamentals",
+                "description": "Prompt vs context engineering, context windows, hallucinations, model differences.",
+                "children": [
+                    ("prompt_vs_context_eng", "Prompt vs Context Engineering", "Moving from single-turn wording tricks to holistic system context curation."),
+                    ("context_windows_hallucinations", "Context Windows & Hallucinations", "Understanding attention limits, grounding constraints, and citation checks."),
+                    ("model_behavior_differences", "Cross-Model Behavioral Tuning", "Adapting instructions across reasoning models, fast models, and classifiers."),
+                ],
+            },
+            {
+                "id": "context_design",
+                "name": "Context Architecture & Retrieval",
+                "description": "Prompt layers, just-in-time retrieval, agentic search, and context rot.",
+                "children": [
+                    ("prompt_context_layers", "Layered Context Architecture", "Separating system rules, task state, retrieved evidence, and untrusted user data."),
+                    ("jit_agentic_retrieval", "Just-in-Time Agentic Search", "Fetching exact files, docs, or rows on demand instead of stuffing prompts."),
+                    ("context_rot_management", "Preventing Context Rot & Overflow", "Pruning stale tool outputs, deduplicating facts, and keeping signal dense."),
+                ],
+            },
+            {
+                "id": "multi_agent_context",
+                "name": "Multi-Agent Context Design",
+                "description": "Briefing subagents, isolating context per subtask, and handoff schemas.",
+                "children": [
+                    ("subagent_briefing_isolation", "Subagent Briefing & Isolation", "Giving each worker minimal, exact scope so unrelated context never pollutes it."),
+                    ("handoff_state_schemas", "Handoff Summaries & Schemas", "Structured JSON/markdown handoffs that preserve constraints across agents."),
+                    ("long_context_processing", "Long-Context Strategies", "Map-reduce, hierarchical indexing, and needle-in-haystack verification."),
+                ],
+            },
+            {
+                "id": "prompt_robustness",
+                "name": "Schema & Edge-Case Robustness",
+                "description": "Output schema enforcement, edge-case testing, and graceful fallbacks.",
+                "children": [
+                    ("output_schema_enforcement", "Output Schema Enforcement", "Validating model outputs with Pydantic/JSON Schema and bounded retries."),
+                    ("prompt_edge_case_testing", "Prompt Edge-Case Testing", "Testing ambiguous inputs, empty data, multilingual text, and conflicting rules."),
+                    ("deterministic_fallback_design", "Fail-Soft & Fallback Policies", "Ensuring bad model outputs degrade cleanly without corrupting app state."),
+                ],
+            },
+        ],
+    },
+    # ------------------------------------------------------------------
+    # 4. Inference Engineering
+    # ------------------------------------------------------------------
+    {
+        "id": "inference_engineering",
+        "name": "Inference Engineering",
+        "description": "Optimizing LLM and diffusion serving, latency, throughput, KV cache, and GPU systems.",
+        "children": [
+            {
+                "id": "inference_metrics",
+                "name": "Performance Metrics & SLAs",
+                "description": "TTFT, ITL, TPS, tail latency percentiles, throughput, and RTF.",
+                "children": [
+                    ("ttft_itl_tps_metrics", "TTFT, ITL & Tokens/sec (TPS)", "Measuring Time to First Token, Inter-Token Latency, and generation speed."),
+                    ("latency_throughput_tails", "Latency vs Throughput & P99", "Balancing batching efficiency against p95/p99 tail latency SLOs."),
+                    ("rtf_multimodal_metrics", "Real-Time Factor & Streaming", "Evaluating speech, audio, and diffusion serving responsiveness."),
+                ],
+            },
+            {
+                "id": "serving_mechanics",
+                "name": "Architecture & Serving Mechanics",
+                "description": "Prefill vs decode, KV cache, MoE, quantization, and diffusion serving.",
+                "children": [
+                    ("prefill_vs_decode", "Prefill vs Decode Phases", "Compute-bound prompt processing vs memory-bandwidth-bound token generation."),
+                    ("kv_cache_management", "KV Cache & PagedAttention", "Managing KV memory footprint, prefix caching, eviction, and fragmentation."),
+                    ("moe_quantization_speculative", "MoE, Quantization & Speculative", "Mixture of Experts routing, FP8/INT4 quantization, and speculative decoding."),
+                ],
+            },
+            {
+                "id": "model_serving_strategy",
+                "name": "Serving & Model Strategy",
+                "description": "Online vs offline, async inference, shared vs dedicated, distillation.",
+                "children": [
+                    ("online_offline_async_inf", "Online, Offline & Async Inference", "Choosing interactive streaming vs batch queues for throughput and cost."),
+                    ("shared_vs_dedicated_serving", "Shared vs Dedicated Serving", "Multi-tenant GPU utilization, autoscaling cold starts, and SLA isolation."),
+                    ("distillation_reasoning_models", "Distillation & Reasoning Budgets", "Distilling large models into fast specialists and tuning reasoning tokens."),
+                ],
+            },
+            {
+                "id": "gpu_serving_systems",
+                "name": "GPU Stack & Serving Systems",
+                "description": "CUDA/C++ fundamentals, continuous batching, and K8s model serving.",
+                "children": [
+                    ("cuda_gpu_fundamentals", "CUDA, C++ & GPU Memory", "VRAM bandwidth, tensor cores, kernel fusion, and host-device transfers."),
+                    ("continuous_batching_sched", "Continuous Batching & Scheduling", "Iteration-level scheduling, chunked prefill, and preemption policies."),
+                    ("serving_engines_k8s", "Serving Engines & GPU K8s", "Deploying vLLM, TensorRT-LLM, or SGLang with GPU autoscaling in containers."),
+                ],
+            },
+        ],
+    },
+    # ------------------------------------------------------------------
+    # 5. Machine Learning, Data Science & MLOps
+    # ------------------------------------------------------------------
     {
         "id": "machine_learning",
-        "name": "Machine Learning",
-        "description": "Statistical modeling, neural networks, reinforcement learning, and evaluation.",
+        "name": "Machine Learning & MLOps",
+        "description": "Classical ML, deep learning, reinforcement learning, experimentation, and MLOps.",
         "children": [
             {
                 "id": "supervised_learning",
-                "name": "Supervised Learning",
-                "description": "Feature pipelines, classical models, and leak-free evaluation.",
+                "name": "Classical ML & Validation",
+                "description": "Math/stats, regression, trees, regularization, K-Fold/LOOCV, and metrics.",
                 "children": [
-                    ("linear_regression", "Linear Regression", "Least squares, regularization, and residual diagnostics."),
-                    ("feature_preprocessing", "Feature Preprocessing", "Normalization, encoding, and leakage-free train/val splits."),
-                    ("eval_metrics", "Evaluation & Baselines", "Choosing metrics, confusion matrices, and majority baselines."),
+                    ("feature_preprocessing", "Feature Engineering & Splitting", "Preventing data leakage, scaling, encoding, and K-Fold/LOOCV validation."),
+                    ("regression_classification", "Regression, Trees & Regularization", "Linear/logistic models, Ridge/Lasso, gradient-boosted trees, and bias-variance."),
+                    ("eval_metrics", "Classification & Ranking Metrics", "Precision, Recall, F1, ROC-AUC, Log Loss, and Confusion Matrix trade-offs."),
                 ],
             },
             {
                 "id": "neural_networks",
-                "name": "Neural Networks",
-                "description": "Architectures, optimization, backpropagation, and generalization.",
+                "name": "Deep Learning & Architectures",
+                "description": "MLPs, backprop, activations, loss functions, CNNs, Transformers, PyTorch.",
                 "children": [
-                    ("backpropagation", "Backpropagation & Optimization", "Gradients, learning rates, and vanishing/exploding signals."),
-                    ("cnn_vision", "Vision & Representation", "Flattening vs convolutions, normalization, and input tensors."),
-                    ("regularization_dropout", "Regularization & Generalization", "Preventing overfitting with weight decay, dropout, and early stopping."),
+                    ("backprop_optimization", "MLPs, Backprop & Loss Functions", "Forward/backward pass, activations, optimizers, schedules, and gradient clipping."),
+                    ("cnn_vision", "CNNs, Diffusion & Vision Models", "Convolutional inductive bias, encoder-decoder, and multimodal/diffusion workflows."),
+                    ("transformers_attention", "Transformers, Attention & Fine-Tuning", "Self-attention, positional encoding, PyTorch training, and LoRA/PEFT tuning."),
                 ],
             },
             {
                 "id": "reinforcement_learning",
                 "name": "Reinforcement Learning",
-                "description": "Policy optimization, value functions, and LLM alignment algorithms.",
+                "description": "Policy optimization, group-relative rewards, and post-training alignment.",
                 "children": [
-                    ("grpo", "GRPO", "Group Relative Policy Optimization without a separate critic network."),
-                    ("ppo", "PPO", "Clipped surrogate objectives, advantage estimation, and KL penalties."),
-                    ("reward_modeling", "Reward Modeling", "Designing verifiable rewards and preventing reward hacking."),
+                    ("grpo", "GRPO (Group Relative Policy Optimization)", "Critic-free group-normalized advantage estimation with direct KL regularization."),
+                    ("ppo_policy_gradients", "PPO & Policy Gradients", "Clipped surrogate objectives, actor-critic advantage estimation, and rollout stability."),
+                    ("reward_modeling", "RLHF, DPO & Reward Modeling", "Preference datasets, verifiable rewards, and preventing reward hacking."),
+                ],
+            },
+            {
+                "id": "data_science_experimentation",
+                "name": "Data Science & Experimentation",
+                "description": "Statistics, A/B testing, causal inference, and predictive analytics.",
+                "children": [
+                    ("ab_testing_experimentation", "A/B Testing & Experiment Design", "Power analysis, randomization units, p-hacking prevention, and guardrail metrics."),
+                    ("statistical_causal_inference", "Statistics & Causal Inference", "Confidence intervals, Bayesian vs frequentist methods, and confounding control."),
+                    ("analytics_product_metrics", "Predictive Analytics & Metrics", "Defining north-star metrics, cohort retention, and diagnosing metric regressions."),
+                ],
+            },
+            {
+                "id": "mlops_production",
+                "name": "MLOps & Production ML",
+                "description": "Data/model versioning, orchestration, IaC, CI/CD, monitoring, and Edge AI.",
+                "children": [
+                    ("model_versioning_mlflow", "Data & Model Versioning (DVC/MLflow)", "Reproducible datasets, experiment tracking, model registries, and lineage."),
+                    ("ml_orchestration_kubeflow", "Workflow Orchestration (Kubeflow)", "Automated training/retraining DAGs, feature stores, and shadow deployments."),
+                    ("ml_monitoring_edge", "Model Drift Monitoring & Edge AI", "Production telemetry (Prometheus/Grafana), data drift alerts, and on-device models."),
                 ],
             },
         ],
     },
+    # ------------------------------------------------------------------
+    # 6. AI Coding Harnesses
+    # ------------------------------------------------------------------
     {
-        "id": "cybersecurity",
-        "name": "Cybersecurity",
-        "description": "Authentication, authorization, web defense, and secret hygiene.",
+        "id": "coding_harnesses",
+        "name": "AI Coding Harnesses",
+        "description": "Terminal/cloud coding agents, rules, hooks, subagents, and spec-driven delivery.",
         "children": [
             {
-                "id": "auth_access",
-                "name": "Auth & Access Control",
-                "description": "Verifying user identity and enforcing least-privilege permissions.",
+                "id": "harness_workflows",
+                "name": "Core Agentic Coding Workflows",
+                "description": "Terminal vs cloud delegation, diff review, refactoring, and model choice.",
                 "children": [
-                    ("oauth_jwt", "OAuth & JWT Verification", "Token signing, expiry checks, audience validation, and refresh flows."),
-                    ("rbac_permissions", "RBAC & Ownership Checks", "Preventing IDOR by scoping every resource query to its owner."),
-                    ("session_cookies", "Session & Cookie Security", "HttpOnly, Secure, SameSite, and signed session cookies."),
+                    ("terminal_cloud_delegation", "Terminal vs Cloud Delegation", "Choosing interactive local sessions vs asynchronous cloud/PR agents."),
+                    ("diff_review_refactoring", "Diff Review & Safe Refactoring", "Reviewing agent diffs critically, bisecting bugs, and keeping PRs small."),
+                    ("reasoning_effort_selection", "Model & Reasoning Effort Tuning", "Matching model tier and thinking budget to task complexity and speed."),
                 ],
             },
             {
-                "id": "app_security",
-                "name": "Application Security",
-                "description": "Hardening endpoints against injection, traversal, and request forgery.",
+                "id": "harness_customization",
+                "name": "Customization, Hooks & Scaling",
+                "description": "Rules files, permissions, hooks, plugins, skills, and automated CI review.",
                 "children": [
-                    ("input_validation_xss", "Input Validation & XSS", "Strict schemas, textContent rendering, and output escaping."),
-                    ("sql_injection", "SQL Injection Defense", "Parameterized queries and strict allowlists for identifiers."),
-                    ("ssrf_csrf", "SSRF & CSRF Prevention", "Blocking internal IPs on outbound fetches and verifying request origins."),
+                    ("rules_permissions_approvals", "Rules, Permissions & Approvals", "Authoring repo AGENTS/CLAUDE rules and scoping tool approval boundaries."),
+                    ("hooks_plugins_skills", "Hooks, Plugins & Custom Skills", "Automating lint/test hooks and bundling reusable team plugins/skills."),
+                    ("scheduled_ci_code_review", "Parallel Agents & CI Review", "Running parallel worktree subagents, scheduled jobs, and automated PR reviews."),
                 ],
             },
             {
-                "id": "secrets_crypto",
-                "name": "Secrets & Cryptography",
-                "description": "Safe password storage, key handling, and transport security.",
+                "id": "harness_discipline",
+                "name": "Discipline & Engineering Safety",
+                "description": "Spec-Driven Development, secret hygiene, regression checks, and drift control.",
                 "children": [
-                    ("password_hashing", "Password Hashing", "Salted slow hashes (Argon2/bcrypt) and constant-time comparison."),
-                    ("tls_encryption", "TLS & Encryption", "Authenticated encryption and never inventing custom crypto."),
-                    ("secret_management", "Secret Hygiene", "Keeping keys server-side, redacting logs, and rotating leaked tokens."),
+                    ("spec_driven_dev", "Spec-Driven Development (SDD)", "Writing crisp specs, acceptance tests, and interfaces before generating code."),
+                    ("harness_secret_hygiene", "Secrets & Prompt Safety", "Keeping API keys out of prompts, logs, repos, and untrusted worktrees."),
+                    ("architecture_drift_control", "Preventing Context & Arch Drift", "Verifying invariants and preventing duplicated abstractions across AI sessions."),
                 ],
             },
         ],
     },
+    # ------------------------------------------------------------------
+    # 7. Forward Deployed Engineering (FDE)
+    # ------------------------------------------------------------------
     {
-        "id": "blockchain",
-        "name": "Blockchain",
-        "description": "Distributed consensus, smart contract safety, and decentralized infrastructure.",
+        "id": "forward_deployed",
+        "name": "Forward Deployed Engineering",
+        "description": "Customer schema audits, core engineering gates, rapid prototyping, and production AI shipping.",
         "children": [
             {
-                "id": "consensus_protocols",
-                "name": "Consensus & Data Structures",
-                "description": "How decentralized nodes agree on state and verify inclusion.",
+                "id": "fde_core_gates",
+                "name": "Core Engineering Gates",
+                "description": "DSA, Git/GitHub fluency, Shell/Bash, and clean coding under pressure.",
                 "children": [
-                    ("proof_of_stake", "Proof of Stake", "Validator staking, slashing conditions, and finality epochs."),
-                    ("bft_finality", "BFT & Fork Choice", "Safety vs liveness trade-offs under Byzantine faults."),
-                    ("merkle_trees", "Merkle Trees & Proofs", "Cryptographic inclusion proofs and state root verification."),
+                    ("dsa_problem_solving", "Data Structures & Algorithms", "Choosing right structures, complexity trade-offs, and debugging tricky edge cases."),
+                    ("git_github_workflows", "Git, Branching & PR Fluency", "Clean history, rebasing, conflict resolution, and safe production hotfixes."),
+                    ("shell_bash_automation", "Shell, Bash & CLI Fluency", "Fast log inspection, text pipelines, environment debugging, and scripting."),
                 ],
             },
             {
-                "id": "smart_contracts",
-                "name": "Smart Contracts",
-                "description": "Writing secure, gas-efficient on-chain execution logic.",
+                "id": "fde_customer_data",
+                "name": "Customer Data & Integration",
+                "description": "Auditing messy schemas, legacy connectors, and custom data pipelines.",
                 "children": [
-                    ("reentrancy_safety", "Reentrancy & CEI Pattern", "Checks-Effects-Interactions and reentrancy guards."),
-                    ("evm_gas_optimization", "Gas & Storage Packing", "Minimizing SSTORE writes, calldata usage, and storage slots."),
-                    ("token_standards", "Token Standards & Access", "ERC-20/721 invariants, allowance races, and role controls."),
+                    ("customer_schema_audits", "Customer Data & Schema Audits", "Profiling messy real-world tables, null anomalies, and undocumented business rules."),
+                    ("legacy_system_integration", "Legacy System Integration", "Bridging enterprise ERPs, auth boundaries, webhooks, and brittle APIs."),
+                    ("customer_eval_alignment", "Customer Eval & KPI Alignment", "Translating vague stakeholder goals into measurable accuracy and ROI rubrics."),
                 ],
             },
             {
-                "id": "web3_infra",
-                "name": "Web3 Infrastructure",
-                "description": "Off-chain indexing, wallet signing, and Layer-2 scaling.",
+                "id": "fde_production_delivery",
+                "name": "Full-Stack Prototyping & Rollout",
+                "description": "Rapid end-to-end delivery under ambiguity and production handoff.",
                 "children": [
-                    ("wallet_signing", "Wallet Signing & Nonces", "EIP-712 typed signatures and replay protection."),
-                    ("rpc_indexing", "Event Indexing & Reorgs", "Handling chain reorganizations and idempotent event ingestion."),
-                    ("layer2_rollups", "Layer-2 Rollups", "Optimistic vs ZK rollups, data availability, and bridging."),
+                    ("ambiguous_end_to_end_delivery", "Shipping Under Ambiguity", "Scoping MVPs tightly, de-risking unknowns fast, and iterating with users live."),
+                    ("rapid_fullstack_prototyping", "Rapid Full-Stack Prototyping", "Wiring functional UI, API, DB, and AI workflows cleanly in hours, not weeks."),
+                    ("enterprise_rollout_handoff", "Production Rollout & Handoff", "Runbooks, feature flags, security sign-off, and feeding patterns back to core product."),
                 ],
             },
         ],
     },
+    # ------------------------------------------------------------------
+    # 8. Databases & Data Engineering
+    # ------------------------------------------------------------------
     {
-        "id": "backend_apis",
-        "name": "Backend & APIs",
-        "description": "HTTP API design, resilience patterns, and structured data pipelines.",
+        "id": "databases",
+        "name": "Databases & Data Engineering",
+        "description": "SQL, NoSQL, indexing, caching, migrations, ETL/Reverse ETL, and data governance.",
         "children": [
             {
-                "id": "http_rest_design",
-                "name": "HTTP & REST Design",
-                "description": "Clean contracts, status codes, pagination, and idempotency.",
+                "id": "sql_querying",
+                "name": "SQL, NoSQL & Query Tuning",
+                "description": "Relational modeling, query plans, PostgreSQL, Redis, and MongoDB.",
                 "children": [
-                    ("status_codes_errors", "Status Codes & Error Contracts", "Using 4xx vs 5xx accurately with structured error bodies."),
-                    ("pagination_filtering", "Pagination & Filtering", "Cursor vs offset pagination, stable sorting, and query limits."),
-                    ("idempotency_keys", "Idempotency Keys", "Safely retrying state-mutating endpoints without duplicate effects."),
+                    ("joins_aggregations", "Joins & Aggregations", "Correct SQL joins, CTEs, window functions, and fan-out prevention."),
+                    ("query_plans", "Query Plans & EXPLAIN", "Reading EXPLAIN ANALYZE to eliminate sequential scans and slow sorts."),
+                    ("schema_normalization", "SQL vs NoSQL Data Modeling", "Choosing PostgreSQL, Redis, or MongoDB schemas for access patterns."),
                 ],
             },
             {
-                "id": "distributed_services",
-                "name": "API Resilience",
-                "description": "Protecting services under traffic spikes and upstream outages.",
+                "id": "indexing_storage",
+                "name": "Indexing, Caching & Scaling",
+                "description": "B-Tree/GIN indexes, caching tiers, TTL invalidation, and sharding.",
                 "children": [
-                    ("rate_limiting", "Rate Limiting & Quotas", "Token buckets, sliding windows, and atomic per-user/IP caps."),
-                    ("circuit_breakers", "Timeouts & Fallbacks", "Bounded timeouts, jittered backoff, and fail-soft degradation."),
-                    ("webhooks_events", "Webhooks & Signatures", "Verifying webhook HMACs and handling out-of-order deliveries."),
+                    ("btree_gin_indexes", "B-Tree, GIN & Composite Indexes", "Index column ordering, selectivity, covering indexes, and write overhead."),
+                    ("caching_ttl", "Caching, TTL & Invalidation", "Cache-aside, write-through, TTL jitter, stampede protection, and Redis eviction."),
+                    ("partitioning_sharding", "Partitioning, Sharding & Replicas", "Table partitioning, read replicas, shard keys, and hot-partition mitigation."),
+                ],
+            },
+            {
+                "id": "transactions_migrations",
+                "name": "Transactions & Migrations",
+                "description": "ACID guarantees, MVCC isolation, zero-downtime migrations, and locks.",
+                "children": [
+                    ("acid_isolation", "ACID & Isolation Levels", "Preventing dirty reads, lost updates, and write skew with MVCC."),
+                    ("zero_downtime_migrations", "Zero-Downtime Migrations", "Expand-and-contract rollouts, online indexes, and safe schema backfills."),
+                    ("deadlocks_locking", "Locks & Deadlock Avoidance", "Row vs table locks, lock ordering, and retry strategies."),
                 ],
             },
             {
                 "id": "data_pipelines",
-                "name": "Data Processing & Parsing",
-                "description": "Streaming ETL, regex/token parsing, and schema validation.",
+                "name": "Data Engineering & Governance",
+                "description": "ETL/Reverse ETL, data quality, warehouses, lineage, and governance.",
                 "children": [
-                    ("streaming_etl", "Streaming & Batching", "Processing large CSV/JSON inputs in bounded memory."),
-                    ("regex_tokenization", "Regex & Text Parsing", "Boundary-safe patterns, ReDoS avoidance, and structured extraction."),
-                    ("schema_validation", "Schema & Boundary Validation", "Strict Pydantic/JSON contracts and rejecting malformed payloads."),
+                    ("streaming_etl", "ETL, Reverse ETL & Streaming", "Bounded-memory batch/stream pipelines, warehouses, and incremental loads."),
+                    ("schema_validation", "Data Quality & Schema Contracts", "Input/schema validation, quarantining bad rows, and idempotent ingestion."),
+                    ("data_lineage_governance", "Data Lineage & Governance", "Metadata catalogs, PII masking/tokenization, retention, and auditability."),
                 ],
             },
         ],
     },
+    # ------------------------------------------------------------------
+    # 9. Backend & APIs
+    # ------------------------------------------------------------------
+    {
+        "id": "backend_apis",
+        "name": "Backend & APIs",
+        "description": "HTTP/REST/GraphQL, pagination, resilience, rate limiting, and backend performance.",
+        "children": [
+            {
+                "id": "http_rest_design",
+                "name": "HTTP, REST & GraphQL Design",
+                "description": "Clean API contracts, status codes, pagination, and idempotency.",
+                "children": [
+                    ("status_codes_errors", "REST, GraphQL & Error Contracts", "Consistent HTTP semantics, GraphQL N+1 prevention, and structured errors."),
+                    ("pagination_filtering", "Pagination & Filtering", "Cursor vs offset pagination, deterministic ordering, and query bounds."),
+                    ("idempotency_keys", "Idempotency & Safe Retries", "Deduplicating mutations with idempotency keys and request tokens."),
+                ],
+            },
+            {
+                "id": "distributed_services",
+                "name": "Service Resilience & Integrations",
+                "description": "Rate limiting, retries, circuit breakers, and webhook delivery.",
+                "children": [
+                    ("rate_limiting", "Rate Limiting & Quotas", "Token-bucket/sliding-window throttling per user, IP, and tenant."),
+                    ("retries_circuit_breakers", "Retries, Backoff & Circuit Breakers", "Exponential backoff with jitter, timeouts, and failing fast on outages."),
+                    ("webhooks_callbacks", "Webhooks & Async Callbacks", "HMAC signature verification, replay protection, and delivery retries."),
+                ],
+            },
+            {
+                "id": "backend_parsing_perf",
+                "name": "Parsing & Backend Performance",
+                "description": "Regex/text parsing, profiling, connection pooling, and resource limits.",
+                "children": [
+                    ("regex_tokenization", "Regex, Parsing & Text Pipelines", "Safe bounded patterns, preventing ReDoS, and deterministic tokenizers."),
+                    ("connection_pooling_perf", "Pooling & Backend Performance", "DB/HTTP connection pools, CPU/memory profiling, and latency budgets."),
+                    ("api_versioning_contracts", "API Versioning & Compatibility", "Additive evolution, deprecation headers, and backwards-compatible contracts."),
+                ],
+            },
+        ],
+    },
+    # ------------------------------------------------------------------
+    # 10. System Design & Architecture
+    # ------------------------------------------------------------------
     {
         "id": "systems_concurrency",
-        "name": "Systems & Concurrency",
-        "description": "Async execution, locking, background queues, and system architecture.",
+        "name": "System Design & Architecture",
+        "description": "Distributed reliability, queues, concurrency, load balancing, and design trade-offs.",
         "children": [
+            {
+                "id": "system_architecture",
+                "name": "Distributed System Design",
+                "description": "Service boundaries, load balancing, reliability, and design patterns.",
+                "children": [
+                    ("service_boundaries", "Service Boundaries & Design Patterns", "Clean modular interfaces, cohesion, and knowing monolith vs microservice trade-offs."),
+                    ("load_balancing", "Load Balancing & Horizontal Scaling", "Health checks, stateless scaling, sticky sessions, and graceful draining."),
+                    ("fault_tolerance", "Fault Tolerance & Consistency", "Graceful degradation, CAP/consistency trade-offs, and multi-AZ failover."),
+                ],
+            },
             {
                 "id": "async_parallelism",
                 "name": "Async & Concurrency",
-                "description": "Event loops, locks, race prevention, and thread safety.",
+                "description": "Event loops, locks, race conditions, and worker pools.",
                 "children": [
-                    ("event_loops", "Event Loops & Non-Blocking I/O", "Keeping CPU/sync I/O off the asyncio event loop."),
-                    ("locks_race_conditions", "Locks & Race Conditions", "Eliminating TOCTOU bugs with atomic transactions and locks."),
-                    ("deadlock_prevention", "Deadlock Prevention", "Consistent lock ordering, timeouts, and lock-free patterns."),
+                    ("event_loops_async", "Async Event Loops & Non-Blocking I/O", "Avoiding event-loop starvation and handling cancellation/timeouts cleanly."),
+                    ("locks_race_conditions", "Locks, Atomics & Race Conditions", "Eliminating check-then-act races with atomic updates and per-key locks."),
+                    ("worker_pools", "Worker Pools & Bounded Parallelism", "Semaphores, concurrency limits, and preventing thread/task exhaustion."),
                 ],
             },
             {
                 "id": "queues_workers",
-                "name": "Queues & Background Jobs",
-                "description": "Reliable asynchronous task execution and failure recovery.",
+                "name": "Queues & Event-Driven Systems",
+                "description": "Background jobs, dead-letter queues, backpressure, and outbox patterns.",
                 "children": [
-                    ("background_jobs", "Background Workers", "Decoupling slow work with persistent job state and polling."),
-                    ("retry_backoff", "Retries & Exponential Backoff", "Idempotent retries, jitter, and respecting Retry-After."),
-                    ("dead_letter_queues", "Dead-Letter & Recovery", "Quarantining poison jobs and recovering orphaned runs after crashes."),
-                ],
-            },
-            {
-                "id": "system_architecture",
-                "name": "System Design",
-                "description": "Component boundaries, trade-offs, and failure isolation.",
-                "children": [
-                    ("service_boundaries", "Module & Service Boundaries", "Clean interfaces, dependency direction, and separation of concerns."),
-                    ("load_balancing", "Scaling & Load Balancing", "Stateless workers, connection pooling, and horizontal scaling."),
-                    ("fault_tolerance", "Fault Tolerance & Recovery", "Graceful degradation, health checks, and deterministic fallbacks."),
+                    ("background_jobs", "Background Jobs & Event Queues", "Decoupling slow work via brokers, idempotent consumers, and visibility timeouts."),
+                    ("dead_letter_queues", "Dead-Letter Queues & Outbox", "Capturing poison messages safely and guaranteeing transactional event publishing."),
+                    ("backpressure_batching", "Backpressure & Micro-Batching", "Protecting downstream services from traffic bursts with bounded queues."),
                 ],
             },
         ],
     },
+    # ------------------------------------------------------------------
+    # 11. Cybersecurity & AI Red Teaming
+    # ------------------------------------------------------------------
+    {
+        "id": "cybersecurity",
+        "name": "Cybersecurity & AI Red Teaming",
+        "description": "AppSec, IAM, API security, threat modeling, and adversarial AI safety.",
+        "children": [
+            {
+                "id": "auth_access",
+                "name": "IAM, Auth & Access Control",
+                "description": "OAuth/JWT, RBAC, session hardening, and agent identity scopes.",
+                "children": [
+                    ("oauth_jwt", "OAuth2, OIDC & JWT Security", "Token signature validation, expiry, audience checks, and safe refresh flows."),
+                    ("rbac_permissions", "IAM, RBAC & Least Privilege", "Tenant isolation, object-level ownership checks, and scoped agent permissions."),
+                    ("session_hardening", "Session & Cookie Hardening", "HttpOnly/Secure/SameSite flags, session rotation, and revocation."),
+                ],
+            },
+            {
+                "id": "app_security",
+                "name": "AppSec & API Threat Modeling",
+                "description": "OWASP Top 10, injection defense, XSS/CSRF/CORS, and API abuse.",
+                "children": [
+                    ("injection_defense", "SQL, Command & SSRF Defense", "Parameterized queries, strict allowlists, and blocking unsafe outbound requests."),
+                    ("xss_csrf_cors", "XSS, CSRF & CORS Hardening", "Safe DOM rendering, CSP headers, CSRF tokens, and strict origin policies."),
+                    ("rate_abuse_defense", "API Threat Modeling & Abuse", "STRIDE threat modeling, anti-enumeration, and brute-force mitigation."),
+                ],
+            },
+            {
+                "id": "secrets_crypto",
+                "name": "Cryptography, Secrets & Data Safety",
+                "description": "Password hashing, encryption/tokenization, TLS, and secrets hygiene.",
+                "children": [
+                    ("password_hashing", "Password Hashing & Encryption", "Argon2/bcrypt hashing, AES-GCM encryption at rest, and key rotation."),
+                    ("secrets_management", "Secrets Management & Hygiene", "Vaults/env isolation, preventing leaks in git/logs/clients, and rotation."),
+                    ("tls_signing", "TLS, HMAC & Network Security", "Transport security, request signing, mTLS, and network segmentation."),
+                ],
+            },
+            {
+                "id": "ai_red_teaming",
+                "name": "AI Red Teaming & Agent Safety",
+                "description": "Adversarial testing, prompt injection, jailbreaks, and runtime AI safety.",
+                "children": [
+                    ("prompt_injection_defense", "Direct & Indirect Prompt Injection", "Separating untrusted retrieved content from instructions and preventing data exfil."),
+                    ("jailbreak_adversarial_testing", "Jailbreaks & Adversarial Evals", "Red-teaming system prompts, safety boundaries, and automated attack suites."),
+                    ("agent_permission_boundaries", "Agent Exfiltration & Tool Safety", "Blocking unauthorized tool escalation, secret leakage, and destructive actions."),
+                ],
+            },
+        ],
+    },
+    # ------------------------------------------------------------------
+    # 12. DevOps, Cloud & Testing
+    # ------------------------------------------------------------------
+    {
+        "id": "devops_testing",
+        "name": "DevOps, Cloud & Testing",
+        "description": "Linux, Docker, Kubernetes, Terraform, CI/CD, observability, and automated testing.",
+        "children": [
+            {
+                "id": "automated_testing",
+                "name": "Automated Testing & Verification",
+                "description": "Unit, integration, contract, and deterministic test design.",
+                "children": [
+                    ("unit_mocking", "Unit Tests & Mocking", "Isolating external APIs and asserting edge-case invariants cleanly."),
+                    ("integration_contracts", "Integration & E2E Contracts", "Verifying full request lifecycles, DB transactions, and state transitions."),
+                    ("deterministic_clocks", "Deterministic Time & State", "Injecting fake clocks/seeds to eliminate flaky tests."),
+                ],
+            },
+            {
+                "id": "ci_cd_deployment",
+                "name": "Containers, Cloud & IaC",
+                "description": "Linux, Docker, Kubernetes, AWS/Cloudflare, Terraform, and CI/CD.",
+                "children": [
+                    ("docker_containers", "Linux, Docker & Kubernetes", "Multi-stage containers, K8s pods/probes, volumes, and least-privilege images."),
+                    ("github_actions_ci", "CI/CD Pipelines & Rollouts", "GitHub Actions/GitLab CI gates, canary deploys, and automated rollbacks."),
+                    ("env_configuration", "Terraform, Ansible & Cloud Infra", "Infrastructure as Code (AWS/Cloudflare), env validation, and dependency pinning."),
+                ],
+            },
+            {
+                "id": "observability_debugging",
+                "name": "Observability & Debugging",
+                "description": "Prometheus, Grafana, tracing, structured logging, and incident recovery.",
+                "children": [
+                    ("root_cause_tracing", "Root Cause Analysis & Tracing", "Distributed traces, minimal reproductions, and bisecting production regressions."),
+                    ("structured_logging", "Prometheus, Grafana & Logs", "RED/USE metrics, dashboards, alerting SLOs, and PII-safe structured logs."),
+                    ("error_recovery", "Error Handling & Incident Recovery", "Actionable errors, runbooks, circuit breaking, and post-mortem guardrails."),
+                ],
+            },
+        ],
+    },
+    # ------------------------------------------------------------------
+    # 13. Frontend & UI Engineering
+    # ------------------------------------------------------------------
     {
         "id": "frontend_ui",
-        "name": "Frontend & UI",
-        "description": "Client state management, responsive layout, accessibility, and browser APIs.",
+        "name": "Frontend & UI Engineering",
+        "description": "Client state management, responsive layouts, accessibility, and browser APIs.",
         "children": [
             {
                 "id": "state_architecture",
-                "name": "Frontend State",
-                "description": "Managing async UI state, forms, polling, and race conditions.",
+                "name": "Frontend State & Streaming UI",
+                "description": "Single source of truth, forms, optimistic updates, and live streams.",
                 "children": [
-                    ("client_state_sync", "Async State & Request Races", "Preventing stale poll overwrites with sequence guards."),
-                    ("form_validation", "Forms & Draft Preservation", "Validating inputs clearly and never wiping user drafts on error."),
-                    ("optimistic_updates", "Optimistic UI & Rollback", "Updating UI cleanly while handling network failures gracefully."),
+                    ("client_state_sync", "Client State & Server Sync", "Preventing stale closures, polling races, and out-of-order responses."),
+                    ("form_validation_ux", "Forms, Validation & Streaming UX", "Accessible validation, SSE/streaming token rendering, and retry states."),
+                    ("optimistic_updates", "Optimistic UI & Rollback", "Fast perceived latency with clean rollback on server failure."),
                 ],
             },
             {
@@ -285,56 +652,59 @@ _RAW_TAXONOMY: tuple[dict[str, Any], ...] = (
                 "name": "CSS & Accessibility",
                 "description": "Responsive layouts, visual hierarchy, and inclusive controls.",
                 "children": [
-                    ("css_grid_flexbox", "CSS Grid & Flexbox", "Predictable alignment, wrapping, and spacing across viewports."),
-                    ("responsive_design", "Responsive Mobile Design", "Working cleanly from 360px phones to wide desktops."),
-                    ("accessibility_a11y", "Keyboard & Screen Readers", "ARIA roles, focus management, and reduced-motion support."),
+                    ("css_grid_flexbox", "CSS Grid, Flexbox & Tokens", "Predictable alignment, wrapping, and consistent design token usage."),
+                    ("responsive_design", "Responsive Mobile Design", "Working cleanly from 360px phones to wide desktop displays."),
+                    ("accessibility_a11y", "Keyboard & Screen Readers", "ARIA roles, focus management, contrast, and reduced-motion support."),
                 ],
             },
             {
                 "id": "browser_performance",
                 "name": "Browser APIs & Performance",
-                "description": "Audio/media capture, DOM efficiency, and asset loading.",
+                "description": "Audio/media capture, DOM efficiency, Web Vitals, and storage.",
                 "children": [
-                    ("media_capture_apis", "MediaRecorder & Audio APIs", "Cross-browser MIME negotiation, stream cleanup, and timers."),
-                    ("dom_rendering", "DOM Efficiency & Focus", "Avoiding full-tree DOM wipes during live updates."),
-                    ("bundle_caching", "Assets & Browser Storage", "Safe local/session storage and clean object URL revocation."),
+                    ("media_capture_apis", "MediaRecorder & Audio APIs", "Cross-browser MIME negotiation, mic stream cleanup, and clip timers."),
+                    ("dom_rendering", "DOM Efficiency & Web Vitals", "Avoiding full-tree DOM wipes, layout thrashing, and main-thread jank."),
+                    ("bundle_caching", "Bundles, Storage & Asset Caching", "Code splitting, safe session/local storage, and object URL cleanup."),
                 ],
             },
         ],
     },
+    # ------------------------------------------------------------------
+    # 14. Blockchain & Web3
+    # ------------------------------------------------------------------
     {
-        "id": "devops_testing",
-        "name": "DevOps & Testing",
-        "description": "Automated verification, CI/CD pipelines, and production debugging.",
+        "id": "blockchain",
+        "name": "Blockchain & Web3",
+        "description": "Smart contract security, consensus protocols, and Web3 infrastructure.",
         "children": [
             {
-                "id": "automated_testing",
-                "name": "Automated Testing",
-                "description": "Unit, integration, contract, and deterministic test design.",
+                "id": "smart_contracts",
+                "name": "Smart Contracts",
+                "description": "EVM execution, reentrancy safety, gas efficiency, and standards.",
                 "children": [
-                    ("unit_mocking", "Unit Tests & Mocking", "Isolating external APIs and asserting edge-case invariants."),
-                    ("integration_contracts", "Integration & E2E Tests", "Verifying full request lifecycles and state transitions."),
-                    ("deterministic_clocks", "Deterministic Time & State", "Injecting fake clocks and avoiding flaky sleep-based tests."),
+                    ("reentrancy_safety", "Reentrancy & Checks-Effects", "Updating state before external calls and applying reentrancy guards."),
+                    ("gas_optimization", "Gas Optimization & Storage", "Packing storage slots, calldata vs memory, and avoiding unbounded loops."),
+                    ("token_standards", "Token Standards (ERC-20/721)", "Safe transfer hooks, approval races, and invariant testing."),
                 ],
             },
             {
-                "id": "ci_cd_deployment",
-                "name": "CI/CD & Deployment",
-                "description": "Reproducible builds, containers, and environment config.",
+                "id": "consensus_protocols",
+                "name": "Consensus & Protocols",
+                "description": "Fault-tolerant agreement, finality, and cryptographic proofs.",
                 "children": [
-                    ("docker_containers", "Containers & Persistence", "Slim images, health checks, and persistent storage volumes."),
-                    ("github_actions_ci", "CI Pipelines", "Running tests, linters, and builds automatically on every push."),
-                    ("env_configuration", "Config & Dependency Pinning", "Validating env vars, pinning versions, and separating dev/prod."),
+                    ("consensus_finality", "Consensus & Finality", "PoS/BFT safety vs liveness trade-offs and fork-choice rules."),
+                    ("merkle_proofs", "Merkle Trees & State Proofs", "Efficient inclusion proofs, sparse trees, and light-client verification."),
+                    ("staking_economics", "Cryptoeconomics & Slashing", "Incentive alignment, MEV mitigation, and validator slashing."),
                 ],
             },
             {
-                "id": "observability_debugging",
-                "name": "Debugging & Observability",
-                "description": "Tracing failures, structured logs, and isolating root causes.",
+                "id": "web3_infra",
+                "name": "Web3 Infrastructure",
+                "description": "Wallets, RPC indexing, reorg handling, and L2 rollups.",
                 "children": [
-                    ("root_cause_tracing", "Root Cause Analysis", "Reading stack traces, minimal repros, and bisecting regressions."),
-                    ("structured_logging", "Structured Logging", "Recording latency, status, and reason codes without leaking PII."),
-                    ("error_recovery", "Error Handling & Guardrails", "Actionable user errors and safe state recovery after failures."),
+                    ("wallet_signing", "Wallet Signatures & Nonces", "EIP-712 typed signing, replay protection, and nonce management."),
+                    ("indexing_reorgs", "Indexing & Reorg Handling", "Idempotent event indexers resilient to chain reorganizations."),
+                    ("l2_rollups", "L2 Rollups & Bridges", "Optimistic vs ZK rollups, data availability, and cross-chain finality."),
                 ],
             },
         ],
@@ -388,7 +758,7 @@ def _build_taxonomy() -> tuple[dict[str, ConceptNodeDef], dict[str, list[str]], 
 
 CONCEPT_NODES, CHILDREN_MAP, DOMAIN_IDS = _build_taxonomy()
 
-# Seamless aliases from legacy 16 flat Kalo skill IDs & common aliases to curated graph nodes.
+# Seamless aliases from legacy 16 flat Kalo skill IDs & common natural aliases to curated graph nodes.
 LEGACY_SKILL_ALIASES: dict[str, str] = {
     "sql": "joins_aggregations",
     "db_migrations": "zero_downtime_migrations",
@@ -406,7 +776,46 @@ LEGACY_SKILL_ALIASES: dict[str, str] = {
     "data_processing": "streaming_etl",
     "system_design": "service_boundaries",
     "error_handling": "error_recovery",
-    # Common natural aliases from LLM plans
+    # Post-AI & natural aliases from LLM plans
+    "rag": "rag_hybrid_search",
+    "vector_db": "rag_hybrid_search",
+    "embeddings": "chunking_embeddings",
+    "reranking": "reranking_rag_vs_ft",
+    "evals": "golden_datasets_heuristics",
+    "llm_as_a_judge": "llm_as_judge_rubrics",
+    "llm_judge": "llm_as_judge_rubrics",
+    "mcp": "mcp_servers_clients",
+    "tool_calling": "tool_schemas_descriptions",
+    "subagents": "parallel_subagents",
+    "multi_agent": "orchestrator_worker_patterns",
+    "llm_gateway": "llm_gateways_routing",
+    "context_engineering": "prompt_vs_context_eng",
+    "prompt_engineering": "prompt_vs_context_eng",
+    "prompt_injection": "prompt_injection_defense",
+    "jailbreak": "jailbreak_adversarial_testing",
+    "red_teaming": "jailbreak_adversarial_testing",
+    "kv_cache": "kv_cache_management",
+    "ttft": "ttft_itl_tps_metrics",
+    "vllm": "serving_engines_k8s",
+    "cuda": "cuda_gpu_fundamentals",
+    "quantization": "moe_quantization_speculative",
+    "mlops": "model_versioning_mlflow",
+    "mlflow": "model_versioning_mlflow",
+    "dvc": "model_versioning_mlflow",
+    "kubeflow": "ml_orchestration_kubeflow",
+    "ab_testing": "ab_testing_experimentation",
+    "claude_code": "hooks_plugins_skills",
+    "codex": "terminal_cloud_delegation",
+    "spec_driven_development": "spec_driven_dev",
+    "fde": "customer_schema_audits",
+    "dsa": "dsa_problem_solving",
+    "git": "git_github_workflows",
+    "bash": "shell_bash_automation",
+    "kubernetes": "docker_containers",
+    "terraform": "env_configuration",
+    "prometheus": "structured_logging",
+    "grafana": "structured_logging",
+    "opentelemetry": "otel_openinference_tracing",
     "pagination": "pagination_filtering",
     "rate_limit": "rate_limiting",
     "jwt": "oauth_jwt",
@@ -425,30 +834,58 @@ LEGACY_SKILL_ALIASES: dict[str, str] = {
 
 # Keyword heuristics to attach brand-new concepts under the best Level-1 subtopic (enforcing max depth 3).
 _DYNAMIC_PARENT_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("rag_retrieval", ("rag", "chunk", "embed", "vector", "bm25", "rerank", "retriev", "faiss", "qdrant", "pinecone")),
+    ("ai_evaluation", ("eval", "golden", "judge", "rubric", "grounded", "faithful", "benchmark")),
+    ("ai_observability", ("otel", "opentelemetry", "openinference", "span", "waterfall", "drift")),
+    ("ai_product_ux", ("prototype", "ai_ux", "nondeterministic", "copilot_ux")),
+    ("ai_foundations", ("llm_api", "structured_output", "token_budget", "open_weight")),
+    ("mcp_protocols", ("mcp", "model_context", "tool_poison")),
+    ("agent_memory", ("memory", "compact", "episodic", "working_state")),
+    ("multi_agent_systems", ("subagent", "multi_agent", "orchestrat", "delegat", "swarm")),
+    ("agent_infrastructure", ("gateway", "litellm", "openrouter", "loop_detect", "guardrail")),
+    ("agent_loops_tools", ("tool_call", "agent_loop", "sandbox", "plan_act")),
+    ("context_design", ("context_rot", "context_layer", "agentic_search", "jit_retriev")),
+    ("multi_agent_context", ("briefing", "handoff", "long_context")),
+    ("prompt_robustness", ("schema_enforce", "fallback", "prompt_test")),
+    ("prompt_fundamentals", ("prompt", "context_window", "hallucinat")),
+    ("inference_metrics", ("ttft", "itl", "tps", "rtf", "tail_latency", "p99")),
+    ("serving_mechanics", ("kv_cache", "prefill", "decode", "pagedattention", "moe", "quantiz", "speculative")),
+    ("model_serving_strategy", ("distill", "offline_inf", "dedicated_serv", "reasoning_model")),
+    ("gpu_serving_systems", ("cuda", "gpu", "vllm", "tensorrt", "sglang", "continuous_batch")),
+    ("harness_customization", ("hook", "plugin", "skill_md", "claude_md", "agents_md", "ci_review")),
+    ("harness_discipline", ("spec_driven", "sdd", "vibe_cod", "arch_drift")),
+    ("harness_workflows", ("claude_code", "codex", "grok_build", "harness", "diff_review")),
+    ("fde_core_gates", ("dsa", "algorithm", "leetcode", "git", "bash", "shell")),
+    ("fde_customer_data", ("customer_data", "schema_audit", "legacy_integrat", "erp")),
+    ("fde_production_delivery", ("forward_deploy", "fde", "ambiguit", "rollout")),
     ("reinforcement_learning", ("rl", "grpo", "ppo", "dpo", "rlhf", "policy", "reward", "bandit", "q_learning")),
-    ("neural_networks", ("neural", "cnn", "rnn", "transformer", "attention", "mnist", "pytorch", "backprop", "dropout", "activation", "embedding", "llm", "lora", "layer", "epoch")),
-    ("supervised_learning", ("regression", "classification", "feature", "split", "baseline", "metric", "dataset", "normaliz", "cross_val", "overfit", "scikit", "sklearn", "ml")),
-    ("indexing_storage", ("cache", "caching", "ttl", "redis", "index", "btree", "storage", "evict")),
-    ("transactions_migrations", ("migration", "schema", "transaction", "mvcc", "acid", "isolation", "rollback")),
-    ("sql_querying", ("sql", "query", "join", "postgres", "sqlite", "mysql", "database", "table", "aggregat")),
-    ("auth_access", ("auth", "jwt", "oauth", "rbac", "permission", "session", "cookie", "login", "token")),
-    ("app_security", ("xss", "csrf", "ssrf", "injection", "sanitiz", "security", "cors", "escap")),
-    ("secrets_crypto", ("secret", "password", "hash", "bcrypt", "argon", "encrypt", "tls", "crypto", "hmac")),
+    ("neural_networks", ("neural", "cnn", "rnn", "transformer", "attention", "mnist", "pytorch", "tensorflow", "backprop", "dropout", "activation", "lora", "diffusion")),
+    ("data_science_experimentation", ("ab_test", "causal", "hypothesis", "bayesian", "cohort", "experiment", "statistic")),
+    ("mlops_production", ("mlops", "mlflow", "dvc", "kubeflow", "feature_store", "edge_ai")),
+    ("supervised_learning", ("regression", "classification", "feature", "split", "baseline", "metric", "dataset", "normaliz", "cross_val", "kfold", "loocv", "ridge", "lasso", "roc", "auc", "sklearn")),
+    ("indexing_storage", ("cache", "caching", "ttl", "redis", "index", "btree", "gin", "shard", "partition", "evict")),
+    ("transactions_migrations", ("migration", "transaction", "mvcc", "acid", "isolation", "rollback", "deadlock")),
+    ("sql_querying", ("sql", "query", "join", "postgres", "sqlite", "mysql", "mongodb", "nosql", "database", "explain")),
+    ("data_pipelines", ("csv", "etl", "reverse_etl", "stream", "lineage", "governance", "warehouse", "parquet", "validat", "batch", "pipeline")),
+    ("ai_red_teaming", ("injection", "jailbreak", "red_team", "adversarial", "exfil")),
+    ("auth_access", ("auth", "jwt", "oauth", "oidc", "rbac", "iam", "permission", "session", "cookie", "login")),
+    ("app_security", ("xss", "csrf", "ssrf", "owasp", "sanitiz", "security", "cors", "threat_model")),
+    ("secrets_crypto", ("secret", "password", "hash", "bcrypt", "argon", "encrypt", "tls", "crypto", "hmac", "masking", "tokeniz")),
     ("smart_contracts", ("solidity", "evm", "contract", "gas", "reentrancy", "erc20", "erc721", "abi")),
-    ("consensus_protocols", ("consensus", "merkle", "stake", "bft", "blockchain", "validator", "block")),
+    ("consensus_protocols", ("consensus", "merkle", "stake", "bft", "blockchain", "validator")),
     ("web3_infra", ("wallet", "web3", "rollup", "rpc", "reorg", "chain", "nonce")),
-    ("http_rest_design", ("rest", "http", "endpoint", "pagination", "status_code", "idempoten", "route", "api")),
+    ("http_rest_design", ("rest", "graphql", "http", "endpoint", "pagination", "status_code", "idempoten", "route", "api")),
     ("distributed_services", ("rate_limit", "circuit", "webhook", "backoff", "throttle", "quota")),
-    ("data_pipelines", ("csv", "json", "etl", "stream", "parse", "regex", "batch", "pipeline", "validat")),
-    ("async_parallelism", ("async", "await", "thread", "lock", "race", "deadlock", "concurren", "mutex")),
-    ("queues_workers", ("queue", "worker", "celery", "kafka", "job", "retry", "dlq")),
-    ("system_architecture", ("architect", "design", "boundary", "scale", "load_balanc", "fault", "microservice")),
-    ("state_architecture", ("state", "react", "hook", "form", "poll", "optimistic", "frontend")),
+    ("backend_parsing_perf", ("regex", "parse", "tokeniz", "pool", "profil")),
+    ("async_parallelism", ("async", "await", "thread", "lock", "race", "concurren", "mutex")),
+    ("queues_workers", ("queue", "worker", "celery", "kafka", "job", "retry", "dlq", "outbox")),
+    ("system_architecture", ("architect", "design", "boundary", "scale", "load_balanc", "fault", "microservice", "cap")),
+    ("state_architecture", ("state", "react", "hook", "form", "poll", "optimistic", "frontend", "sse")),
     ("layout_rendering", ("css", "grid", "flex", "layout", "responsive", "a11y", "aria", "ui")),
-    ("browser_performance", ("dom", "media", "audio", "mic", "recorder", "bundle", "browser")),
+    ("browser_performance", ("dom", "media", "audio", "mic", "recorder", "bundle", "browser", "vitals")),
     ("automated_testing", ("test", "pytest", "mock", "assert", "fixture", "clock", "spec")),
-    ("ci_cd_deployment", ("docker", "ci", "cd", "deploy", "github_action", "container", "env", "config")),
-    ("observability_debugging", ("debug", "log", "trace", "error", "exception", "fallback", "monitor")),
+    ("ci_cd_deployment", ("docker", "kubernetes", "k8s", "terraform", "ansible", "aws", "cloudflare", "linux", "ci", "cd", "deploy", "github_action", "container", "env")),
+    ("observability_debugging", ("debug", "log", "trace", "prometheus", "grafana", "error", "exception", "incident", "monitor")),
 )
 
 
@@ -481,7 +918,6 @@ def infer_parent_subtopic(concept_id: str, concept_name: str = "", context_text:
             return node.parent_id
         if node.level == 1:
             return node.id
-        # Level 0 domain -> return its first subtopic
         return CHILDREN_MAP[node.id][0]
 
     haystack = f"{concept_id} {concept_name} {context_text}".lower()
@@ -568,8 +1004,6 @@ def classify_attribution(
             return ATTRIBUTION_SOLO
         return ATTRIBUTION_ASSISTED
 
-    # Incorrect answer: on 2nd+ try it becomes AI-attributed; on 1st try caller keeps decision open
-    # (if persisted directly as a resolved event, an unresolved miss also maps to 'ai').
     return ATTRIBUTION_AI
 
 
@@ -614,8 +1048,6 @@ def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
         if isinstance(ts, str) and ts.strip():
             last_ts = ts.strip()
 
-        # Skip intermediate pending-retry log lines from double-counting Elo/attribution counts,
-        # while still capturing their mistake text for qualitative analysis.
         is_pending = bool(entry.get("pending_retry"))
         objective = str(entry.get("objective") or entry.get("component") or "").strip()
         feedback = str(entry.get("feedback") or entry.get("misconception") or "").strip()
@@ -661,7 +1093,6 @@ def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
 
     total = solo_count + assisted_count + ai_count
     if total == 0:
-        # Only pending-retry logs exist so far -> low confidence, preserve mistake text.
         return {
             "elo": DEFAULT_ELO,
             "score": 0.0,
@@ -680,7 +1111,6 @@ def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
             "last_practiced_at": last_ts,
         }
 
-    # Confidence grows with evidence count and consistency of recent outcomes.
     running_sum = numeric_outcomes[0]
     misses: list[float] = []
     for idx in range(1, len(numeric_outcomes)):
@@ -692,7 +1122,6 @@ def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
     raw_conf = (total / (total + 3.5)) * max(0.35, agreement)
     confidence = round(max(MIN_ACTIVE_CONFIDENCE, min(MAX_CONFIDENCE, raw_conf)), 3)
 
-    # 0-100 normalized skill score derived from Elo for compatibility with existing rules.
     score_100 = round(max(0.0, min(100.0, (elo - 650.0) / 8.5)), 1)
 
     if solo_count >= assisted_count and solo_count >= ai_count and solo_count > 0:
@@ -751,25 +1180,17 @@ def build_knowledge_graph_payload(
     concept_logs_by_id: dict[str, list[dict[str, Any]]],
     custom_concepts: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build the full 3-level Knowledge Graph JSON payload (nodes, edges, hierarchy, rollups).
-
-    - Level 2 (Leaf concepts): metrics computed directly from each concept's interaction log.
-    - Level 1 (Subtopics): rolled up from their Level 2 children (plus any direct subtopic logs).
-    - Level 0 (Domains): rolled up from their Level 1 subtopics (plus any direct domain logs).
-    """
+    """Build the full 3-level Knowledge Graph JSON payload (nodes, edges, hierarchy, rollups)."""
     custom_map = custom_concepts or {}
 
-    # Normalize logs by resolved concept id.
     logs_by_node: dict[str, list[dict[str, Any]]] = {}
     for raw_cid, entries in (concept_logs_by_id or {}).items():
         cid = resolve_concept_id(raw_cid)
         logs_by_node.setdefault(cid, []).extend(entries)
 
-    # Sort each concept's logs chronologically by created_at / id.
     for cid in logs_by_node:
         logs_by_node[cid].sort(key=lambda e: (str(e.get("created_at") or e.get("timestamp") or ""), int(e.get("id") or 0)))
 
-    # Copy children map so we can attach dynamic Level-2 concepts cleanly (max depth 3).
     children_map: dict[str, list[str]] = {k: list(v) for k, v in CHILDREN_MAP.items()}
     node_defs: dict[str, ConceptNodeDef] = dict(CONCEPT_NODES)
 
@@ -795,7 +1216,6 @@ def build_knowledge_graph_payload(
         children_map[parent_sub].append(cid)
         children_map[cid] = []
 
-    # 1. Compute metrics for all Level-2 leaf nodes first.
     node_payloads: dict[str, dict[str, Any]] = {}
     for nid, ndef in node_defs.items():
         if ndef.level != 2:
@@ -838,14 +1258,16 @@ def build_knowledge_graph_payload(
 
         elo = int(round(weighted_elo_num / weighted_elo_den)) if weighted_elo_den > 0 else DEFAULT_ELO
 
-        # Parent confidence reflects both child confidence and breadth across children.
         if total == 0:
             confidence = 0.0
         else:
             child_confs = [node_payloads[c]["confidence"] for c in child_ids]
             avg_child_conf = sum(child_confs) / max(1, len(child_confs))
-            active_conf = sum(c["confidence"] for c in active_children) / max(1, len(active_children)) if active_children else (direct_metrics["confidence"] if direct_metrics else 0.2)
-            # Blend active mastery confidence with breadth coverage so parents look brighter as more children are explored.
+            active_conf = (
+                sum(c["confidence"] for c in active_children) / max(1, len(active_children))
+                if active_children
+                else (direct_metrics["confidence"] if direct_metrics else 0.2)
+            )
             confidence = round(min(MAX_CONFIDENCE, max(MIN_ACTIVE_CONFIDENCE, 0.55 * active_conf + 0.45 * avg_child_conf)), 3)
 
         score_100 = round(max(0.0, min(100.0, (elo - 650.0) / 8.5)), 1) if total > 0 else 0.0
@@ -880,7 +1302,6 @@ def build_knowledge_graph_payload(
             else (direct_metrics["what_user_mistakes"] if direct_metrics else "No recurring mistakes logged.")
         )
 
-        # Collect most recent logs across direct + children.
         combined_logs = list(direct_logs)
         for c in child_ids:
             combined_logs.extend(node_payloads[c].get("recent_logs") or [])
@@ -910,16 +1331,13 @@ def build_knowledge_graph_payload(
             "recent_logs": combined_logs[:10],
         }
 
-    # 2. Roll up Level-1 subtopics.
     for nid, ndef in node_defs.items():
         if ndef.level == 1:
             node_payloads[nid] = _rollup_parent(ndef, children_map.get(nid, []))
 
-    # 3. Roll up Level-0 central domains.
     for dom_id in DOMAIN_IDS:
         node_payloads[dom_id] = _rollup_parent(node_defs[dom_id], children_map.get(dom_id, []))
 
-    # Build clean edge list (parent -> child).
     edges: list[dict[str, Any]] = []
     for parent_id, child_ids in children_map.items():
         for cid in child_ids:

@@ -139,34 +139,56 @@ def _sample_lesson(mode: str = "lead", skill_id: str = "grpo", skill_name: str =
     }
 
 
-def test_curated_taxonomy_is_three_levels_with_grpo_and_eight_domains():
-    assert len(DOMAIN_IDS) == 8
+def test_curated_taxonomy_is_three_levels_with_post_ai_and_core_domains():
+    assert len(DOMAIN_IDS) == 14
     for expected in (
-        "databases",
+        "ai_engineering",
+        "ai_agents",
+        "prompt_context",
+        "inference_engineering",
         "machine_learning",
-        "cybersecurity",
-        "blockchain",
+        "coding_harnesses",
+        "forward_deployed",
+        "databases",
         "backend_apis",
         "systems_concurrency",
-        "frontend_ui",
+        "cybersecurity",
         "devops_testing",
+        "frontend_ui",
+        "blockchain",
     ):
         assert expected in DOMAIN_IDS
 
     # Every curated node respects depth <= 3 (levels 0, 1, 2)
     assert max(node.level for node in CONCEPT_NODES.values()) == 2
-    assert "grpo" in CONCEPT_NODES
-    grpo_path = get_concept_path("grpo")
-    assert [step["id"] for step in grpo_path] == [
-        "machine_learning",
-        "reinforcement_learning",
-        "grpo",
-    ]
-    assert [step["level"] for step in grpo_path] == ["0", "1", "2"]
+    assert len([n for n in CONCEPT_NODES.values() if n.level == 2]) >= 150
 
-    # Legacy flat skill IDs map cleanly to curated concepts
+    # Verify key 3-level Post-AI & ML paths
+    expected_paths = {
+        "grpo": ["machine_learning", "reinforcement_learning", "grpo"],
+        "rag_hybrid_search": ["ai_engineering", "rag_retrieval", "rag_hybrid_search"],
+        "llm_as_judge_rubrics": ["ai_engineering", "ai_evaluation", "llm_as_judge_rubrics"],
+        "mcp_servers_clients": ["ai_agents", "mcp_protocols", "mcp_servers_clients"],
+        "context_rot_management": ["prompt_context", "context_design", "context_rot_management"],
+        "kv_cache_management": ["inference_engineering", "serving_mechanics", "kv_cache_management"],
+        "ttft_itl_tps_metrics": ["inference_engineering", "inference_metrics", "ttft_itl_tps_metrics"],
+        "model_versioning_mlflow": ["machine_learning", "mlops_production", "model_versioning_mlflow"],
+        "ab_testing_experimentation": ["machine_learning", "data_science_experimentation", "ab_testing_experimentation"],
+        "spec_driven_dev": ["coding_harnesses", "harness_discipline", "spec_driven_dev"],
+        "customer_schema_audits": ["forward_deployed", "fde_customer_data", "customer_schema_audits"],
+        "prompt_injection_defense": ["cybersecurity", "ai_red_teaming", "prompt_injection_defense"],
+    }
+    for cid, want in expected_paths.items():
+        path = get_concept_path(cid)
+        assert [step["id"] for step in path] == want
+        assert [step["level"] for step in path] == ["0", "1", "2"]
+
+    # Legacy flat skill IDs and Post-AI aliases map cleanly to curated concepts
     assert resolve_concept_id("caching") == "caching_ttl"
     assert resolve_concept_id("sql") == "joins_aggregations"
+    assert resolve_concept_id("rag") == "rag_hybrid_search"
+    assert resolve_concept_id("mcp") == "mcp_servers_clients"
+    assert resolve_concept_id("kv_cache") == "kv_cache_management"
 
     # Dynamic concepts attach under closest Level-1 subtopic and never exceed depth 3
     parent = infer_parent_subtopic("dpo_beta_tuning", "DPO Beta Tuning", "reinforcement learning preference loss")
@@ -177,9 +199,9 @@ def test_curated_taxonomy_is_three_levels_with_grpo_and_eight_domains():
     assert dyn_path[1]["id"] == "reinforcement_learning"
     assert dyn_path[2]["id"] == "dpo_beta_tuning"
 
-    # Planner catalogue covers all 8 domains
+    # Planner catalogue covers all 14 domains
     catalogue = curated_catalogue_for_planner()
-    assert len(catalogue) == 8
+    assert len(catalogue) == 14
 
 
 def test_exact_solo_assisted_ai_attribution_rules():
@@ -425,12 +447,12 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
 def test_knowledge_graph_http_endpoints_and_profile_seeding(tmp_path):
     client = TestClient(_make_app(tmp_path))
 
-    # Empty graph still returns all 8 curated domains at depth 3
+    # Empty graph still returns all 14 curated domains at depth 3
     empty = client.get("/skills/graph")
     assert empty.status_code == 200
     g0 = empty.json()
     assert g0["max_depth"] == 3
-    assert len(g0["domains"]) == 8
+    assert len(g0["domains"]) == 14
     assert g0["summary"]["total_interactions"] == 0
 
     # Loading rusty_expert seeds rich multi-domain concept logs (including GRPO, caching, SQL, security)
