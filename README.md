@@ -154,10 +154,12 @@ No API key needed. Start the standalone web app in mock mode (see [Run Kalo loca
 
 ### Everyday capabilities included
 
-- **Voice input (English, Hindi & Hinglish):** Dictate a task and its deadline aloud, or speak Classroom answers — always shown in an editable transcript before sending.
-- **Whiteboard & sketch photos:** Upload a hand-drawn design photo or PDF (up to 10 MB); Kalo extracts editable text before the agent builds.
-- **Coaching in 11 languages:** Questions, options, hints, and reasons in English, Hindi, Bengali, Gujarati, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, and Telugu — with optional AI-labelled voice readout.
-- **Honest skill & confidence tracking:** Separates *what you know* (**score**) from *how sure Kalo is* (**confidence**). Old practice fades gently, hints reduce credit, and **AI-written code earns zero personal credit**.
+| Capability | What it does |
+| :--- | :--- |
+| **Voice input (English, Hindi & Hinglish)** | Dictate a task and its deadline aloud, or speak Classroom answers — always shown in an editable transcript before sending. |
+| **Whiteboard & sketch photos** | Upload a hand-drawn design photo or PDF (up to 10 MB); Kalo extracts editable text before the agent builds. |
+| **Coaching in 11 languages** | Questions, options, hints, and reasons in English, Hindi, Bengali, Gujarati, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, and Telugu — with optional AI-labelled voice readout. |
+| **Honest skill & confidence tracking** | Separates *what you know* (**score**) from *how sure Kalo is* (**confidence**). Old practice fades gently, hints reduce credit, and **AI-written code earns zero personal credit**. |
 
 ---
 
