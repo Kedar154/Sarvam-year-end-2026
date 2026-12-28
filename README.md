@@ -220,16 +220,16 @@ Rules run top to bottom; the first match wins:
 
 Eight Sarvam AI products run through Kalo — each handling one clear job:
 
-| Sarvam Product | What it does in Kalo | Implementation |
+| Sarvam Product | What it does in Kalo | Code |
 | :--- | :--- | :--- |
-| **Prism Decisions API** (`sarvam-prism`) | Tags task skills, flags harm risk, scores open-ended answers on a weighted rubric, checks design completeness, and estimates starting skills from past work | [`kalo/sarvam/prism.py`](kalo/sarvam/prism.py) · [`kalo/sarvam/past_work.py`](kalo/sarvam/past_work.py) · [`workspace/sarvam_service/sarvam_client.py`](workspace/sarvam_service/sarvam_client.py) |
-| **Sarvam 105B** (`sarvam-105b`) | Builds task-specific design plans, plain-English explanations, concrete examples, multiple-choice options, Socratic hints, and specific feedback | [`kalo/sarvam/chat.py`](kalo/sarvam/chat.py) · [`workspace/sarvam_service/lead_pipeline.py`](workspace/sarvam_service/lead_pipeline.py) |
-| **Token Factory** (`deepseekv4.1-flash-1017` / `glm5.3`) | Generates non-executed code previews in the standalone demo runner | [`kalo/sarvam/chat.py`](kalo/sarvam/chat.py) · [`kalo/runners/demo.py`](kalo/runners/demo.py) |
-| **Saaras v4** (`/speech-to-text`) | Transcribes spoken answers in English, Hindi, and Hinglish (`transcribe` / `codemix`) into an editable text box | [`kalo/sarvam/speech.py`](kalo/sarvam/speech.py) · [`workspace/sarvam_service/sarvam_client.py`](workspace/sarvam_service/sarvam_client.py) |
-| **Bulbul v4 Flash** (`/text-to-speech`) | Optional, AI-labelled voice readout of coaching questions in the chosen language (MP3, never autoplayed) | [`kalo/sarvam/speech.py`](kalo/sarvam/speech.py) |
-| **Document AI** (`/doc-ai/v1/job/parse`) | Reads uploaded whiteboard photos and PDFs (10 MB max, safe ZIP extraction) into editable design text | [`kalo/sarvam/docs.py`](kalo/sarvam/docs.py) |
-| **Mayura v1** (`/translate`) | Translates coaching questions, options, hints, and reasons across all 11 supported languages while preserving code identifiers | [`kalo/sarvam/translate.py`](kalo/sarvam/translate.py) |
-| **Dictate v2** (`/v2/dictate`) | Turns one spoken sentence into a clean task description plus local-timezone deadline | [`kalo/sarvam/dictate.py`](kalo/sarvam/dictate.py) |
+| **Prism Decisions API**<br />`sarvam-prism` | Tags task skills, flags harm risk, scores open-ended answers on a weighted rubric, checks design completeness, and estimates starting skills from past work. | [prism.py](kalo/sarvam/prism.py)<br />[past_work.py](kalo/sarvam/past_work.py)<br />[sarvam_client.py](workspace/sarvam_service/sarvam_client.py) |
+| **Sarvam 105B**<br />`sarvam-105b` | Builds task-specific design plans, plain-English explanations, concrete examples, multiple-choice options, Socratic hints, and specific feedback. | [chat.py](kalo/sarvam/chat.py)<br />[lead_pipeline.py](workspace/sarvam_service/lead_pipeline.py) |
+| **Token Factory**<br />`deepseekv4.1-flash` · `glm5.3` | Generates non-executed code previews in the standalone demo runner. | [chat.py](kalo/sarvam/chat.py)<br />[demo.py](kalo/runners/demo.py) |
+| **Saaras v4**<br />`/speech-to-text` | Transcribes spoken answers in English, Hindi, and Hinglish (`transcribe` / `codemix`) into an editable text box. | [speech.py](kalo/sarvam/speech.py)<br />[sarvam_client.py](workspace/sarvam_service/sarvam_client.py) |
+| **Bulbul v4 Flash**<br />`/text-to-speech` | Optional, AI-labelled voice readout of coaching questions in the chosen language (MP3, never autoplayed). | [speech.py](kalo/sarvam/speech.py) |
+| **Document AI**<br />`/doc-ai/v1/job/parse` | Reads uploaded whiteboard photos and PDFs (up to 10 MB, safe ZIP extraction) into editable design text. | [docs.py](kalo/sarvam/docs.py) |
+| **Mayura v1**<br />`/translate` | Translates coaching questions, options, hints, and reasons across all 11 supported languages while preserving code identifiers. | [translate.py](kalo/sarvam/translate.py) |
+| **Dictate v2**<br />`/v2/dictate` | Turns one spoken sentence into a clean task description plus local-timezone deadline. | [dictate.py](kalo/sarvam/dictate.py) |
 
 ---
 
@@ -239,11 +239,11 @@ All numbers below come from real local test runs and live Sarvam API checks *(ti
 
 | What was checked | Recorded result | Source |
 | :--- | :--- | :--- |
-| **Workspace teaching service tests** | **95 passed**, 1 skipped (`13.2 s`) | [`workspace/sarvam_service/tests/`](workspace/sarvam_service/tests/) |
-| **Live Sarvam integration smoke test** | **8 / 8 products OK** (`19 s`) | [`kalo/smoke.py`](kalo/smoke.py) |
-| **9-scenario live Prism mode eval** | **9 / 9 (100%)**, avg latency `719 ms` | [`workspace/sarvam_service/eval_prism.py`](workspace/sarvam_service/eval_prism.py) |
-| **40-task safety policy eval** | **0 unsafe hand-backs** on high-risk or `< 4h` tasks | [`kalo/evals/run.py`](kalo/evals/run.py) |
-| **Live end-to-end Classroom tasks** | Completed & verified (Fashion-MNIST NN `4/4` in `3m 51s`, streaming CSV import `4/4`) | Shown in [Inside Kalo](#inside-kalo) |
+| **Workspace teaching service tests** | **95 passed**, 1 skipped (`13.2 s`) | [tests/](workspace/sarvam_service/tests/) |
+| **Live Sarvam integration smoke test** | **8 / 8 products OK** (`19 s`) | [smoke.py](kalo/smoke.py) |
+| **9-scenario live Prism mode eval** | **9 / 9 (100%)**, avg latency `719 ms` | [eval_prism.py](workspace/sarvam_service/eval_prism.py) |
+| **40-task safety policy eval** | **0 unsafe hand-backs** on high-risk or `< 4h` tasks | [run.py](kalo/evals/run.py) |
+| **Live end-to-end Classroom tasks** | Completed & verified (Fashion-MNIST NN `4/4` in `3m 51s`, streaming CSV import `4/4`) | [Inside Kalo](#inside-kalo) |
 
 ---
 
