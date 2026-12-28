@@ -1476,6 +1476,10 @@ a:hover {
   background: #d99a26;
 }
 
+.legend-exposure {
+  background: #5c7cfa;
+}
+
 .legend-ai {
   background: #c44d42;
 }
@@ -1649,6 +1653,11 @@ a:hover {
 .attr-pill-assisted {
   background: rgb(var(--w-lemon));
   color: rgb(var(--w-ink));
+}
+
+.attr-pill-exposure {
+  background: rgb(var(--w-aqua));
+  color: rgb(var(--w-link));
 }
 
 .attr-pill-ai {

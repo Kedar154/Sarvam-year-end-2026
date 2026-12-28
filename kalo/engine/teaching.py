@@ -14,10 +14,14 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from engine.knowledge_graph import (
+    ASSISTANCE_AI_RESOLVED,
+    ASSISTANCE_EXPLANATION,
     ATTRIBUTION_AI,
     ATTRIBUTION_ASSISTED,
+    ATTRIBUTION_EXPOSURE,
     ATTRIBUTION_SOLO,
     classify_attribution,
+    derive_assistance_level,
     resolve_concept_id,
 )
 
@@ -214,7 +218,8 @@ def public_lesson(lesson: dict[str, Any] | None) -> dict[str, Any] | None:
     decision = current_decision(lesson)
     current: dict[str, Any] | None = None
     if decision is not None and not lesson.get("error") and lesson.get("status") != "released":
-        hide_intro = bool(known_skills.get(decision.skill_id)) and not bool(assisted.get(decision.id))
+        ai_explained_map = lesson.get("ai_explained") or {}
+        hide_intro = bool(known_skills.get(decision.skill_id)) and not bool(ai_explained_map.get(decision.id))
         current = {
             "id": lesson["question_id"],
             "decision_id": decision.id,
@@ -426,6 +431,7 @@ async def apply_lesson_action(
                             "mode": current.get("mode") or "lead",
                             "attempt": max(1, int((current.get("attempts") or {}).get(item["id"]) or 1)),
                             "accepted": False,
+                            "assistance_level": ASSISTANCE_AI_RESOLVED,
                             "attribution": ATTRIBUTION_AI,
                             "pending_retry": False,
                             "question": item.get("question", ""),
@@ -521,6 +527,7 @@ async def apply_lesson_action(
                 "attempt": int((current.get("attempts") or {}).get(decision.id) or 0),
                 "accepted": False,
                 "assisted": True,
+                "assistance_level": ASSISTANCE_EXPLANATION,
                 "attribution": ATTRIBUTION_AI,
                 "pending_retry": False,
                 "skip_legacy_evidence": True,
@@ -561,7 +568,14 @@ async def apply_lesson_action(
         ai_explained_flag = bool((current.get("ai_explained") or {}).get(decision.id))
         explanation_shown = not (
             bool((current.get("known_skills") or {}).get(decision.skill_id))
-            and not bool((current.get("assisted") or {}).get(decision.id))
+            and not ai_explained_flag
+        )
+        assistance_level = derive_assistance_level(
+            mode=lesson_mode,
+            accepted=accepted,
+            attempt=attempt_num,
+            ai_explained=ai_explained_flag,
+            explanation_shown=explanation_shown,
         )
         attribution = classify_attribution(
             mode=lesson_mode,
@@ -569,12 +583,14 @@ async def apply_lesson_action(
             attempt=attempt_num,
             ai_explained=ai_explained_flag,
             explanation_shown=explanation_shown,
+            assistance_level=assistance_level,
         )
         concept_id = resolve_concept_id(decision.skill_id, decision.skill_name)
         plan_title = str((current.get("plan") or {}).get("title") or "")
         submitted_answer = selected.text if selected is not None else clean_text
 
         pending_retry = (not accepted) and attempt_num < 2
+        skip_legacy = False
         if attribution == ATTRIBUTION_SOLO:
             outcome = "independent_success"
             ev_score = 1.0
@@ -583,6 +599,11 @@ async def apply_lesson_action(
             outcome = "assisted_success"
             ev_score = 0.75
             ev_hints = 1
+        elif attribution == ATTRIBUTION_EXPOSURE:
+            outcome = "learning_exposure"
+            ev_score = 0.0
+            ev_hints = 1
+            skip_legacy = True
         else:
             outcome = "needs_practice"
             ev_score = 0.0
@@ -598,8 +619,17 @@ async def apply_lesson_action(
             "components": components,
             "outcome": outcome,
             "attribution": attribution,
+            "assistance_level": assistance_level,
             "attempt": attempt_num,
-            "support": "ai_resolved" if attribution == ATTRIBUTION_AI else ("explanation_or_retry" if attribution == ATTRIBUTION_ASSISTED else "verification"),
+            "support": (
+                "learning_exposure"
+                if attribution == ATTRIBUTION_EXPOSURE
+                else (
+                    "ai_resolved"
+                    if attribution == ATTRIBUTION_AI
+                    else ("explanation_or_retry" if attribution == ATTRIBUTION_ASSISTED else "verification")
+                )
+            ),
             "summary": decision.objective,
         }
         evidence_event = {
@@ -612,8 +642,10 @@ async def apply_lesson_action(
             "attempt": attempt_num,
             "accepted": accepted,
             "assisted": attribution != ATTRIBUTION_SOLO,
+            "assistance_level": assistance_level,
             "attribution": attribution,
             "pending_retry": pending_retry,
+            "skip_legacy_evidence": skip_legacy,
             "outcome": outcome,
             "score": ev_score,
             "hints": ev_hints,

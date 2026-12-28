@@ -25,8 +25,20 @@ from typing import Any
 
 ATTRIBUTION_SOLO = "solo"
 ATTRIBUTION_ASSISTED = "assisted"
+ATTRIBUTION_EXPOSURE = "exposure"
 ATTRIBUTION_AI = "ai"
-VALID_ATTRIBUTIONS = {ATTRIBUTION_SOLO, ATTRIBUTION_ASSISTED, ATTRIBUTION_AI}
+VALID_ATTRIBUTIONS = {ATTRIBUTION_SOLO, ATTRIBUTION_ASSISTED, ATTRIBUTION_EXPOSURE, ATTRIBUTION_AI}
+
+ASSISTANCE_NONE = "none"
+ASSISTANCE_HINT = "hint"
+ASSISTANCE_EXPLANATION = "explanation"
+ASSISTANCE_AI_RESOLVED = "ai_resolved"
+VALID_ASSISTANCE_LEVELS = {
+    ASSISTANCE_NONE,
+    ASSISTANCE_HINT,
+    ASSISTANCE_EXPLANATION,
+    ASSISTANCE_AI_RESOLVED,
+}
 
 DEFAULT_ELO = 1000
 MIN_ELO = 600
@@ -977,7 +989,7 @@ def curated_catalogue_for_planner() -> list[dict[str, Any]]:
     return catalogue
 
 
-def classify_attribution(
+def derive_assistance_level(
     *,
     mode: str,
     accepted: bool,
@@ -986,25 +998,59 @@ def classify_attribution(
     explanation_shown: bool = False,
     skipped: bool = False,
 ) -> str:
-    """Apply exact Solo / Assisted / AI credit rules.
+    """Record assistance context separately from correctness before deriving an outcome."""
+    if skipped:
+        return ASSISTANCE_AI_RESOLVED
+    if not accepted and int(attempt) >= 2 and not ai_explained:
+        return ASSISTANCE_AI_RESOLVED
+    if ai_explained or explanation_shown:
+        return ASSISTANCE_EXPLANATION
+    normalized_mode = (mode or "lead").strip().lower()
+    if normalized_mode in {"assist", "partial_assist"} or int(attempt) >= 2:
+        return ASSISTANCE_HINT
+    return ASSISTANCE_NONE
 
-    - solo:     You Lead mode + correct on 1st try + NO upfront concept explanation shown + AI did not explain.
-    - assisted: (Assist mode + correct) OR (You Lead mode + correct on 2nd try after hint)
-                OR (correct on 1st try after an upfront teaching explanation was displayed before the question).
-    - ai:       Skipped/ended learning, OR AI had to explain (uncertainty/clarification), OR incorrect on 2nd+ try.
+
+def classify_attribution(
+    *,
+    mode: str,
+    accepted: bool,
+    attempt: int,
+    ai_explained: bool = False,
+    explanation_shown: bool = False,
+    skipped: bool = False,
+    assistance_level: str | None = None,
+) -> str:
+    """Derive mastery/exposure outcome strictly from separated correctness and assistance context.
+
+    - solo:     Correct on own (assistance_level == 'none': You Lead, 1st try, no hint, no explanation).
+    - assisted: Correct after a hint only (assistance_level == 'hint': Assist without explanation, or Lead 2nd try after hint).
+    - exposure: Correct after seeing an upfront concept explanation or clarification (assistance_level == 'explanation').
+                Counts as learning exposure ONLY — requires a fresh unaided question before mastery credit (0 Elo gain).
+    - ai:       Incorrect answer, explanation-only turn, 2nd-try failure (AI resolved), or skipped/ended learning.
     """
-    if skipped or ai_explained:
+    if skipped:
         return ATTRIBUTION_AI
 
-    normalized_mode = (mode or "lead").strip().lower()
-    is_assist = normalized_mode in {"assist", "partial_assist"}
-    attempt_num = max(1, int(attempt))
+    level = (assistance_level or "").strip().lower()
+    if level not in VALID_ASSISTANCE_LEVELS:
+        level = derive_assistance_level(
+            mode=mode,
+            accepted=accepted,
+            attempt=attempt,
+            ai_explained=ai_explained,
+            explanation_shown=explanation_shown,
+            skipped=skipped,
+        )
 
-    if accepted:
-        if not is_assist and attempt_num == 1 and not explanation_shown:
-            return ATTRIBUTION_SOLO
+    if not accepted:
+        return ATTRIBUTION_AI
+    if level == ASSISTANCE_NONE:
+        return ATTRIBUTION_SOLO
+    if level == ASSISTANCE_HINT:
         return ATTRIBUTION_ASSISTED
-
+    if level == ASSISTANCE_EXPLANATION:
+        return ATTRIBUTION_EXPOSURE
     return ATTRIBUTION_AI
 
 
@@ -1025,7 +1071,7 @@ _NON_SUBSTANTIVE_ANSWERS = frozenset({
 
 
 def _substantive_answer(text: str) -> str:
-    cleaned = _clean_snippet(text, max_len=130)
+    cleaned = _clean_snippet(text, max_len=140)
     if cleaned.lower() in _NON_SUBSTANTIVE_ANSWERS:
         return ""
     if len(cleaned) < 4:
@@ -1047,151 +1093,291 @@ def _task_diversity_cap(distinct_tasks: int) -> float:
     return MAX_CONFIDENCE
 
 
-def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
-    """Derive Elo, task-variety-aware confidence, attribution counts, and answer-derived summaries.
+def _infer_entry_assistance_level(entry: dict[str, Any], attr: str, accepted: bool) -> str:
+    raw = str(entry.get("assistance_level") or "").strip().lower()
+    if raw in VALID_ASSISTANCE_LEVELS:
+        return raw
+    if attr == ATTRIBUTION_SOLO:
+        return ASSISTANCE_NONE
+    if attr == ATTRIBUTION_ASSISTED:
+        return ASSISTANCE_HINT
+    if attr == ATTRIBUTION_EXPOSURE:
+        return ASSISTANCE_EXPLANATION
+    fb = str(entry.get("feedback") or "").lower()
+    if "explanation" in fb or "clarification" in fb or "uncertainty" in fb:
+        return ASSISTANCE_EXPLANATION
+    if not accepted and int(entry.get("attempt") or 1) >= 2:
+        return ASSISTANCE_AI_RESOLVED
+    if bool(entry.get("pending_retry")):
+        return ASSISTANCE_NONE if int(entry.get("attempt") or 1) <= 1 else ASSISTANCE_HINT
+    return ASSISTANCE_AI_RESOLVED
 
-    `logs` must be ordered oldest-first. Identical repeated evidence is deduplicated so replaying
-    the same task/answer cannot artificially inflate confidence or Elo.
+
+def _compute_concept_metrics_with_tasks(logs: list[dict[str, Any]]) -> tuple[dict[str, Any], set[str]]:
+    """Derive Elo, task-variety confidence, deduplicated counts, and evidence-linked assessment.
+
+    Returns (metrics_dict, distinct_task_keys_set).
     """
     if not logs:
-        return {
-            "elo": DEFAULT_ELO,
-            "score": 0.0,
-            "confidence": INITIAL_CONFIDENCE,
-            "distinct_tasks": 0,
-            "solo_count": 0,
-            "assisted_count": 0,
-            "ai_count": 0,
-            "total_interactions": 0,
-            "what_user_knows": "Not enough evidence yet. Complete a task involving this concept to start tracking.",
-            "what_user_mistakes": "No recorded mistakes yet.",
-            "dominant_attribution": "untested",
-            "last_practiced_at": None,
+        empty_assessment = {
+            "status": "untested",
+            "needs_fresh_question": False,
+            "mastery_claims": [],
+            "active_gaps": [],
+            "resolved_gaps": [],
+            "evidence_refs": [],
         }
+        return (
+            {
+                "elo": DEFAULT_ELO,
+                "score": 0.0,
+                "confidence": INITIAL_CONFIDENCE,
+                "distinct_tasks": 0,
+                "solo_count": 0,
+                "assisted_count": 0,
+                "exposure_count": 0,
+                "ai_count": 0,
+                "total_interactions": 0,
+                "duplicates_ignored": 0,
+                "needs_fresh_question": False,
+                "what_user_knows": "Not enough evidence yet. Complete a task involving this concept to start tracking.",
+                "what_user_mistakes": "No recorded mistakes yet.",
+                "assessment": empty_assessment,
+                "dominant_attribution": "untested",
+                "last_practiced_at": None,
+            },
+            set(),
+        )
 
     elo = float(DEFAULT_ELO)
     solo_count = 0
     assisted_count = 0
+    exposure_count = 0
     ai_count = 0
+    duplicates_ignored = 0
 
     numeric_outcomes: list[float] = []
-    solo_answers: list[str] = []
-    assisted_answers: list[str] = []
-    mistake_entries: list[str] = []
+    evidence_refs: list[dict[str, Any]] = []
+    mastery_claims: list[dict[str, Any]] = []
+    open_gaps: list[dict[str, Any]] = []
+    resolved_gaps: list[dict[str, Any]] = []
+    needs_fresh_question = False
     last_ts: str | None = None
 
-    seen_evidence_keys: set[tuple[str, str, str, str]] = set()
-    task_evidence_counts: dict[str, int] = {}
+    seen_evidence_keys: set[tuple[str, str, str, str, str, bool, bool]] = set()
+    task_evidence_weights: dict[str, float] = {}
+    distinct_task_keys: set[str] = set()
 
     for idx_log, entry in enumerate(logs):
         attr = str(entry.get("attribution") or ATTRIBUTION_AI).strip().lower()
+        if attr not in VALID_ATTRIBUTIONS:
+            attr = ATTRIBUTION_AI
         mode = str(entry.get("mode") or "lead").strip().lower()
+        accepted = bool(entry.get("accepted"))
+        is_pending = bool(entry.get("pending_retry"))
+        attempt_num = max(0, int(entry.get("attempt") or 1))
+        assistance_level = _infer_entry_assistance_level(entry, attr, accepted)
+
         ts = entry.get("created_at") or entry.get("timestamp")
         if isinstance(ts, str) and ts.strip():
             last_ts = ts.strip()
 
-        is_pending = bool(entry.get("pending_retry"))
-        objective = _clean_snippet(str(entry.get("objective") or entry.get("component") or ""), max_len=110)
-        feedback = _clean_snippet(str(entry.get("feedback") or entry.get("misconception") or ""), max_len=120)
-        raw_answer = str(entry.get("user_answer") or "").strip()
-        answer_text = _substantive_answer(raw_answer)
-
-        if is_pending:
-            mistake_item = (
-                f"Answered '{answer_text}' ({feedback})"
-                if answer_text and feedback
-                else (feedback or (f"Missed on '{answer_text}'" if answer_text else objective))
-            )
-            if mistake_item and mistake_item not in mistake_entries:
-                mistake_entries.append(mistake_item)
-            continue
-
+        task_id_raw = str(entry.get("task_id") or "").strip().lower()
+        task_title_raw = str(entry.get("task_title") or "").strip()
         task_key = (
-            str(entry.get("task_id") or "").strip().lower()
-            or str(entry.get("task_title") or "").strip().lower()
-            or f"untagged_task_{idx_log}"
+            f"id:{task_id_raw}"
+            if task_id_raw
+            else (f"title:{task_title_raw.lower()}" if task_title_raw else f"untagged_{idx_log}")
         )
         decision_key = str(entry.get("decision_id") or "").strip().lower()
+        raw_answer = str(entry.get("user_answer") or "").strip()
         norm_answer = re.sub(r"\s+", " ", raw_answer.lower()).strip()
-        dedup_key = (task_key, decision_key, norm_answer, attr)
 
-        is_duplicate_evidence = dedup_key in seen_evidence_keys
+        # Deduplicate identical repeated records BEFORE incrementing ANY counters, Elo, or confidence.
+        dedup_key = (task_key, decision_key, norm_answer, attr, assistance_level, accepted, is_pending)
+        if dedup_key in seen_evidence_keys:
+            duplicates_ignored += 1
+            continue
         seen_evidence_keys.add(dedup_key)
+
+        objective = _clean_snippet(str(entry.get("objective") or entry.get("component") or ""), max_len=110)
+        feedback = _clean_snippet(str(entry.get("feedback") or entry.get("misconception") or ""), max_len=130)
+        answer_text = _substantive_answer(raw_answer)
+        ref_id = f"E{len(evidence_refs) + 1}"
+        task_label = task_title_raw or "task"
+
+        evidence_refs.append(
+            {
+                "ref": ref_id,
+                "id": entry.get("id"),
+                "task_title": task_label,
+                "attempt": attempt_num,
+                "accepted": accepted,
+                "assistance_level": assistance_level,
+                "attribution": attr,
+                "pending_retry": is_pending,
+                "answer_excerpt": answer_text or raw_answer[:120],
+                "objective": objective,
+                "feedback": feedback,
+                "created_at": ts,
+            }
+        )
+
+        # Record intermediate wrong attempt (1st try miss before retry) without double-counting final resolution.
+        if is_pending:
+            gap_summary = (
+                f"On '{task_label}', answered '{answer_text}' ({feedback})"
+                if answer_text and feedback
+                else (f"On '{task_label}', initial attempt missed: {feedback or answer_text or objective}")
+            )
+            open_gaps.append({"ref": ref_id, "kind": "wrong_attempt", "summary": gap_summary})
+            continue
+
+        distinct_task_keys.add(task_key)
+        difficulty = 1080.0 if mode == "lead" else 1000.0
+        exp = _expected_score(elo, difficulty)
 
         if attr == ATTRIBUTION_SOLO:
             solo_count += 1
             actual = 1.0
             k_factor = 48.0
-            item = answer_text or objective
-            if item and item not in solo_answers:
-                solo_answers.append(item)
+            elo = max(float(MIN_ELO), min(float(MAX_ELO), elo + k_factor * (actual - exp)))
+            numeric_outcomes.append(actual)
+            task_evidence_weights[task_key] = min(1.35, task_evidence_weights.get(task_key, 0.0) + (1.0 if task_key not in task_evidence_weights else 0.25))
+            needs_fresh_question = False
+
+            claim_detail = (
+                f"Independently solved '{objective}' by explaining '{answer_text}' ({task_label}) [{ref_id}]"
+                if objective and answer_text
+                else f"Independently demonstrated '{answer_text or objective}' ({task_label}) [{ref_id}]"
+            )
+            mastery_claims.append({"level": "independent", "ref": ref_id, "claim": claim_detail})
+
+            # Independent mastery on a fresh/unaided question resolves earlier open gaps.
+            if open_gaps:
+                for g in open_gaps:
+                    resolved_gaps.append(
+                        {
+                            "from_ref": g["ref"],
+                            "resolved_by": ref_id,
+                            "summary": f"{g['summary']} [{g['ref']}] -> resolved independently in [{ref_id}]",
+                        }
+                    )
+                open_gaps = []
+
         elif attr == ATTRIBUTION_ASSISTED:
             assisted_count += 1
             actual = 0.68
             k_factor = 36.0
-            item = answer_text or objective
-            if item and item not in assisted_answers:
-                assisted_answers.append(item)
-            if int(entry.get("attempt") or 1) >= 2 and feedback:
-                m_item = f"Needed retry before resolving: {feedback}"
-                if m_item not in mistake_entries:
-                    mistake_entries.append(m_item)
+            elo = max(float(MIN_ELO), min(float(MAX_ELO), elo + k_factor * (actual - exp)))
+            numeric_outcomes.append(actual)
+            task_evidence_weights[task_key] = min(1.35, task_evidence_weights.get(task_key, 0.0) + (0.85 if task_key not in task_evidence_weights else 0.20))
+            needs_fresh_question = False
+
+            via = "after a retry hint" if attempt_num >= 2 else "with structured guidance"
+            claim_detail = (
+                f"Applied '{objective}' {via} by answering '{answer_text}' ({task_label}) [{ref_id}]"
+                if objective and answer_text
+                else f"Demonstrated '{answer_text or objective}' {via} ({task_label}) [{ref_id}]"
+            )
+            mastery_claims.append({"level": "assisted", "ref": ref_id, "claim": claim_detail})
+
+            if open_gaps:
+                for g in open_gaps:
+                    resolved_gaps.append(
+                        {
+                            "from_ref": g["ref"],
+                            "resolved_by": ref_id,
+                            "summary": f"{g['summary']} [{g['ref']}] -> corrected with hint in [{ref_id}]",
+                        }
+                    )
+                open_gaps = []
+
+        elif attr == ATTRIBUTION_EXPOSURE:
+            # Learning exposure: answered correctly AFTER seeing an upfront explanation or clarification.
+            # Per architecture spec: NO Elo mastery gain; requires a fresh unaided question before mastery credit.
+            exposure_count += 1
+            task_evidence_weights[task_key] = min(0.55, task_evidence_weights.get(task_key, 0.0) + 0.35)
+            needs_fresh_question = True
+
+            claim_detail = (
+                f"Learning exposure only (after explanation): echoed '{answer_text}' for '{objective}' ({task_label}) [{ref_id}]; fresh unaided question required for mastery"
+                if objective and answer_text
+                else f"Learning exposure only (after explanation) on '{answer_text or objective}' ({task_label}) [{ref_id}]; fresh unaided question required"
+            )
+            mastery_claims.append({"level": "exposure", "ref": ref_id, "claim": claim_detail})
+
         else:
             ai_count += 1
             actual = 0.10
             k_factor = 36.0
-            lower_fb = feedback.lower()
-            if "explanation" in lower_fb or "clarification" in lower_fb or "uncertainty" in lower_fb:
-                m_item = (
-                    f"Requested explanation ({answer_text}) on {objective}"
-                    if answer_text and objective
-                    else (f"Requested explanation on {objective or answer_text}")
-                )
-            elif "ended learning" in lower_fb or raw_answer.lower() == "[ended learning early]":
-                m_item = f"Ended learning early before resolving {objective}" if objective else "Ended learning early"
-            elif answer_text and feedback:
-                m_item = f"Answered '{answer_text}' ({feedback})"
-            else:
-                m_item = feedback or answer_text or objective
-            if m_item and m_item not in mistake_entries:
-                mistake_entries.append(m_item)
-
-        if not is_duplicate_evidence:
-            difficulty = 1080.0 if mode == "lead" else 1000.0
-            exp = _expected_score(elo, difficulty)
             elo = max(float(MIN_ELO), min(float(MAX_ELO), elo + k_factor * (actual - exp)))
             numeric_outcomes.append(actual)
-            task_evidence_counts[task_key] = task_evidence_counts.get(task_key, 0) + 1
+            task_evidence_weights[task_key] = min(1.35, task_evidence_weights.get(task_key, 0.0) + (0.75 if task_key not in task_evidence_weights else 0.15))
+            needs_fresh_question = True
+
+            lower_fb = feedback.lower()
+            if assistance_level == ASSISTANCE_EXPLANATION or "explanation" in lower_fb or "clarification" in lower_fb or "uncertainty" in lower_fb:
+                gap_summary = (
+                    f"Requested explanation on '{objective}' (asked: '{answer_text}') [{ref_id}]"
+                    if answer_text and objective
+                    else f"Requested concept explanation on '{objective or answer_text}' [{ref_id}]"
+                )
+                gap_kind = "explanation_requested"
+            elif "ended learning" in lower_fb or raw_answer.lower() == "[ended learning early]":
+                gap_summary = (
+                    f"Ended learning early before resolving '{objective}' [{ref_id}]"
+                    if objective
+                    else f"Ended learning early [{ref_id}]"
+                )
+                gap_kind = "skipped"
+            elif answer_text and feedback:
+                gap_summary = f"Answered '{answer_text}' on '{task_label}' -> {feedback} [{ref_id}]"
+                gap_kind = "misconception"
+            else:
+                gap_summary = f"{feedback or answer_text or objective} [{ref_id}]"
+                gap_kind = "misconception"
+            open_gaps.append({"ref": ref_id, "kind": gap_kind, "summary": gap_summary})
 
     total = solo_count + assisted_count + ai_count
-    distinct_tasks = len(task_evidence_counts)
-    if total == 0:
-        return {
-            "elo": DEFAULT_ELO,
-            "score": 0.0,
-            "confidence": MIN_ACTIVE_CONFIDENCE,
-            "distinct_tasks": 0,
-            "solo_count": 0,
-            "assisted_count": 0,
-            "ai_count": 0,
-            "total_interactions": 0,
-            "what_user_knows": "Attempted this concept; awaiting a confirmed resolution.",
-            "what_user_mistakes": _format_summary_text(
-                mistake_entries[-4:],
-                empty="No recorded mistakes yet.",
-                prefix="Needs work on: ",
-            ),
-            "dominant_attribution": ATTRIBUTION_AI,
-            "last_practiced_at": last_ts,
+    distinct_tasks = len(distinct_task_keys)
+
+    if total == 0 and exposure_count == 0:
+        assessment = {
+            "status": "needs_practice",
+            "needs_fresh_question": True,
+            "mastery_claims": [],
+            "active_gaps": open_gaps[-4:],
+            "resolved_gaps": resolved_gaps[-4:],
+            "evidence_refs": evidence_refs[-12:],
         }
+        return (
+            {
+                "elo": DEFAULT_ELO,
+                "score": 0.0,
+                "confidence": MIN_ACTIVE_CONFIDENCE,
+                "distinct_tasks": 0,
+                "solo_count": 0,
+                "assisted_count": 0,
+                "exposure_count": 0,
+                "ai_count": 0,
+                "total_interactions": 0,
+                "duplicates_ignored": duplicates_ignored,
+                "needs_fresh_question": True,
+                "what_user_knows": "Attempted this concept; awaiting a verified resolution.",
+                "what_user_mistakes": (
+                    "Open gaps: " + "; ".join(g["summary"] for g in open_gaps[-4:]) + "."
+                    if open_gaps
+                    else "No recorded mistakes yet."
+                ),
+                "assessment": assessment,
+                "dominant_attribution": ATTRIBUTION_AI,
+                "last_practiced_at": last_ts,
+            },
+            distinct_task_keys,
+        )
 
-    # Effective evidence applies diminishing returns within any single task so repeated answers
-    # on one task cannot inflate confidence to high certainty without cross-task variety.
-    effective_n = 0.0
-    for count_in_task in task_evidence_counts.values():
-        per_task_weight = 1.0 + min(0.35, 0.25 * max(0, count_in_task - 1))
-        effective_n += per_task_weight
-
+    effective_n = sum(task_evidence_weights.values())
     if len(numeric_outcomes) >= 2:
         running_sum = numeric_outcomes[0]
         misses: list[float] = []
@@ -1206,51 +1392,89 @@ def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
 
     raw_conf = (effective_n / (effective_n + 3.5)) * max(0.35, agreement)
     diversity_cap = _task_diversity_cap(distinct_tasks)
+    # Exposure-only history (zero independent/assisted/AI-graded attempts) stays low-confidence.
+    if total == 0 and exposure_count > 0:
+        diversity_cap = min(diversity_cap, 0.28)
     confidence = round(max(MIN_ACTIVE_CONFIDENCE, min(diversity_cap, raw_conf)), 3)
 
-    score_100 = round(max(0.0, min(100.0, (elo - 650.0) / 8.5)), 1)
+    score_100 = round(max(0.0, min(100.0, (elo - 650.0) / 8.5)), 1) if total > 0 else 0.0
 
-    if solo_count >= assisted_count and solo_count >= ai_count and solo_count > 0:
+    if solo_count > 0 and solo_count >= assisted_count and solo_count >= ai_count:
         dominant = ATTRIBUTION_SOLO
-    elif assisted_count >= ai_count and assisted_count > 0:
+        status_label = "independent_mastery"
+    elif assisted_count > 0 and assisted_count >= ai_count:
         dominant = ATTRIBUTION_ASSISTED
+        status_label = "assisted_understanding"
+    elif total == 0 and exposure_count > 0:
+        dominant = ATTRIBUTION_EXPOSURE
+        status_label = "learning_exposure"
     else:
         dominant = ATTRIBUTION_AI
+        status_label = "needs_practice"
 
-    task_phrase = f"across {distinct_tasks} task" + ("s" if distinct_tasks != 1 else "")
-    knows_segments: list[str] = []
-    if solo_answers:
-        knows_segments.append(f"Independently demonstrated ({task_phrase}): {'; '.join(solo_answers[-3:])}")
-    if assisted_answers:
-        prefix = "Applied with guidance" if solo_answers else f"Applied with guidance ({task_phrase}, not yet verified independently)"
-        knows_segments.append(f"{prefix}: {'; '.join(assisted_answers[-3:])}")
-    if knows_segments:
-        knows_text = ". ".join(knows_segments) + "."
-    elif ai_count > 0:
-        knows_text = f"No independent mastery demonstrated yet ({task_phrase}); resolved with AI explanations or defaults."
+    task_phrase = f"{distinct_tasks} distinct task" + ("s" if distinct_tasks != 1 else "")
+    independent_claims = [c["claim"] for c in mastery_claims if c["level"] == "independent"][-3:]
+    assisted_claims = [c["claim"] for c in mastery_claims if c["level"] == "assisted"][-3:]
+    exposure_claims = [c["claim"] for c in mastery_claims if c["level"] == "exposure"][-2:]
+
+    knows_parts: list[str] = []
+    if independent_claims:
+        knows_parts.append(f"Verified independent understanding across {task_phrase}: {'; '.join(independent_claims)}")
+    if assisted_claims:
+        knows_parts.append(f"Hint-assisted understanding: {'; '.join(assisted_claims)}")
+    if exposure_claims and not independent_claims and not assisted_claims:
+        knows_parts.append(f"Learning exposure only ({task_phrase}, fresh unaided question required before mastery credit): {'; '.join(exposure_claims)}")
+    elif exposure_claims and needs_fresh_question:
+        knows_parts.append(f"Recent exposure (awaiting fresh verification): {'; '.join(exposure_claims)}")
+
+    if knows_parts:
+        knows_text = ". ".join(knows_parts) + "."
     else:
-        knows_text = "Not enough evidence yet."
+        knows_text = f"No verified mastery yet across {task_phrase}; previous turns required AI explanations or fallback resolution."
 
-    mistakes_text = _format_summary_text(
-        mistake_entries[-4:],
-        empty="No recurring mistakes or explanation requests logged so far.",
-        prefix="Observed mistakes & explanations needed: ",
+    mistake_parts: list[str] = []
+    if open_gaps:
+        mistake_parts.append("Open gaps: " + "; ".join(g["summary"] for g in open_gaps[-3:]))
+    if resolved_gaps:
+        mistake_parts.append("Resolved earlier mistakes: " + "; ".join(g["summary"] for g in resolved_gaps[-2:]))
+    mistakes_text = ". ".join(mistake_parts) + "." if mistake_parts else "No recurring mistakes or explanation requests logged so far."
+
+    assessment = {
+        "status": status_label,
+        "needs_fresh_question": needs_fresh_question,
+        "mastery_claims": mastery_claims[-5:],
+        "active_gaps": open_gaps[-4:],
+        "resolved_gaps": resolved_gaps[-4:],
+        "evidence_refs": evidence_refs[-12:],
+    }
+
+    return (
+        {
+            "elo": int(round(elo)),
+            "score": score_100,
+            "confidence": confidence,
+            "distinct_tasks": distinct_tasks,
+            "solo_count": solo_count,
+            "assisted_count": assisted_count,
+            "exposure_count": exposure_count,
+            "ai_count": ai_count,
+            "total_interactions": total + exposure_count,
+            "duplicates_ignored": duplicates_ignored,
+            "needs_fresh_question": needs_fresh_question,
+            "what_user_knows": knows_text,
+            "what_user_mistakes": mistakes_text,
+            "assessment": assessment,
+            "dominant_attribution": dominant,
+            "last_practiced_at": last_ts,
+        },
+        distinct_task_keys,
     )
 
-    return {
-        "elo": int(round(elo)),
-        "score": score_100,
-        "confidence": confidence,
-        "distinct_tasks": distinct_tasks,
-        "solo_count": solo_count,
-        "assisted_count": assisted_count,
-        "ai_count": ai_count,
-        "total_interactions": total,
-        "what_user_knows": knows_text,
-        "what_user_mistakes": mistakes_text,
-        "dominant_attribution": dominant,
-        "last_practiced_at": last_ts,
-    }
+
+def compute_concept_metrics(logs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Derive Elo, task-variety confidence, deduplicated counts, and evidence-linked assessment."""
+    metrics, _ = _compute_concept_metrics_with_tasks(logs)
+    return metrics
 
 
 def _clean_snippet(text: str, max_len: int = 120) -> str:
@@ -1309,11 +1533,13 @@ def build_knowledge_graph_payload(
         children_map[cid] = []
 
     node_payloads: dict[str, dict[str, Any]] = {}
+    task_keys_by_node: dict[str, set[str]] = {}
     for nid, ndef in node_defs.items():
         if ndef.level != 2:
             continue
         logs = logs_by_node.get(nid, [])
-        metrics = compute_concept_metrics(logs)
+        metrics, leaf_task_keys = _compute_concept_metrics_with_tasks(logs)
+        task_keys_by_node[nid] = leaf_task_keys
         node_payloads[nid] = {
             "id": ndef.id,
             "name": ndef.name,
@@ -1329,24 +1555,35 @@ def build_knowledge_graph_payload(
 
     def _rollup_parent(ndef: ConceptNodeDef, child_ids: list[str]) -> dict[str, Any]:
         direct_logs = logs_by_node.get(ndef.id, [])
-        direct_metrics = compute_concept_metrics(direct_logs) if direct_logs else None
+        direct_metrics, direct_task_keys = _compute_concept_metrics_with_tasks(direct_logs) if direct_logs else (None, set())
         active_children = [node_payloads[c] for c in child_ids if node_payloads[c]["total_interactions"] > 0]
+
+        # True set-union of distinct tasks across this node and all descendants (never double-counted).
+        parent_task_keys = set(direct_task_keys)
+        for c in child_ids:
+            parent_task_keys.update(task_keys_by_node.get(c, set()))
+        task_keys_by_node[ndef.id] = parent_task_keys
+        distinct_tasks = len(parent_task_keys)
 
         solo = sum(node_payloads[c]["solo_count"] for c in child_ids) + (direct_metrics["solo_count"] if direct_metrics else 0)
         assisted = sum(node_payloads[c]["assisted_count"] for c in child_ids) + (direct_metrics["assisted_count"] if direct_metrics else 0)
+        exposure = sum(node_payloads[c]["exposure_count"] for c in child_ids) + (direct_metrics["exposure_count"] if direct_metrics else 0)
         ai = sum(node_payloads[c]["ai_count"] for c in child_ids) + (direct_metrics["ai_count"] if direct_metrics else 0)
-        total = solo + assisted + ai
+        mastery_total = solo + assisted + ai
+        total = mastery_total + exposure
 
         weighted_elo_num = 0.0
         weighted_elo_den = 0.0
         for child in active_children:
-            w = max(1, child["total_interactions"])
-            weighted_elo_num += child["elo"] * w
-            weighted_elo_den += w
-        if direct_metrics and direct_metrics["total_interactions"] > 0:
-            w = direct_metrics["total_interactions"]
-            weighted_elo_num += direct_metrics["elo"] * w
-            weighted_elo_den += w
+            graded_w = child["solo_count"] + child["assisted_count"] + child["ai_count"]
+            if graded_w > 0:
+                weighted_elo_num += child["elo"] * graded_w
+                weighted_elo_den += graded_w
+        if direct_metrics:
+            d_graded = direct_metrics["solo_count"] + direct_metrics["assisted_count"] + direct_metrics["ai_count"]
+            if d_graded > 0:
+                weighted_elo_num += direct_metrics["elo"] * d_graded
+                weighted_elo_den += d_graded
 
         elo = int(round(weighted_elo_num / weighted_elo_den)) if weighted_elo_den > 0 else DEFAULT_ELO
 
@@ -1360,9 +1597,12 @@ def build_knowledge_graph_payload(
                 if active_children
                 else (direct_metrics["confidence"] if direct_metrics else 0.2)
             )
-            confidence = round(min(MAX_CONFIDENCE, max(MIN_ACTIVE_CONFIDENCE, 0.55 * active_conf + 0.45 * avg_child_conf)), 3)
+            parent_cap = _task_diversity_cap(distinct_tasks)
+            if mastery_total == 0 and exposure > 0:
+                parent_cap = min(parent_cap, 0.28)
+            confidence = round(min(parent_cap, max(MIN_ACTIVE_CONFIDENCE, 0.55 * active_conf + 0.45 * avg_child_conf)), 3)
 
-        score_100 = round(max(0.0, min(100.0, (elo - 650.0) / 8.5)), 1) if total > 0 else 0.0
+        score_100 = round(max(0.0, min(100.0, (elo - 650.0) / 8.5)), 1) if mastery_total > 0 else 0.0
 
         if total == 0:
             dominant = "untested"
@@ -1370,26 +1610,36 @@ def build_knowledge_graph_payload(
             dominant = ATTRIBUTION_SOLO
         elif assisted >= ai and assisted > 0:
             dominant = ATTRIBUTION_ASSISTED
+        elif mastery_total == 0 and exposure > 0:
+            dominant = ATTRIBUTION_EXPOSURE
         else:
             dominant = ATTRIBUTION_AI
 
+        needs_fresh = any(bool(c.get("needs_fresh_question")) for c in active_children) or bool(direct_metrics and direct_metrics.get("needs_fresh_question"))
         knows_parts = [
-            f"{c['name']} (Elo {c['elo']})"
+            f"{c['name']} (Elo {c['elo']}, {c['solo_count']} solo / {c['assisted_count']} assisted)"
             for c in sorted(active_children, key=lambda item: item["elo"], reverse=True)[:4]
             if c["solo_count"] + c["assisted_count"] > 0
         ]
+        exposure_parts = [
+            f"{c['name']} ({c['exposure_count']} exposure)"
+            for c in active_children[:3]
+            if c["exposure_count"] > 0 and c["solo_count"] + c["assisted_count"] == 0
+        ]
         mistake_parts = [
-            f"{c['name']} ({c['ai_count']} AI-assisted)"
+            f"{c['name']} ({c['ai_count']} AI/gaps)"
             for c in sorted(active_children, key=lambda item: item["ai_count"], reverse=True)[:3]
             if c["ai_count"] > 0
         ]
-        what_knows = (
-            f"Active strength in: {', '.join(knows_parts)}."
-            if knows_parts
-            else (direct_metrics["what_user_knows"] if direct_metrics else f"No verified interactions yet in {ndef.name}.")
-        )
+        if knows_parts:
+            what_knows = f"Verified across {distinct_tasks} distinct task(s) in: {', '.join(knows_parts)}."
+        elif exposure_parts:
+            what_knows = f"Learning exposure only (fresh unaided questions needed): {', '.join(exposure_parts)}."
+        else:
+            what_knows = direct_metrics["what_user_knows"] if direct_metrics else f"No verified interactions yet in {ndef.name}."
+
         what_mistakes = (
-            f"Needs practice in: {', '.join(mistake_parts)}."
+            f"Active practice gaps in: {', '.join(mistake_parts)}."
             if mistake_parts
             else (direct_metrics["what_user_mistakes"] if direct_metrics else "No recurring mistakes logged.")
         )
@@ -1412,11 +1662,13 @@ def build_knowledge_graph_payload(
             "elo": elo,
             "score": score_100,
             "confidence": confidence,
-            "distinct_tasks": sum(int(node_payloads[c].get("distinct_tasks") or 0) for c in child_ids) + (int(direct_metrics.get("distinct_tasks") or 0) if direct_metrics else 0),
+            "distinct_tasks": distinct_tasks,
             "solo_count": solo,
             "assisted_count": assisted,
+            "exposure_count": exposure,
             "ai_count": ai,
             "total_interactions": total,
+            "needs_fresh_question": needs_fresh,
             "what_user_knows": what_knows,
             "what_user_mistakes": what_mistakes,
             "dominant_attribution": dominant,
@@ -1446,8 +1698,13 @@ def build_knowledge_graph_payload(
     nodes_list = sorted(node_payloads.values(), key=lambda item: (item["level"], item["domain_id"], item["name"]))
     total_solo = sum(node_payloads[d]["solo_count"] for d in DOMAIN_IDS)
     total_assisted = sum(node_payloads[d]["assisted_count"] for d in DOMAIN_IDS)
+    total_exposure = sum(node_payloads[d]["exposure_count"] for d in DOMAIN_IDS)
     total_ai = sum(node_payloads[d]["ai_count"] for d in DOMAIN_IDS)
+    all_distinct_tasks: set[str] = set()
+    for d in DOMAIN_IDS:
+        all_distinct_tasks.update(task_keys_by_node.get(d, set()))
     active_leaves = [n for n in nodes_list if n["level"] == 2 and n["total_interactions"] > 0]
+    graded_leaves = [n for n in active_leaves if (n["solo_count"] + n["assisted_count"] + n["ai_count"]) > 0]
 
     return {
         "max_depth": 3,
@@ -1458,13 +1715,15 @@ def build_knowledge_graph_payload(
             "total_nodes": len(nodes_list),
             "domain_count": len(DOMAIN_IDS),
             "active_concepts": len(active_leaves),
+            "distinct_tasks": len(all_distinct_tasks),
             "solo_count": total_solo,
             "assisted_count": total_assisted,
+            "exposure_count": total_exposure,
             "ai_count": total_ai,
-            "total_interactions": total_solo + total_assisted + total_ai,
+            "total_interactions": total_solo + total_assisted + total_exposure + total_ai,
             "average_elo": (
-                int(round(sum(n["elo"] for n in active_leaves) / len(active_leaves)))
-                if active_leaves
+                int(round(sum(n["elo"] for n in graded_leaves) / len(graded_leaves)))
+                if graded_leaves
                 else DEFAULT_ELO
             ),
         },

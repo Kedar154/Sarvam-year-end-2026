@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS concept_logs (
     mode TEXT DEFAULT 'lead',
     attempt INTEGER DEFAULT 1,
     accepted INTEGER DEFAULT 0,
+    assistance_level TEXT DEFAULT 'none',
     attribution TEXT NOT NULL,
     pending_retry INTEGER DEFAULT 0,
     question TEXT DEFAULT '',
@@ -324,6 +325,11 @@ class Store:
             }
             if "language" not in profile_cols:
                 conn.execute("ALTER TABLE profiles ADD COLUMN language TEXT DEFAULT 'en-IN'")
+            concept_log_cols = {
+                row["name"] for row in conn.execute("PRAGMA table_info(concept_logs)").fetchall()
+            }
+            if "assistance_level" not in concept_log_cols:
+                conn.execute("ALTER TABLE concept_logs ADD COLUMN assistance_level TEXT DEFAULT 'none'")
             conn.commit()
         finally:
             conn.close()
@@ -1079,6 +1085,7 @@ class Store:
         *,
         attribution: str,
         accepted: bool,
+        assistance_level: str = "none",
         mode: str = "lead",
         attempt: int = 1,
         pending_retry: bool = False,
@@ -1097,8 +1104,8 @@ class Store:
             cur = conn.execute(
                 "INSERT INTO concept_logs ("
                 "user_id, concept_id, task_id, task_title, decision_id, mode, attempt, accepted, "
-                "attribution, pending_retry, question, user_answer, objective, feedback, created_at"
-                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "assistance_level, attribution, pending_retry, question, user_answer, objective, feedback, created_at"
+                ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     user_id,
                     concept_id,
@@ -1106,8 +1113,9 @@ class Store:
                     str(task_title or "")[:200],
                     str(decision_id or "")[:100],
                     str(mode or "lead")[:32],
-                    max(1, int(attempt)),
+                    max(0, int(attempt)),
                     1 if accepted else 0,
+                    str(assistance_level or "none")[:32],
                     str(attribution),
                     1 if pending_retry else 0,
                     str(question or "")[:600],
@@ -1165,11 +1173,16 @@ class Store:
             for item in seed_logs:
                 age_days = float(item.get("age_days", 0))
                 created_at = format_utc(now - timedelta(days=age_days))
+                default_level = (
+                    "none"
+                    if item["attribution"] == "solo"
+                    else ("hint" if item["attribution"] == "assisted" else ("explanation" if item["attribution"] == "exposure" else "ai_resolved"))
+                )
                 conn.execute(
                     "INSERT INTO concept_logs ("
                     "user_id, concept_id, task_id, task_title, decision_id, mode, attempt, accepted, "
-                    "attribution, pending_retry, question, user_answer, objective, feedback, created_at"
-                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
+                    "assistance_level, attribution, pending_retry, question, user_answer, objective, feedback, created_at"
+                    ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
                     (
                         user_id,
                         str(item["concept_id"]),
@@ -1179,6 +1192,7 @@ class Store:
                         str(item.get("mode") or "lead"),
                         int(item.get("attempt") or 1),
                         1 if item.get("accepted", True) else 0,
+                        str(item.get("assistance_level") or default_level),
                         str(item["attribution"]),
                         str(item.get("question") or ""),
                         str(item.get("user_answer") or ""),

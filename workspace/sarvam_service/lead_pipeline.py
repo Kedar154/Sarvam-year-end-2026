@@ -10,11 +10,15 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from knowledge_graph import (
+    ASSISTANCE_AI_RESOLVED,
+    ASSISTANCE_EXPLANATION,
     ATTRIBUTION_AI,
     ATTRIBUTION_ASSISTED,
+    ATTRIBUTION_EXPOSURE,
     ATTRIBUTION_SOLO,
     classify_attribution,
     curated_catalogue_for_planner,
+    derive_assistance_level,
     resolve_concept_id,
 )
 from sarvam_client import SarvamError
@@ -157,11 +161,13 @@ def public_lead(lead: dict) -> dict:
     current = None
     if d and not lead.get("error") and lead["status"] != "released":
         known = lead.get("known_skills", {}).get(d.skill_id, False)
+        ai_explained = bool((lead.get("ai_explained") or {}).get(d.id, False))
+        hide_intro = bool(known) and not ai_explained
         current = {
             "id": lead["question_id"], "decision_id": d.id, "skill_id": d.skill_id,
             "skill_name": d.skill_name, "context": d.context, "question": d.question,
-            "explanation": "" if known and not lead.get("assisted", {}).get(d.id) else d.explanation,
-            "example": "" if known and not lead.get("assisted", {}).get(d.id) else d.example,
+            "explanation": "" if hide_intro else d.explanation,
+            "example": "" if hide_intro else d.example,
             "options": [{"id": o.id, "text": o.text} for o in d.options],
         }
     return {
@@ -225,8 +231,9 @@ async def initialize_lead(flow: dict, provider, profile: dict, catalogue: list) 
         lead["plan"] = plan.model_dump()
         for d in plan.decisions:
             history = profile.get(d.skill_id, {})
-            lead["known_skills"][d.skill_id] = history.get("independent_successes", 0) >= 2 or (
-                history.get("assisted_successes", 0) >= 2 and history.get("needs_practice", 0) == 0
+            lead["known_skills"][d.skill_id] = (
+                history.get("independent_successes", 0) >= 1
+                or history.get("tasks_practiced", 0) >= 1
             )
             if not lead["known_skills"][d.skill_id]:
                 lead["assisted"][d.id] = True
@@ -263,6 +270,7 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
                         "mode": lead.get("mode", "lead"),
                         "attempt": max(1, int((lead.get("attempts") or {}).get(item["id"]) or 1)),
                         "accepted": False,
+                        "assistance_level": ASSISTANCE_AI_RESOLVED,
                         "attribution": ATTRIBUTION_AI,
                         "pending_retry": False,
                         "question": item.get("question", ""),
@@ -320,6 +328,7 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
                 "mode": lead.get("mode", "lead"),
                 "attempt": int((lead.get("attempts") or {}).get(d.id) or 0),
                 "accepted": False,
+                "assistance_level": ASSISTANCE_EXPLANATION,
                 "attribution": ATTRIBUTION_AI,
                 "pending_retry": False,
                 "question": d.question,
@@ -347,7 +356,14 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
         ai_explained_flag = bool((lead.get("ai_explained") or {}).get(d.id))
         explanation_shown = not (
             bool(lead.get("known_skills", {}).get(d.skill_id, False))
-            and not bool(lead.get("assisted", {}).get(d.id, False))
+            and not ai_explained_flag
+        )
+        assistance_level = derive_assistance_level(
+            mode=lead_mode,
+            accepted=accepted,
+            attempt=attempt_num,
+            ai_explained=ai_explained_flag,
+            explanation_shown=explanation_shown,
         )
         attribution = classify_attribution(
             mode=lead_mode,
@@ -355,6 +371,7 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
             attempt=attempt_num,
             ai_explained=ai_explained_flag,
             explanation_shown=explanation_shown,
+            assistance_level=assistance_level,
         )
         concept_id = resolve_concept_id(d.skill_id, d.skill_name)
         pending_retry = (not accepted) and attempt_num < 2
@@ -370,8 +387,17 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
             "components": sorted(set(prior.get("components", []) + [d.component])),
             "outcome": outcome,
             "attribution": attribution,
+            "assistance_level": assistance_level,
             "attempt": attempt_num,
-            "support": "ai_resolved" if attribution == ATTRIBUTION_AI else ("explanation_or_retry" if attribution == ATTRIBUTION_ASSISTED else "verification"),
+            "support": (
+                "learning_exposure"
+                if attribution == ATTRIBUTION_EXPOSURE
+                else (
+                    "ai_resolved"
+                    if attribution == ATTRIBUTION_AI
+                    else ("explanation_or_retry" if attribution == ATTRIBUTION_ASSISTED else "verification")
+                )
+            ),
             "summary": d.objective, "rubric_version": "lead-v1",
             "task_id": flow.get("task_id"), "task_title": lead["plan"]["title"],
         }
@@ -385,6 +411,7 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
             "mode": lead_mode,
             "attempt": attempt_num,
             "accepted": accepted,
+            "assistance_level": assistance_level,
             "attribution": attribution,
             "pending_retry": pending_retry,
             "question": d.question,

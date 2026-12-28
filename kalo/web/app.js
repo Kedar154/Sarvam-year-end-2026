@@ -891,6 +891,9 @@
     if (attr === "assisted") {
       return "#d99a26";
     }
+    if (attr === "exposure") {
+      return "#5c7cfa";
+    }
     if (attr === "ai") {
       return "#c44d42";
     }
@@ -904,6 +907,9 @@
     if (attr === "assisted") {
       return "Assisted";
     }
+    if (attr === "exposure") {
+      return "Exposure";
+    }
     if (attr === "ai") {
       return "AI";
     }
@@ -916,6 +922,9 @@
     }
     if (attr === "assisted") {
       return "pill attr-pill-assisted";
+    }
+    if (attr === "exposure") {
+      return "pill attr-pill-exposure";
     }
     if (attr === "ai") {
       return "pill attr-pill-ai";
@@ -1028,10 +1037,12 @@
     box.appendChild(el("div", { className: "graph-metrics-row" }, [
       el("span", { className: "pill pill-sand", text: levelText }),
       el("span", { className: "pill pill-aqua", text: "Elo " + Math.round(Number(node.elo || 1000)) }),
-      el("span", { className: "pill pill-sand", text: "Confidence " + confPct + "%" }),
+      el("span", { className: "pill pill-sand", text: "Confidence " + confPct + "%" + (typeof node.distinct_tasks === "number" ? (" (" + node.distinct_tasks + " task" + (node.distinct_tasks === 1 ? "" : "s") + ")") : "") }),
       el("span", { className: "pill attr-pill-solo", text: "Solo: " + Number(node.solo_count || 0) }),
       el("span", { className: "pill attr-pill-assisted", text: "Assisted: " + Number(node.assisted_count || 0) }),
-      el("span", { className: "pill attr-pill-ai", text: "AI: " + Number(node.ai_count || 0) })
+      el("span", { className: "pill attr-pill-exposure", text: "Exposure: " + Number(node.exposure_count || 0) }),
+      el("span", { className: "pill attr-pill-ai", text: "AI: " + Number(node.ai_count || 0) }),
+      node.needs_fresh_question ? el("span", { className: "pill pill-warn", text: "Fresh unaided question needed for mastery" }) : null
     ]));
 
     box.appendChild(el("div", { className: "graph-est-grid" }, [
@@ -1115,6 +1126,7 @@
       summaryRow.appendChild(el("span", { className: "pill pill-sand", text: "Avg Elo: " + Number(s.average_elo || 1000) }));
       summaryRow.appendChild(el("span", { className: "pill attr-pill-solo", text: "Solo: " + Number(s.solo_count || 0) }));
       summaryRow.appendChild(el("span", { className: "pill attr-pill-assisted", text: "Assisted: " + Number(s.assisted_count || 0) }));
+      summaryRow.appendChild(el("span", { className: "pill attr-pill-exposure", text: "Exposure: " + Number(s.exposure_count || 0) }));
       summaryRow.appendChild(el("span", { className: "pill attr-pill-ai", text: "AI: " + Number(s.ai_count || 0) }));
     }
 

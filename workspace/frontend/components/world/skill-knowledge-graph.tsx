@@ -17,6 +17,7 @@ export type GraphLogEntry = {
   mode?: string;
   attempt?: number;
   accepted?: boolean;
+  assistance_level?: string;
   attribution?: string;
   pending_retry?: boolean;
   question?: string;
@@ -41,8 +42,10 @@ export type GraphNode = {
   distinct_tasks?: number;
   solo_count: number;
   assisted_count: number;
+  exposure_count?: number;
   ai_count: number;
   total_interactions: number;
+  needs_fresh_question?: boolean;
   what_user_knows: string;
   what_user_mistakes: string;
   dominant_attribution: string;
@@ -59,8 +62,10 @@ export type KnowledgeGraphPayload = {
     total_nodes: number;
     domain_count: number;
     active_concepts: number;
+    distinct_tasks?: number;
     solo_count: number;
     assisted_count: number;
+    exposure_count?: number;
     ai_count: number;
     total_interactions: number;
     average_elo: number;
@@ -70,6 +75,7 @@ export type KnowledgeGraphPayload = {
 function attributionColor(attr: string) {
   if (attr === "solo") return "#0fa3a3";
   if (attr === "assisted") return "#d99a26";
+  if (attr === "exposure") return "#5c7cfa";
   if (attr === "ai") return "#c44d42";
   return "#c9b896";
 }
@@ -77,6 +83,7 @@ function attributionColor(attr: string) {
 function attributionLabel(attr: string) {
   if (attr === "solo") return "Solo";
   if (attr === "assisted") return "Assisted";
+  if (attr === "exposure") return "Exposure";
   if (attr === "ai") return "AI";
   return "Untested";
 }
@@ -84,8 +91,17 @@ function attributionLabel(attr: string) {
 function attributionPillClass(attr: string) {
   if (attr === "solo") return PILL_OK;
   if (attr === "assisted") return PILL_WARN;
+  if (attr === "exposure") return PILL_INFO;
   if (attr === "ai") return PILL_DANGER;
   return PILL_NEUTRAL;
+}
+
+function assistanceLabel(level?: string) {
+  if (level === "none") return "No help";
+  if (level === "hint") return "Hint";
+  if (level === "explanation") return "Explanation shown";
+  if (level === "ai_resolved") return "AI resolved";
+  return "";
 }
 
 function nodeRadius(level: number, elo: number) {
@@ -472,6 +488,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
         <span className={PILL_NEUTRAL}>Avg Elo: {summary.average_elo}</span>
         <span className={PILL_OK}>Solo: {summary.solo_count}</span>
         <span className={PILL_WARN}>Assisted: {summary.assisted_count}</span>
+        <span className={PILL_INFO}>Exposure: {summary.exposure_count ?? 0}</span>
         <span className={PILL_DANGER}>AI: {summary.ai_count}</span>
       </div>
 
@@ -507,8 +524,9 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-w-line bg-w-field px-3 py-2 text-w-xs text-w-text">
         <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#0fa3a3]" />Solo (independent 1st try)</span>
-        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#d99a26]" />Assisted (guided or 2nd try)</span>
-        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#c44d42]" />AI (explained or 2nd try wrong)</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#d99a26]" />Assisted (hint only)</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#5c7cfa]" />Exposure (after explanation, no Elo gain)</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#c44d42]" />AI (mistake / explained)</span>
         <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#c9b896] opacity-45" />Untested</span>
         <span className="text-w-muted">Size = Elo · Opacity = Confidence</span>
       </div>
@@ -554,7 +572,11 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
             </span>
             <span className={PILL_OK}>Solo: {selectedNode.solo_count}</span>
             <span className={PILL_WARN}>Assisted: {selectedNode.assisted_count}</span>
+            <span className={PILL_INFO}>Exposure: {selectedNode.exposure_count ?? 0}</span>
             <span className={PILL_DANGER}>AI: {selectedNode.ai_count}</span>
+            {selectedNode.needs_fresh_question && (
+              <span className={PILL_WARN}>Fresh unaided question needed for mastery</span>
+            )}
           </div>
 
           <div className="mt-4 grid gap-3 @xl:grid-cols-2">
@@ -588,8 +610,11 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
                         <span className={PILL_NEUTRAL}>
                           {entry.mode === "assist" || entry.mode === "partial_assist" ? "Assist" : "You Lead"} · Try {entry.attempt ?? 1}
                         </span>
+                        {assistanceLabel(entry.assistance_level) && (
+                          <span className={PILL_NEUTRAL}>{assistanceLabel(entry.assistance_level)}</span>
+                        )}
                         <span className="text-w-muted">
-                          {entry.pending_retry ? "Retry pending" : entry.accepted ? "Correct" : "AI resolved / explained"}
+                          {entry.pending_retry ? "Incorrect (retry pending)" : entry.accepted ? "Correct" : "Incorrect / explained"}
                         </span>
                       </div>
                       {entry.task_title && <span className="text-w-muted">{truncateText(entry.task_title, 48)}</span>}

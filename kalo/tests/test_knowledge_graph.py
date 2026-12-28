@@ -10,8 +10,13 @@ from fastapi.testclient import TestClient
 from app import create_app
 from config import Settings
 from engine.knowledge_graph import (
+    ASSISTANCE_AI_RESOLVED,
+    ASSISTANCE_EXPLANATION,
+    ASSISTANCE_HINT,
+    ASSISTANCE_NONE,
     ATTRIBUTION_AI,
     ATTRIBUTION_ASSISTED,
+    ATTRIBUTION_EXPOSURE,
     ATTRIBUTION_SOLO,
     CONCEPT_NODES,
     DEFAULT_ELO,
@@ -20,6 +25,7 @@ from engine.knowledge_graph import (
     classify_attribution,
     compute_concept_metrics,
     curated_catalogue_for_planner,
+    derive_assistance_level,
     get_concept_path,
     infer_parent_subtopic,
     resolve_concept_id,
@@ -211,33 +217,74 @@ def test_curated_taxonomy_is_three_levels_with_post_ai_and_core_domains():
     assert len(catalogue) == 14
 
 
-def test_exact_solo_assisted_ai_attribution_rules():
-    # You Lead + 1st try correct + NO explanation shown -> solo
+def test_exact_solo_assisted_exposure_ai_attribution_rules():
+    # You Lead + 1st try correct + NO explanation shown -> solo (assistance_level=none)
+    assert derive_assistance_level(mode="lead", accepted=True, attempt=1, explanation_shown=False) == ASSISTANCE_NONE
     assert classify_attribution(mode="lead", accepted=True, attempt=1, explanation_shown=False) == ATTRIBUTION_SOLO
-    # You Lead + 1st try correct AFTER upfront explanation shown -> assisted (NEVER solo)
-    assert classify_attribution(mode="lead", accepted=True, attempt=1, explanation_shown=True) == ATTRIBUTION_ASSISTED
-    # You Lead + 2nd try correct (after hint) -> assisted
-    assert classify_attribution(mode="lead", accepted=True, attempt=2) == ATTRIBUTION_ASSISTED
-    # Assist + correct -> assisted (even on 1st try)
-    assert classify_attribution(mode="assist", accepted=True, attempt=1) == ATTRIBUTION_ASSISTED
-    assert classify_attribution(mode="partial_assist", accepted=True, attempt=1) == ATTRIBUTION_ASSISTED
-    # Incorrect on 2nd try (either mode) -> ai
+
+    # Upfront explanation shown + 1st try correct -> exposure (learning exposure ONLY, NOT solo, NOT assisted!)
+    assert derive_assistance_level(mode="lead", accepted=True, attempt=1, explanation_shown=True) == ASSISTANCE_EXPLANATION
+    assert classify_attribution(mode="lead", accepted=True, attempt=1, explanation_shown=True) == ATTRIBUTION_EXPOSURE
+
+    # AI explained via clarification/uncertainty + later correct -> exposure (requires fresh question for mastery)
+    assert classify_attribution(mode="lead", accepted=True, attempt=1, ai_explained=True) == ATTRIBUTION_EXPOSURE
+    assert classify_attribution(mode="assist", accepted=True, attempt=1, ai_explained=True) == ATTRIBUTION_EXPOSURE
+
+    # You Lead + 2nd try correct (after hint ONLY, no concept explanation) -> assisted
+    assert derive_assistance_level(mode="lead", accepted=True, attempt=2, explanation_shown=False) == ASSISTANCE_HINT
+    assert classify_attribution(mode="lead", accepted=True, attempt=2, explanation_shown=False) == ATTRIBUTION_ASSISTED
+
+    # Assist mode without upfront explanation + correct -> assisted
+    assert classify_attribution(mode="assist", accepted=True, attempt=1, explanation_shown=False) == ATTRIBUTION_ASSISTED
+    assert classify_attribution(mode="partial_assist", accepted=True, attempt=1, explanation_shown=False) == ATTRIBUTION_ASSISTED
+
+    # Incorrect on 2nd try (either mode) -> ai (ai_resolved)
+    assert derive_assistance_level(mode="lead", accepted=False, attempt=2) == ASSISTANCE_AI_RESOLVED
     assert classify_attribution(mode="lead", accepted=False, attempt=2) == ATTRIBUTION_AI
     assert classify_attribution(mode="assist", accepted=False, attempt=2) == ATTRIBUTION_AI
-    # AI had to explain the concept -> ai even if eventually accepted
-    assert classify_attribution(mode="lead", accepted=True, attempt=1, ai_explained=True) == ATTRIBUTION_AI
-    assert classify_attribution(mode="assist", accepted=True, attempt=1, ai_explained=True) == ATTRIBUTION_AI
+
     # Skipped -> ai
     assert classify_attribution(mode="lead", accepted=False, attempt=1, skipped=True) == ATTRIBUTION_AI
 
 
-def test_confidence_resists_100x_identical_replay_and_grows_with_task_variety():
+def test_exposure_gives_zero_elo_gain_and_requires_fresh_question():
+    exposure_only = [
+        {
+            "id": 1,
+            "task_id": "t-exp-1",
+            "task_title": "First GRPO task",
+            "decision_id": "d1",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "assistance_level": ASSISTANCE_EXPLANATION,
+            "attribution": ATTRIBUTION_EXPOSURE,
+            "objective": "Normalize rewards within each sampled group",
+            "user_answer": "Subtract group mean and divide by group std",
+            "created_at": "2026-12-27T10:00:00+00:00",
+        }
+    ]
+    m = compute_concept_metrics(exposure_only)
+    assert m["exposure_count"] == 1
+    assert m["solo_count"] == 0
+    assert m["assisted_count"] == 0
+    assert m["elo"] == DEFAULT_ELO  # ZERO Elo gain from answering after seeing an explanation
+    assert m["needs_fresh_question"] is True
+    assert m["assessment"]["status"] == "learning_exposure"
+    assert "[E1]" in m["what_user_knows"]
+    assert "fresh unaided question" in m["what_user_knows"].lower()
+
+
+def test_confidence_and_counts_resist_100x_identical_replay_and_parent_union_tasks():
     repeated_100 = [
         {
             "id": i,
             "task_id": "same-task-1",
+            "task_title": "Single GRPO task",
             "decision_id": "d1",
             "attribution": ATTRIBUTION_SOLO,
+            "assistance_level": ASSISTANCE_NONE,
+            "accepted": True,
             "mode": "lead",
             "attempt": 1,
             "objective": "Group-relative advantage normalization",
@@ -247,15 +294,60 @@ def test_confidence_resists_100x_identical_replay_and_grows_with_task_variety():
         for i in range(100)
     ]
     m_replay = compute_concept_metrics(repeated_100)
+    # Must NOT inflate counts, Elo, or confidence!
+    assert m_replay["solo_count"] == 1
+    assert m_replay["total_interactions"] == 1
+    assert m_replay["duplicates_ignored"] == 99
     assert m_replay["distinct_tasks"] == 1
     assert m_replay["confidence"] <= 0.42
+    m_single = compute_concept_metrics(repeated_100[:1])
+    assert m_replay["elo"] == m_single["elo"]
+
+    # Parent node distinct_tasks MUST be a true set union (1 task covering 2 sibling concepts == 1 task, NOT 2!)
+    shared_task_graph = build_knowledge_graph_payload(
+        {
+            "grpo": [
+                {
+                    "id": 1,
+                    "task_id": "shared-rl-task",
+                    "task_title": "RL post-training comparison",
+                    "decision_id": "d1",
+                    "attribution": ATTRIBUTION_SOLO,
+                    "accepted": True,
+                    "user_answer": "Use group-relative baseline without critic",
+                    "created_at": "2026-12-27T10:00:00+00:00",
+                }
+            ],
+            "ppo_policy_gradients": [
+                {
+                    "id": 2,
+                    "task_id": "shared-rl-task",
+                    "task_title": "RL post-training comparison",
+                    "decision_id": "d2",
+                    "attribution": ATTRIBUTION_SOLO,
+                    "accepted": True,
+                    "user_answer": "Clip importance sampling ratio to stabilize actor updates",
+                    "created_at": "2026-12-27T10:05:00+00:00",
+                }
+            ],
+        }
+    )
+    by_id = {n["id"]: n for n in shared_task_graph["nodes"]}
+    assert by_id["grpo"]["distinct_tasks"] == 1
+    assert by_id["ppo_policy_gradients"]["distinct_tasks"] == 1
+    assert by_id["reinforcement_learning"]["distinct_tasks"] == 1
+    assert by_id["machine_learning"]["distinct_tasks"] == 1
+    assert shared_task_graph["summary"]["distinct_tasks"] == 1
+    assert by_id["reinforcement_learning"]["confidence"] <= 0.42
 
     multi_task = [
         {
             "id": i,
             "task_id": f"distinct-task-{i}",
+            "task_title": f"Task {i}",
             "decision_id": f"d{i}",
             "attribution": ATTRIBUTION_SOLO,
+            "accepted": True,
             "mode": "lead",
             "attempt": 1,
             "objective": f"Task {i} design",
@@ -268,13 +360,64 @@ def test_confidence_resists_100x_identical_replay_and_grows_with_task_variety():
     assert m_multi["distinct_tasks"] == 5
     assert m_multi["confidence"] > m_replay["confidence"]
     assert "Concrete answer for task 4" in m_multi["what_user_knows"]
+    assert "[E5]" in m_multi["what_user_knows"]
+
+
+def test_evidence_linked_assessment_tracks_mistake_resolution():
+    progression = [
+        {
+            "id": 1,
+            "task_id": "task-1",
+            "task_title": "Initial GRPO attempt",
+            "decision_id": "d1",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": False,
+            "assistance_level": ASSISTANCE_NONE,
+            "attribution": ATTRIBUTION_AI,
+            "pending_retry": True,
+            "objective": "Advantage baseline selection",
+            "user_answer": "Train a separate value critic network",
+            "feedback": "Confused PPO critic with GRPO group baseline",
+            "created_at": "2026-12-26T10:00:00+00:00",
+        },
+        {
+            "id": 2,
+            "task_id": "task-2",
+            "task_title": "Fresh GRPO task",
+            "decision_id": "d1",
+            "mode": "lead",
+            "attempt": 1,
+            "accepted": True,
+            "assistance_level": ASSISTANCE_NONE,
+            "attribution": ATTRIBUTION_SOLO,
+            "pending_retry": False,
+            "objective": "Advantage baseline selection",
+            "user_answer": "Subtract the mean reward across the sampled group and divide by std",
+            "created_at": "2026-12-27T10:00:00+00:00",
+        },
+    ]
+    m = compute_concept_metrics(progression)
+    assert m["assessment"]["status"] == "independent_mastery"
+    assert m["assessment"]["active_gaps"] == []
+    assert len(m["assessment"]["resolved_gaps"]) == 1
+    assert m["assessment"]["resolved_gaps"][0]["from_ref"] == "E1"
+    assert m["assessment"]["resolved_gaps"][0]["resolved_by"] == "E2"
+    assert len(m["assessment"]["evidence_refs"]) == 2
+    assert "[E2]" in m["what_user_knows"]
+    assert "Resolved earlier mistakes" in m["what_user_mistakes"]
 
 
 def test_elo_confidence_text_estimations_and_parent_rollups():
+    # 1st try wrong in You Lead sets assisted[d1]=True, which keeps explanation hidden? No:
+    # Check our existing solo/assisted/ai log test uses distinct task_ids so confidence grows across 2 tasks.
     solo_logs = [
         {
             "id": 1,
+            "task_id": "t-solo-1",
+            "task_title": "GRPO Advantage",
             "attribution": ATTRIBUTION_SOLO,
+            "accepted": True,
             "mode": "lead",
             "attempt": 1,
             "objective": "Group-relative advantage normalization",
@@ -283,7 +426,10 @@ def test_elo_confidence_text_estimations_and_parent_rollups():
         },
         {
             "id": 2,
+            "task_id": "t-solo-2",
+            "task_title": "GRPO KL Loss",
             "attribution": ATTRIBUTION_SOLO,
+            "accepted": True,
             "mode": "lead",
             "attempt": 1,
             "objective": "KL penalty placement in GRPO loss",
@@ -294,17 +440,24 @@ def test_elo_confidence_text_estimations_and_parent_rollups():
     assisted_logs = [
         {
             "id": 3,
+            "task_id": "t-assist-1",
+            "task_title": "Reward shaping",
             "attribution": ATTRIBUTION_ASSISTED,
+            "accepted": True,
             "mode": "assist",
             "attempt": 1,
             "objective": "Reward hacking mitigation",
+            "user_answer": "Use verifiable unit-test rewards instead of scalar proxy",
             "created_at": "2026-12-27T11:00:00+00:00",
         }
     ]
     ai_logs = [
         {
             "id": 4,
+            "task_id": "t-ai-1",
+            "task_title": "PPO Clipping",
             "attribution": ATTRIBUTION_AI,
+            "accepted": False,
             "mode": "lead",
             "attempt": 2,
             "objective": "Clipping ratio bounds",
@@ -438,7 +591,7 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
     assert ev_solo["accepted"] is True
     assert ev_solo["attribution"] == ATTRIBUTION_SOLO
 
-    # 1st try correct in You Lead AFTER upfront explanation is displayed (unfamiliar skill) -> assisted, NEVER solo
+    # 1st try correct in You Lead AFTER upfront explanation is displayed (unfamiliar skill) -> exposure (0 Elo gain, NOT solo, NOT assisted)
     _, status_exp_shown, ev_exp_shown = await apply_lesson_action(
         _sample_lesson(mode="lead", known_skill=False),
         text="A",
@@ -449,9 +602,11 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
     )
     assert status_exp_shown == "released"
     assert ev_exp_shown["accepted"] is True
-    assert ev_exp_shown["attribution"] == ATTRIBUTION_ASSISTED
+    assert ev_exp_shown["assistance_level"] == ASSISTANCE_EXPLANATION
+    assert ev_exp_shown["attribution"] == ATTRIBUTION_EXPOSURE
+    assert ev_exp_shown["skip_legacy_evidence"] is True
 
-    # 1st try wrong -> 2nd try correct in You Lead -> assisted
+    # 1st try wrong -> 2nd try correct in You Lead (hint only, no upfront explanation) -> assisted
     lesson_after_miss, _, _ = await apply_lesson_action(
         _sample_lesson(mode="lead", known_skill=True),
         text="B",
@@ -471,7 +626,7 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
     assert ev_hit["accepted"] is True
     assert ev_hit["attribution"] == ATTRIBUTION_ASSISTED
 
-    # 1st try correct in Assist mode -> assisted
+    # 1st try correct in Assist mode (no upfront explanation) -> assisted
     _, _, ev_assist = await apply_lesson_action(
         _sample_lesson(mode="assist", known_skill=True),
         text="A",
@@ -483,7 +638,7 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
     assert ev_assist["accepted"] is True
     assert ev_assist["attribution"] == ATTRIBUTION_ASSISTED
 
-    # AI explained (uncertainty) -> logged immediately AND subsequent correct answer still counts as ai
+    # AI explained (uncertainty) -> logged immediately as ai; subsequent correct answer is exposure (requires fresh question)
     lesson_after_unc, _, ev_unc = await apply_lesson_action(
         _sample_lesson(mode="lead", known_skill=True),
         text="I don't know",
@@ -495,6 +650,7 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
     assert lesson_after_unc["ai_explained"]["d1"] is True
     assert ev_unc is not None
     assert ev_unc["attribution"] == ATTRIBUTION_AI
+    assert ev_unc["assistance_level"] == ASSISTANCE_EXPLANATION
     assert ev_unc["accepted"] is False
     _, _, ev_after = await apply_lesson_action(
         lesson_after_unc,
@@ -505,7 +661,8 @@ async def test_teaching_engine_lead_second_try_correct_is_assisted_and_first_try
         **common,
     )
     assert ev_after["accepted"] is True
-    assert ev_after["attribution"] == ATTRIBUTION_AI
+    assert ev_after["attribution"] == ATTRIBUTION_EXPOSURE
+    assert ev_after["assistance_level"] == ASSISTANCE_EXPLANATION
 
 
 def test_knowledge_graph_http_endpoints_and_profile_seeding(tmp_path):

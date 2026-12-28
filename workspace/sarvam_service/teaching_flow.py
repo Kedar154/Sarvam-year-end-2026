@@ -34,10 +34,13 @@ class TeachingFlowStore:
                 "CREATE TABLE IF NOT EXISTS concept_logs ("
                 "id INTEGER PRIMARY KEY, event_key TEXT UNIQUE, user_id TEXT NOT NULL, concept_id TEXT NOT NULL, "
                 "task_id TEXT, task_title TEXT DEFAULT '', decision_id TEXT DEFAULT '', mode TEXT DEFAULT 'lead', "
-                "attempt INTEGER DEFAULT 1, accepted INTEGER DEFAULT 0, attribution TEXT NOT NULL, "
-                "pending_retry INTEGER DEFAULT 0, question TEXT DEFAULT '', user_answer TEXT DEFAULT '', "
-                "objective TEXT DEFAULT '', feedback TEXT DEFAULT '', created_at TEXT NOT NULL)"
+                "attempt INTEGER DEFAULT 1, accepted INTEGER DEFAULT 0, assistance_level TEXT DEFAULT 'none', "
+                "attribution TEXT NOT NULL, pending_retry INTEGER DEFAULT 0, question TEXT DEFAULT '', "
+                "user_answer TEXT DEFAULT '', objective TEXT DEFAULT '', feedback TEXT DEFAULT '', created_at TEXT NOT NULL)"
             )
+            cols = {row[1] for row in db.execute("PRAGMA table_info(concept_logs)").fetchall()}
+            if "assistance_level" not in cols:
+                db.execute("ALTER TABLE concept_logs ADD COLUMN assistance_level TEXT DEFAULT 'none'")
             db.execute("CREATE INDEX IF NOT EXISTS idx_ws_concept_logs ON concept_logs (user_id, concept_id, created_at)")
         path.chmod(0o600)
 
@@ -80,8 +83,8 @@ class TeachingFlowStore:
                         db.execute(
                             "INSERT OR IGNORE INTO concept_logs ("
                             "event_key, user_id, concept_id, task_id, task_title, decision_id, mode, attempt, "
-                            "accepted, attribution, pending_retry, question, user_answer, objective, feedback, created_at"
-                            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            "accepted, assistance_level, attribution, pending_retry, question, user_answer, objective, feedback, created_at"
+                            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (
                                 str(ev.get("event_key") or f"{lead['lesson_id']}:{ev.get('decision_id')}:{ev.get('attempt')}:{ev.get('attribution')}"),
                                 flow["user_id"],
@@ -90,8 +93,9 @@ class TeachingFlowStore:
                                 str(ev.get("task_title") or (lead.get("plan") or {}).get("title") or "")[:200],
                                 str(ev.get("decision_id") or "")[:100],
                                 str(ev.get("mode") or lead.get("mode") or "lead")[:32],
-                                max(1, int(ev.get("attempt") or 1)),
+                                max(0, int(ev.get("attempt") or 0)),
                                 1 if ev.get("accepted") else 0,
+                                str(ev.get("assistance_level") or "none")[:32],
                                 str(ev.get("attribution") or "ai"),
                                 1 if ev.get("pending_retry") else 0,
                                 str(ev.get("question") or "")[:600],
