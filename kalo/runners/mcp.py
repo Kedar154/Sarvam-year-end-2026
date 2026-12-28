@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 import httpx
 
 from config import Settings, get_settings
 from runners.base import RunnerResult
+from sarvam.client import http_client_context
 
 NOT_CONNECTED_ERROR = "MCP runner is not connected"
 DEFAULT_TIME_LIMIT_MINUTES = 30
@@ -135,8 +137,9 @@ class McpRunner:
             },
         }
 
-        if self._client is not None:
-            response = await self._client.post(
+        shared_client = self._client or http_client_context.get()
+        if shared_client is not None:
+            response = await shared_client.post(
                 self.settings.mcp_url,
                 headers=headers,
                 json=payload,
@@ -221,12 +224,8 @@ class McpRunner:
 
         raw_text = str(task.get("text") or "")
         first_line = next((line.strip() for line in raw_text.splitlines() if line.strip()), "")
-        title = (first_line or "Kalo task")[:120]
-        task_id = str(task.get("id") or "").strip()
-        if task_id:
-            # Two tasks can share the same words. The id keeps timeout recovery on the right one.
-            marker = f" [{task_id}]"
-            title = title[: 120 - len(marker)].rstrip() + marker
+        marker = f" [{str(task.get('id') or 'kalo')[:40]}:{uuid.uuid4().hex}]"
+        title = (first_line or "Kalo task")[:120 - len(marker)] + marker
 
         raw_limit = task.get("time_limit_minutes")
         try:
@@ -322,6 +321,20 @@ class McpRunner:
             runner_url=self._quest_url(ref),
             result=None,
         )
+
+    async def cancel(self, ref: str) -> RunnerResult:
+        if not self.settings.has_mcp_token:
+            return RunnerResult(False, self.name, "not_connected", runner_ref=ref, error=NOT_CONNECTED_ERROR)
+        try:
+            await self._call_mcp("cancel_task", {"task": ref})
+            result = await self.status(ref)
+            if result.runner_status != "cancelled":
+                return RunnerResult(False, self.name, result.runner_status, runner_ref=ref,
+                                    runner_url=self._quest_url(ref), error="Cancellation is not confirmed. Check the MCP runner.")
+            return RunnerResult(True, self.name, "cancelled", runner_ref=ref, runner_url=self._quest_url(ref))
+        except Exception:
+            return RunnerResult(False, self.name, "not_connected", runner_ref=ref,
+                                runner_url=self._quest_url(ref), error="Could not confirm cancellation. Open the MCP runner to stop the task.")
 
     async def status(self, ref: str) -> RunnerResult:
         runner_url = self._quest_url(str(ref))

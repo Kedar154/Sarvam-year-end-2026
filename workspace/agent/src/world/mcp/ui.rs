@@ -14,7 +14,27 @@ pub(super) fn docs_path(page: &str) -> Result<String> {
         "features" => "/features.txt".into(),
         "introduction" => "/docs.md".into(),
         slug if slug.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => format!("/docs/{slug}.md"),
-        _ => bail!("not a Loka docs page: {page}. Leave page empty to see the list."),
+        _ => bail!("not a KALO docs page: {page}. Leave page empty to see the list."),
+    })
+}
+
+pub(super) fn bundled_docs(path: &str) -> Result<String> {
+    let introduction = include_str!("../../../../../README.md");
+    let setup = include_str!("../../../../CONTRIBUTING.md");
+    let architecture = include_str!("../../../../docs/architecture.md");
+    let configuration = include_str!("../../../../docs/configuration.md");
+    let backends = include_str!("../../../../docs/backends.md");
+    let security = include_str!("../../../../SECURITY.md");
+    Ok(match path {
+        "/llms.txt" => "KALO documentation pages: introduction, setup, architecture, configuration, backends, security, features, all. These pages are bundled with this build.".to_string(),
+        "/llms-full.txt" => [introduction, setup, architecture, configuration, backends, security].join("\n\n"),
+        "/docs.md" | "/docs/introduction.md" => introduction.to_string(),
+        "/docs/setup.md" => setup.to_string(),
+        "/docs/architecture.md" | "/docs/quests.md" | "/docs/agents.md" => architecture.to_string(),
+        "/docs/configuration.md" | "/docs/devices.md" | "/docs/keys.md" => configuration.to_string(),
+        "/docs/backends.md" => backends.to_string(),
+        "/docs/security.md" | "/docs/sandbox-and-safety.md" => security.to_string(),
+        _ => bail!("No bundled KALO docs page for {path}. Leave page empty to see the list."),
     })
 }
 
@@ -22,6 +42,9 @@ pub(super) async fn read_docs(page: &str) -> Result<String> {
     let path = docs_path(page)?;
     if path == "/features.txt" {
         return Ok(loka_shared::features::docs("your person"));
+    }
+    if std::env::var("WORLD_DOCS_URL").ok().is_none_or(|value| value.trim().is_empty()) {
+        return bundled_docs(&path);
     }
     let url = format!("{}{}", loka_shared::app_links::docs_url(), path);
     let res = reqwest::Client::builder()
@@ -44,7 +67,7 @@ pub(super) async fn read_docs(page: &str) -> Result<String> {
     while let Some(chunk) = stream.next().await {
         let chunk = chunk?;
         if bytes.len().saturating_add(chunk.len()) > tool_results::MAX_STORED_BYTES {
-            bail!("the docs page is larger than Loka's {} byte retrieval limit", tool_results::MAX_STORED_BYTES);
+            bail!("the docs page is larger than KALO's {} byte retrieval limit", tool_results::MAX_STORED_BYTES);
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -192,7 +215,7 @@ impl Server {
             "agent" => app_links::agent_url(&self.agent(raw.trim_start_matches('@')).await?.slug),
             other => bail!("unknown kind {other}; use message, quest, quest-diff, report, workspace, todo, list, team, region, place or agent"),
         };
-        Ok(format!("{url}\nOnly people who can see it in Loka can open it."))
+        Ok(format!("{url}\nOnly people who can see it in KALO can open it."))
     }
 
     pub(super) async fn show_media(&self, args: &Value) -> Result<String> {

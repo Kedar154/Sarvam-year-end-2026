@@ -201,7 +201,7 @@ pub fn default_registry_origin() -> Option<String> {
                 origin_of_url(trimmed)
             }
         }
-        Err(_) => Some(DEFAULT_KIT_REGISTRY_URL.to_string()),
+        Err(_) => None,
     }
 }
 
@@ -2446,7 +2446,7 @@ pub struct KitUploadReceipt {
 pub fn accepts_kit_uploads() -> bool {
     match std::env::var("WORLD_KIT_UPLOADS") {
         Ok(raw) => matches!(raw.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1"),
-        Err(_) => origin_of_url(&crate::app_links::app_url()).as_deref() == Some(DEFAULT_KIT_REGISTRY_URL),
+        Err(_) => false,
     }
 }
 

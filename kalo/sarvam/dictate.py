@@ -15,7 +15,7 @@ from sarvam.client import UsageHook, is_mock, post_multipart
 
 DICTATE_PATH = "/v2/dictate"
 DICTATE_MODEL = "dictate-v2"
-MAX_AUDIO_BYTES = 10_000_000
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
 DICTATE_TIMEOUT = 25.0
 
 OUTPUT_RULES = (
@@ -77,6 +77,12 @@ _NUMBER_WORDS: dict[str, float] = {
     "couple": 2.0,
     "dedh": 1.5,
     "dhai": 2.5,
+    "thirteen": 13.0,
+    "fourteen": 14.0,
+    "sixteen": 16.0,
+    "seventeen": 17.0,
+    "eighteen": 18.0,
+    "nineteen": 19.0,
     "half": 0.5,
     "ek": 1.0,
     "do": 2.0,
@@ -234,6 +240,8 @@ def _resolve_tz(tz_name: str | None, tz_offset_minutes: int | None) -> tzinfo:
     `tz_offset_minutes` uses standard UTC offset minutes where IST is +330 and
     UTC-5 is -300. This is the opposite sign of JS `Date.getTimezoneOffset()`.
     """
+    if tz_offset_minutes is not None and not -720 <= tz_offset_minutes <= 840:
+        tz_offset_minutes = None
     cleaned = (tz_name or "").strip()
     if cleaned:
         try:
@@ -254,7 +262,8 @@ def _resolve_tz(tz_name: str | None, tz_offset_minutes: int | None) -> tzinfo:
 
 
 def _normalize_phrase(phrase: str) -> str:
-    return _WS_RE.sub(" ", phrase.strip().lower())
+    text = _WS_RE.sub(" ", phrase.strip().lower())
+    return re.sub(r"(?<=\d)\s*o['’]?clock(?=\s*[ap]\.?m\.?\b)", " ", text)
 
 
 def _parse_number(token: str) -> float | None:
@@ -339,6 +348,10 @@ def _extract_explicit_time(text: str) -> tuple[bool, tuple[int, int] | None]:
             return True, None
         return True, (hour, minute)
 
+    named = re.search(r"\b(noon|midnight)\b", text)
+    if named:
+        return True, (12 if named.group(1) == "noon" else 0, 0)
+    # A bare clock hour lacks an AM/PM signal, so leave the deadline for review.
     if has_hint:
         return True, None
     return False, None
@@ -390,7 +403,9 @@ def _match_tomorrow(
         or "परसों रात" in text
     ):
         return _at(21)
-    return _at(18)
+    if is_day_after or re.search(r"\b(?:tomorrow|kal)\b", text) or "कल" in text:
+        return _at(18)
+    return None
 
 
 def _match_today(
@@ -491,6 +506,8 @@ def _match_weekday(
         return None
     hour, minute = explicit_time if explicit_time is not None else (18, 0)
     days_ahead = (target_wd - local_now.weekday()) % 7
+    if "next " in match.group(0):
+        days_ahead = 7 - local_now.weekday() + target_wd
     target_date = local_now.date() + timedelta(days=days_ahead)
     target = datetime(target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=tz)
     if days_ahead == 0 and target <= local_now:

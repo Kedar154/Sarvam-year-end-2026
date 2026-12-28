@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark" />
-    <title>Kalo</title>
+    <title>KALO</title>
     <style>
       @font-face { font-family: "Pixel"; src: url("pixel.woff2") format("woff2"); font-weight: 600; font-display: block; }
       :root { --scrim: rgb(4 18 26); --on: rgb(238 244 244); --dim: rgb(238 244 244 / 0.55); --line: rgb(238 244 244 / 0.1); }
@@ -36,10 +36,10 @@
   <body>
     <main role="status" aria-live="polite">
       <img src="icon.svg" alt="" />
-      <h1>Kalo</h1>
-      <span class="status" id="status">Starting Kalo</span>
+      <h1>KALO</h1>
+      <span class="status" id="status">Starting KALO</span>
       <hr />
-      <p id="detail">Kalo runs everything on this Mac. The first start takes a little longer while it sets up its database.</p>
+      <p id="detail">KALO runs everything on this Mac. The first start takes a little longer while it sets up its database.</p>
       <code id="log" hidden></code>
     </main>
     <script>
@@ -49,14 +49,14 @@
         var log = document.getElementById("log");
         window.lokaShow = function (state) {
           if (!state || state.state !== "starting" || document.body.dataset.failed) return;
-          status.textContent = state.message || "Starting Kalo";
+          status.textContent = state.message || "Starting KALO";
         };
         var params = new URLSearchParams(window.location.search);
         var error = params.get("error");
         if (error) {
           document.body.dataset.failed = "1";
           status.className = "failed";
-          status.textContent = "Kalo could not start";
+          status.textContent = "KALO could not start";
           detail.textContent = error + " Choose Reload from the View menu to try again.";
           var path = params.get("log");
           if (path) {

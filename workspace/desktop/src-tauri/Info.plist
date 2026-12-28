@@ -14,8 +14,8 @@
     </dict>
   </array>
   <key>NSMicrophoneUsageDescription</key>
-  <string>Loka uses the microphone when you choose to talk to an agent.</string>
+  <string>KALO uses the microphone when you choose to talk to an agent.</string>
   <key>NSSpeechRecognitionUsageDescription</key>
-  <string>Loka transcribes speech when you choose to dictate a message.</string>
+  <string>KALO transcribes speech when you choose to dictate a message.</string>
 </dict>
 </plist>

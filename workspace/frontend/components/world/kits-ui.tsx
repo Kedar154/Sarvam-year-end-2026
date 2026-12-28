@@ -209,7 +209,7 @@ function ShareKitDialogBody({
 
             {typeof window !== "undefined" && isLocalKitUrl(window.location.href) && (
               <p className="rounded-lg border border-w-line bg-w-card p-3 text-w-xs text-w-text2">
-                This Kalo runs on your Mac, so publishing puts an unlisted copy on loka.ygpt.dev and the link opens anywhere. Revoke it here to take it down.
+                This Kalo runs on your Mac, so sharing outside this device requires a configured kit registry. Revoke a published setup here to take it down.
               </p>
             )}
 
@@ -405,7 +405,7 @@ export function SharedKitsSection() {
         <div>
           <p className="text-w-sm font-semibold text-w-strong">Install from link or file</p>
           <p className="mt-0.5 text-w-xs text-w-muted">
-            Paste any unlisted setup link (such as from loka.ygpt.dev) or import a .loka-kit.json file to preview and install.
+            Paste any unlisted setup link (from your configured kit registry) or import a .loka-kit.json file to preview and install.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -413,7 +413,7 @@ export function SharedKitsSection() {
             className={cn(INPUT, "min-w-0 flex-1")}
             value={installLink}
             onChange={(e) => setInstallLink(e.target.value)}
-            placeholder="https://loka.ygpt.dev/kit/..."
+            placeholder="https://registry.example/kit/..."
             aria-label="Shared setup link or token"
           />
           <button type="submit" disabled={!installLink.trim()} className={BTN_PRIMARY}>
@@ -701,7 +701,7 @@ export function InstallKitModal({
               className={cn(INPUT, "min-w-0 flex-1")}
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="https://loka.ygpt.dev/kit/..."
+              placeholder="https://registry.example/kit/..."
               aria-label="Setup link or token"
             />
             <button type="submit" disabled={loading || !input.trim()} className={BTN_SECONDARY}>

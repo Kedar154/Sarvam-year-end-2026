@@ -236,6 +236,9 @@ pub(crate) async fn upgrade_retry(window: WebviewWindow, action: String) -> Resu
 
 async fn start(app: &AppHandle) -> Result<UpgradeView, String> {
     let site = checks::pro_site();
+    if site.is_empty() {
+        return Err("KALO Pro is not configured for this build.".into());
+    }
     let state = checks::random_hex(32).map_err(|_| "Kalo could not start the upgrade.".to_string())?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(|_| "Kalo could not start the upgrade.".to_string())?;
     let port = listener.local_addr().map_err(|_| "Kalo could not start the upgrade.".to_string())?.port();

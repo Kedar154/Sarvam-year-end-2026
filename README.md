@@ -197,4 +197,4 @@ Copy `kalo/.env.example` to `kalo/.env` before making live Sarvam calls. Environ
 
 The repository also includes the Classroom UI in `workspace/` and the Python teaching proxy in `sarvam_service/`. This runs on frontend port 3000, proxy port 8081, and Rust API port 8082. The standalone `kalo/` app above runs on port 8090. Each application has its own configuration, dependencies, and skill storage; they do not share one teaching engine.
 
-See [QNA_PIPELINE.md](QNA_PIPELINE.md) for Classroom setup and [MERGE_RECONCILIATION.md](MERGE_RECONCILIATION.md) for the branch reconciliation and validation results.
+See [QNA_PIPELINE.md](QNA_PIPELINE.md) for Classroom setup, [MERGE_RECONCILIATION.md](MERGE_RECONCILIATION.md) for the branch reconciliation, and [docs/AUDIT_INTEGRATION.md](docs/AUDIT_INTEGRATION.md) for the subsequent audit and KALO identity integration.

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+import pytest_asyncio
 
 from config import Settings
 from sarvam.chat import (
@@ -66,6 +67,15 @@ def _clear_mock_env(monkeypatch: pytest.MonkeyPatch) -> None:
 # ---------------------------------------------------------------------------
 # Client helpers
 # ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def public_dns(monkeypatch):
+    import asyncio
+    import socket
+    async def resolve(*args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
 
 
 @pytest.mark.asyncio
@@ -127,7 +137,7 @@ async def test_client_multipart_retry_and_secret_redaction():
 
 
 @pytest.mark.asyncio
-async def test_client_get_json_and_get_bytes_auth_rules():
+async def test_client_get_json_and_get_bytes_auth_rules(public_dns):
     seen_headers: list[dict[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -513,7 +523,7 @@ async def test_speech_mock_mode(monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
-async def test_docs_poll_flow_and_no_auth_on_external_download():
+async def test_docs_poll_flow_and_no_auth_on_external_download(public_dns):
     events: list[tuple[str, str, bool]] = []
     status_calls = 0
     md_text = "# Sketch\n\nComponent A -> Component B.\nHandle timeout errors.\nTest it thoroughly."
@@ -534,7 +544,7 @@ async def test_docs_poll_flow_and_no_auth_on_external_download():
                 200,
                 json={"download_url": "https://cdn.example.net/out.zip?sig=abc"},
             )
-        if request.url.host == "cdn.example.net":
+        if request.headers.get("host") == "cdn.example.net":
             return httpx.Response(200, content=zip_bytes)
         return httpx.Response(404)
 
@@ -551,7 +561,7 @@ async def test_docs_poll_flow_and_no_auth_on_external_download():
     assert res.thin is False
     assert "# Sketch" in res.text
     # Ensure external download URL never received api-subscription-key
-    cdn_events = [e for e in events if "cdn.example.net" in e[1]]
+    cdn_events = [e for e in events if "93.184.216.34" in e[1]]
     assert len(cdn_events) == 1 and cdn_events[0][2] is False
 
 
@@ -594,7 +604,7 @@ def test_docs_zip_safety_guards():
 
 
 @pytest.mark.asyncio
-async def test_docs_thin_markdown_and_failed_status():
+async def test_docs_thin_markdown_and_failed_status(public_dns):
     thin_zip = _make_zip({"note.md": b"Short sketch"})
 
     def thin_handler(request: httpx.Request) -> httpx.Response:

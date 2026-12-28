@@ -22,5 +22,6 @@ jobs:
           cache-dependency-path: kalo/requirements.txt
       - run: pip install -r requirements.txt
       - run: node --check web/app.js
+      - run: node --test tests/web_audit.test.cjs
       - run: python -m pytest -q
       - run: python evals/run.py

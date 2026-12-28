@@ -8,7 +8,7 @@ import { WindowHeader } from "./settings-shell";
 import { Shimmer } from "./shimmer";
 import { BTN_PRIMARY, BTN_SECONDARY, MODAL } from "./styles";
 
-export const PRO_WAITLIST_URL = "https://loka.ygpt.dev/#pro";
+export const PRO_WAITLIST_URL = "https://github.com/Kedar154/Sarvam-year-end-2026";
 
 export const PRO_PITCH = "Work together with your team in organizations, use every device including iPhone, iPad and Apple Watch, and share agents and runners.";
 
@@ -35,7 +35,7 @@ export function ProSheet({ onClose }: { onClose: () => void }) {
           Kalo Pro, coming soon. {PRO_PITCH}
         </p>
         <a href={PRO_WAITLIST_URL} target="_blank" rel="noopener noreferrer" onClick={onClose} className={cn(BTN_PRIMARY, "w-full justify-center")}>
-          Join the waitlist
+          Project updates
           <ArrowSquareOut size={15} weight="bold" />
         </a>
       </div>
@@ -81,7 +81,7 @@ function screenFor(view: UpgradeView): Screen {
     case "waiting":
       return {
         title: "Finish in your browser",
-        body: "Sign in to Kalo Pro in the browser window that just opened. If you don't have Pro yet, you can join the waitlist or enter a code there.",
+        body: "Sign in to Kalo Pro in the browser window that just opened. If you don't have Pro yet, check project updates for availability.",
         buttons: [
           { label: "Open the page again", action: "page", primary: true },
           { label: "Cancel", action: "cancel" },
@@ -183,7 +183,7 @@ function screenFor(view: UpgradeView): Screen {
         body: `${PRO_PITCH} ${UPGRADE_NOTE}`,
         buttons: [
           { label: "Upgrade to Pro", action: "start", primary: true },
-          { label: "Join the waitlist", action: "waitlist" },
+          { label: "Project updates", action: "waitlist" },
         ],
       };
   }

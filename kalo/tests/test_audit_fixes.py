@@ -774,7 +774,12 @@ async def test_self_rating_only_when_asked():
 
 
 @pytest.mark.asyncio
-async def test_download_limits_size_and_checks_redirects():
+async def test_download_limits_size_and_checks_redirects(monkeypatch):
+    import asyncio
+    import socket
+    async def resolve(host, port, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/moved":

@@ -13,7 +13,6 @@ import { Disclose, EmptyState, Loaded, SettingsCard, SettingsGroup } from "./set
 function mcpUrl(): string {
   if (process.env.NEXT_PUBLIC_MCP_URL) return process.env.NEXT_PUBLIC_MCP_URL;
   if (typeof window === "undefined") return "/mcp";
-  if (window.location.hostname === "loka.ygpt.dev") return "https://api.world.ygpt.dev/mcp";
   return `${window.location.origin}/mcp`;
 }
 

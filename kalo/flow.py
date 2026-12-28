@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 import math
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -324,6 +324,7 @@ class FlowService:
         self._runner = runner
         self.boot_id = uuid.uuid4().hex
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._demo_runs: dict[str, asyncio.Task[Any]] = {}
         self._task_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     async def drain_background(self) -> None:
@@ -332,8 +333,8 @@ class FlowService:
             pending = list(self._bg_tasks)
             await asyncio.gather(*pending, return_exceptions=True)
 
-    def _usage_hook(self, product: str, model: str, ms: int, ok: bool, detail: str) -> None:
-        self.store.log_usage(product, model, ms, ok, detail)
+    async def _usage_hook(self, product: str, model: str, ms: int, ok: bool, detail: str) -> None:
+        await asyncio.to_thread(self.store.log_usage, product, model, ms, ok, detail)
 
     def _task_lock(self, task_id: str) -> asyncio.Lock:
         """One lock per task, so a double click cannot save the same answer twice."""
@@ -397,9 +398,9 @@ class FlowService:
         user_id: str,
         task: dict[str, Any],
         *,
-        allow_translate: bool | Callable[[], bool] = True,
+        allow_translate: bool | Callable[[], bool | Awaitable[bool]] = True,
     ) -> dict[str, Any]:
-        lang = self.get_user_language(user_id)
+        lang = (await asyncio.to_thread(self.get_user_language, user_id))
         localized = dict(task)
         localized["language"] = lang
         if lang == "en-IN" or allow_translate is False:
@@ -507,9 +508,9 @@ class FlowService:
         user_id: str,
         preview: dict[str, Any],
         *,
-        allow_translate: bool | Callable[[], bool] = True,
+        allow_translate: bool | Callable[[], bool | Awaitable[bool]] = True,
     ) -> dict[str, Any]:
-        lang = self.get_user_language(user_id)
+        lang = (await asyncio.to_thread(self.get_user_language, user_id))
         out = dict(preview)
         out["language"] = lang
         if lang == "en-IN" or allow_translate is False:
@@ -726,16 +727,24 @@ class FlowService:
         return self.format_task(user_id, row)
 
     async def poll_task(self, user_id: str, task_id: str) -> dict[str, Any]:
-        self.store.fail_unconfirmed_mcp_tasks(task_id=task_id)
-        row = self.store.fail_task_if_stale_running(user_id, task_id, current_boot_id=self.boot_id)
+        async with self._task_lock(task_id):
+            return await self._poll_task(user_id, task_id)
+
+    async def _poll_task(self, user_id: str, task_id: str) -> dict[str, Any]:
+        (await asyncio.to_thread(self.store.fail_unconfirmed_mcp_tasks, task_id=task_id))
+        row = (await asyncio.to_thread(self.store.fail_task_if_stale_running, user_id, task_id, current_boot_id=self.boot_id))
         if row is None:
             raise FlowError("Task not found.", "not_found", 404)
+        if row.get("needs_self_rating") and (await asyncio.to_thread(self.store.has_self_rating, user_id, row.get("skill") or "other")):
+            row["needs_self_rating"] = False
+            await self._apply_decision(user_id, row, extra_updates={"needs_self_rating": False})
+            row = (await asyncio.to_thread(self._require_task, user_id, task_id))
 
         if row["state"] == "running" and row.get("runner") == "mcp" and row.get("runner_ref"):
             res = await self._get_runner().status(str(row["runner_ref"]))
             sid = row.get("skill") or "other"
             if res.runner_status == "working":
-                updated = self.store.update_task(
+                updated = (await asyncio.to_thread(self.store.update_task,
                     user_id,
                     task_id,
                     {
@@ -746,10 +755,10 @@ class FlowService:
                         "error": None,
                     },
                     expected_state="running",
-                )
-                row = updated or self._require_task(user_id, task_id)
+                ))
+                row = updated or (await asyncio.to_thread(self._require_task, user_id, task_id))
             elif res.runner_status == "plan_review":
-                updated = self.store.update_task(
+                updated = (await asyncio.to_thread(self.store.update_task,
                     user_id,
                     task_id,
                     {
@@ -760,10 +769,10 @@ class FlowService:
                         "error": None,
                     },
                     expected_state="running",
-                )
-                row = updated or self._require_task(user_id, task_id)
+                ))
+                row = updated or (await asyncio.to_thread(self._require_task, user_id, task_id))
             elif res.runner_status == "review" or (res.runner_status == "done" and _needs_approval(row)):
-                updated = self.store.update_task(
+                updated = (await asyncio.to_thread(self.store.update_task,
                     user_id,
                     task_id,
                     {
@@ -777,14 +786,14 @@ class FlowService:
                         "prompt": None,
                     },
                     expected_state="running",
-                )
-                row = updated or self._require_task(user_id, task_id)
+                ))
+                row = updated or (await asyncio.to_thread(self._require_task, user_id, task_id))
             elif res.runner_status == "done":
                 result_summary = ""
                 if isinstance(res.result, dict):
                     result_summary = str(res.result.get("explanation") or res.result.get("filename") or "")
                 explain_prompt = await self._explain_prompt(sid, row["text"], result_summary)
-                updated = self.store.update_task(
+                updated = (await asyncio.to_thread(self.store.update_task,
                     user_id,
                     task_id,
                     {
@@ -797,10 +806,10 @@ class FlowService:
                         "prompt": explain_prompt,
                     },
                     expected_state="running",
-                )
-                row = updated or self._require_task(user_id, task_id)
+                ))
+                row = updated or (await asyncio.to_thread(self._require_task, user_id, task_id))
             elif res.runner_status in {"failed", "cancelled"}:
-                updated = self.store.update_task(
+                updated = (await asyncio.to_thread(self.store.update_task,
                     user_id,
                     task_id,
                     {
@@ -812,10 +821,10 @@ class FlowService:
                         "prompt": None,
                     },
                     expected_state="running",
-                )
-                row = updated or self._require_task(user_id, task_id)
+                ))
+                row = updated or (await asyncio.to_thread(self._require_task, user_id, task_id))
             elif res.runner_status == "not_connected":
-                updated = self.store.update_task(
+                updated = (await asyncio.to_thread(self.store.update_task,
                     user_id,
                     task_id,
                     {
@@ -824,10 +833,10 @@ class FlowService:
                         "notice": "MCP runner temporarily unreachable; will keep checking.",
                     },
                     expected_state="running",
-                )
-                row = updated or self._require_task(user_id, task_id)
+                ))
+                row = updated or (await asyncio.to_thread(self._require_task, user_id, task_id))
 
-        return self.format_task(user_id, row)
+        return (await asyncio.to_thread(self.format_task, user_id, row))
 
     def _require_task(self, user_id: str, task_id: str) -> dict[str, Any]:
         row = self.store.get_task(user_id, task_id)
@@ -1059,7 +1068,7 @@ class FlowService:
         extra_updates: dict[str, Any] | None = None,
         overridden_to: str | None = None,
     ) -> dict[str, Any]:
-        outcome, rule, reason, inputs = self._evaluate_rule(user_id, row)
+        outcome, rule, reason, inputs = (await asyncio.to_thread(self._evaluate_rule, user_id, row))
         sid = row.get("skill") or "other"
         updates: dict[str, Any] = dict(extra_updates or {})
         # The old brief no longer matches the new decision.
@@ -1092,8 +1101,8 @@ class FlowService:
                 }
             )
         elif outcome == "ask_level":
-            has_rating = self.store.has_self_rating(user_id, sid)
-            times_done = int(self.store.assess_skill(user_id, sid)["times_done"])
+            has_rating = (await asyncio.to_thread(self.store.has_self_rating, user_id, sid))
+            times_done = int((await asyncio.to_thread(self.store.assess_skill, user_id, sid))["times_done"])
             if not has_rating and times_done == 0:
                 updates.update(
                     {
@@ -1136,11 +1145,11 @@ class FlowService:
                 }
             )
             if sid in SKILL_LABELS and sid != "other" and row.get("skill_before") is None:
-                updates["skill_before"] = self.get_skill_object(user_id, sid)
+                updates["skill_before"] = (await asyncio.to_thread(self.get_skill_object, user_id, sid))
 
-        updated = self.store.update_task(user_id, row["id"], updates)
-        self.store.log_decision(row["id"], inputs, outcome, rule, overridden_to=overridden_to)
-        return self.format_task(user_id, updated)
+        updated = (await asyncio.to_thread(self.store.update_task, user_id, row["id"], updates))
+        (await asyncio.to_thread(self.store.log_decision, row["id"], inputs, outcome, rule, overridden_to=overridden_to))
+        return (await asyncio.to_thread(self.format_task, user_id, updated))
 
     # ------------------------------------------------------------------
     # Public task operations
@@ -1164,13 +1173,13 @@ class FlowService:
                     "bad_request",
                     400,
                 )
-            if self.store.count_tasks_today_for_user(user_id) >= MAX_PUBLIC_TASKS_PER_USER:
+            if (await asyncio.to_thread(self.store.count_tasks_today_for_user, user_id)) >= MAX_PUBLIC_TASKS_PER_USER:
                 raise FlowError(
                     "Daily limit reached for your browser session (20 tasks per UTC day).",
                     "rate_limited",
                     429,
                 )
-            if self.store.count_tasks_today_total() >= MAX_PUBLIC_TASKS_TOTAL:
+            if (await asyncio.to_thread(self.store.count_tasks_today_total)) >= MAX_PUBLIC_TASKS_TOTAL:
                 raise FlowError(
                     "Public demo daily limit reached (300 tasks per UTC day).",
                     "rate_limited",
@@ -1185,7 +1194,7 @@ class FlowService:
             limits = [(user_id, MAX_PUBLIC_TASKS_PER_USER)]
             if client_ip:
                 limits.append((client_ip, MAX_PUBLIC_TASKS_PER_IP))
-            blocked = self.store.reserve_rate_limit("tasks", limits, MAX_PUBLIC_TASKS_TOTAL)
+            blocked = (await asyncio.to_thread(self.store.reserve_rate_limit, "tasks", limits, MAX_PUBLIC_TASKS_TOTAL))
             if blocked == user_id:
                 raise FlowError(
                     "Daily limit reached for your browser session (20 tasks per UTC day).",
@@ -1227,9 +1236,9 @@ class FlowService:
             user_lowered=False,
         )
 
-        skill_before = self.get_skill_object(user_id, skill) if skill != "other" else None
+        skill_before = (await asyncio.to_thread(self.get_skill_object, user_id, skill)) if skill != "other" else None
 
-        row = self.store.create_task(
+        row = (await asyncio.to_thread(self.store.create_task,
             {
                 "id": task_id,
                 "user_id": user_id,
@@ -1248,11 +1257,11 @@ class FlowService:
                 "skill_before": skill_before,
                 "dialogue": [],
             }
-        )
+        ))
         return await self._apply_decision(user_id, row)
 
     async def select_skill(self, user_id: str, task_id: str, skill: str) -> dict[str, Any]:
-        row = self._require_task(user_id, task_id)
+        row = (await asyncio.to_thread(self._require_task, user_id, task_id))
         if row["state"] not in PRE_RUN_STATES:
             raise FlowError("Cannot change the skill after the task has started.", "invalid_transition", 400)
         if skill not in SKILL_LABELS or skill == "other":
@@ -1260,7 +1269,7 @@ class FlowService:
 
         row["skill"] = skill
         row["tag_probability"] = 1.0
-        row["skill_before"] = self.get_skill_object(user_id, skill)
+        row["skill_before"] = (await asyncio.to_thread(self.get_skill_object, user_id, skill))
         if row.get("notice") == PRISM_UNAVAILABLE_NOTICE:
             row["notice"] = None
 
@@ -1276,7 +1285,7 @@ class FlowService:
         )
 
     async def set_self_rating(self, user_id: str, task_id: str, level: int) -> dict[str, Any]:
-        row = self._require_task(user_id, task_id)
+        row = (await asyncio.to_thread(self._require_task, user_id, task_id))
         if row["state"] not in PRE_RUN_STATES:
             raise FlowError("Cannot set a self-rating after the task has started.", "invalid_transition", 400)
         if row["state"] != "needs_level" or not row.get("needs_self_rating"):
@@ -1287,19 +1296,11 @@ class FlowService:
         if sid == "other":
             raise FlowError("Pick a skill before setting a self-rating.", "invalid_transition", 400)
 
-        if not self.store.has_self_rating(user_id, sid):
-            self.store.add_evidence(
-                user_id,
-                sid,
-                "self_rating",
-                SELF_RATING[level],
-                hints=0,
-                task_id=task_id,
-                note=f"level_{level}",
-            )
+        if not (await asyncio.to_thread(self.store.add_self_rating_once, user_id, sid, SELF_RATING[level], task_id, level)):
+            raise FlowError("This skill already has a self-rating.", "invalid_transition", 400)
 
         row["needs_self_rating"] = False
-        row["skill_before"] = self.get_skill_object(user_id, sid)
+        row["skill_before"] = (await asyncio.to_thread(self.get_skill_object, user_id, sid))
         return await self._apply_decision(
             user_id,
             row,
@@ -1314,15 +1315,15 @@ class FlowService:
             return await self._start_task(user_id, task_id)
 
     async def _start_task(self, user_id: str, task_id: str) -> dict[str, Any]:
-        row = self._require_task(user_id, task_id)
+        row = (await asyncio.to_thread(self._require_task, user_id, task_id))
         state = row["state"]
 
         # Idempotent guard: never double-run when already running, awaiting approval, explain, or done.
         if state in {"running", "awaiting_approval", "explain", "done"}:
-            return self.format_task(user_id, row)
+            return (await asyncio.to_thread(self.format_task, user_id, row))
 
         if state == "collecting":
-            return self.format_task(user_id, row)
+            return (await asyncio.to_thread(self.format_task, user_id, row))
 
         if state not in {"decided", "ready", "failed"}:
             raise FlowError(f"Task cannot start from state '{state}'.", "invalid_transition", 400)
@@ -1332,7 +1333,7 @@ class FlowService:
 
         if state == "decided" and mode in {"assist", "lead"} and row.get("rule") != "override":
             # The deadline kept counting down since the decision was made.
-            outcome, rule, _reason, _inputs = self._evaluate_rule(user_id, row)
+            outcome, rule, _reason, _inputs = (await asyncio.to_thread(self._evaluate_rule, user_id, row))
             if outcome == "direct" and rule == "urgent":
                 return await self._apply_decision(
                     user_id,
@@ -1343,7 +1344,7 @@ class FlowService:
         if state == "decided" and mode in {"assist", "lead"}:
             skill_before = row.get("skill_before")
             if skill_before is None and sid != "other":
-                skill_before = self.get_skill_object(user_id, sid)
+                skill_before = (await asyncio.to_thread(self.get_skill_object, user_id, sid))
             if mode == "assist":
                 prompt = await self._assist_prompt(sid, row["text"])
             else:
@@ -1353,7 +1354,7 @@ class FlowService:
                     missing_items=[k for k in DESIGN_KEYS if not checklist.get(k)] if checklist else None,
                     hints_used=int(row.get("hints_used") or 0),
                 )
-            updated = self.store.update_task(
+            updated = (await asyncio.to_thread(self.store.update_task,
                 user_id,
                 task_id,
                 {
@@ -1363,8 +1364,8 @@ class FlowService:
                     "error": None,
                 },
                 expected_state="decided",
-            )
-            return self.format_task(user_id, updated or self._require_task(user_id, task_id))
+            ))
+            return (await asyncio.to_thread(self.format_task, user_id, updated or self._require_task(user_id, task_id)))
 
         brief = row.get("brief") or build_brief(
             mode,
@@ -1386,32 +1387,32 @@ class FlowService:
         sid = row.get("skill") or "other"
 
         if extra_updates:
-            self.store.update_task(user_id, task_id, extra_updates)
+            (await asyncio.to_thread(self.store.update_task, user_id, task_id, extra_updates))
 
-        claimed = self.store.claim_task_for_run(
+        claimed = (await asyncio.to_thread(self.store.claim_task_for_run,
             user_id,
             task_id,
             allowed_states=("decided", "collecting", "ready", "failed"),
-        )
+        ))
         if not claimed:
-            current = self._require_task(user_id, task_id)
-            return self.format_task(user_id, current)
+            current = (await asyncio.to_thread(self._require_task, user_id, task_id))
+            return (await asyncio.to_thread(self.format_task, user_id, current))
 
-        current = self._require_task(user_id, task_id)
+        current = (await asyncio.to_thread(self._require_task, user_id, task_id))
         skill_before = current.get("skill_before")
         if skill_before is None and sid != "other":
-            skill_before = self.get_skill_object(user_id, sid)
+            skill_before = (await asyncio.to_thread(self.get_skill_object, user_id, sid))
 
-        self.store.update_task(
+        (await asyncio.to_thread(self.store.update_task,
             user_id,
             task_id,
             {"brief": brief, "skill_before": skill_before},
-        )
+        ))
 
         runner = self._get_runner()
         if getattr(runner, "name", "") == "demo":
             run_ref = f"demo_{uuid.uuid4().hex[:12]}"
-            updated = self.store.update_task(
+            updated = (await asyncio.to_thread(self.store.update_task,
                 user_id,
                 task_id,
                 {
@@ -1424,19 +1425,21 @@ class FlowService:
                     "error": None,
                     "prompt": None,
                 },
-            )
+            ))
             bg = asyncio.create_task(
                 self._run_demo_background(user_id, task_id, run_ref, current, brief, runner)
             )
+            self._demo_runs[task_id] = bg
+            bg.add_done_callback(lambda done: self._demo_runs.pop(task_id, None) if self._demo_runs.get(task_id) is done else None)
             self._bg_tasks.add(bg)
             bg.add_done_callback(self._bg_tasks.discard)
-            return self.format_task(user_id, updated)
+            return (await asyncio.to_thread(self.format_task, user_id, updated))
 
         run_res = await runner.start(current, brief)
 
         if not run_res.ok:
             if run_res.runner_status == "not_connected":
-                updated = self.store.update_task(
+                updated = (await asyncio.to_thread(self.store.update_task,
                     user_id,
                     task_id,
                     {
@@ -1449,9 +1452,9 @@ class FlowService:
                         "notice": "MCP runner isn't running. Retry when connected.",
                         "prompt": None,
                     },
-                )
-                return self.format_task(user_id, updated)
-            updated = self.store.update_task(
+                ))
+                return (await asyncio.to_thread(self.format_task, user_id, updated))
+            updated = (await asyncio.to_thread(self.store.update_task,
                 user_id,
                 task_id,
                 {
@@ -1463,11 +1466,11 @@ class FlowService:
                     "error": run_res.error or "Runner failed.",
                     "prompt": None,
                 },
-            )
-            return self.format_task(user_id, updated)
+            ))
+            return (await asyncio.to_thread(self.format_task, user_id, updated))
 
         if run_res.runner == "mcp" and run_res.result is None:
-            updated = self.store.update_task(
+            updated = (await asyncio.to_thread(self.store.update_task,
                 user_id,
                 task_id,
                 {
@@ -1480,11 +1483,11 @@ class FlowService:
                     "notice": "Task started in MCP runner. Polling status...",
                     "prompt": None,
                 },
-            )
-            return self.format_task(user_id, updated)
+            ))
+            return (await asyncio.to_thread(self.format_task, user_id, updated))
 
         if _needs_approval(current):
-            updated = self.store.update_task(
+            updated = (await asyncio.to_thread(self.store.update_task,
                 user_id,
                 task_id,
                 {
@@ -1499,15 +1502,15 @@ class FlowService:
                     "notice": "Waiting for your approval before finishing.",
                     "prompt": None,
                 },
-            )
-            return self.format_task(user_id, updated)
+            ))
+            return (await asyncio.to_thread(self.format_task, user_id, updated))
 
         result_summary = ""
         if isinstance(run_res.result, dict):
             result_summary = str(run_res.result.get("explanation") or run_res.result.get("filename") or "")
 
         explain_prompt = await self._explain_prompt(sid, current["text"], result_summary)
-        updated = self.store.update_task(
+        updated = (await asyncio.to_thread(self.store.update_task,
             user_id,
             task_id,
             {
@@ -1520,8 +1523,8 @@ class FlowService:
                 "error": None,
                 "prompt": explain_prompt,
             },
-        )
-        return self.format_task(user_id, updated)
+        ))
+        return (await asyncio.to_thread(self.format_task, user_id, updated))
 
     async def _run_demo_background(
         self,
@@ -1545,7 +1548,7 @@ class FlowService:
             run_res = await _safe_start()
 
             if isinstance(run_res, Exception):
-                self.store.complete_demo_run(
+                (await asyncio.to_thread(self.store.complete_demo_run,
                     user_id,
                     task_id,
                     run_ref,
@@ -1557,11 +1560,11 @@ class FlowService:
                         "prompt": None,
                         "boot_id": None,
                     },
-                )
+                ))
                 return
 
             if not run_res.ok:
-                self.store.complete_demo_run(
+                (await asyncio.to_thread(self.store.complete_demo_run,
                     user_id,
                     task_id,
                     run_ref,
@@ -1574,11 +1577,11 @@ class FlowService:
                         "prompt": None,
                         "boot_id": None,
                     },
-                )
+                ))
                 return
 
             if needs_approval:
-                self.store.complete_demo_run(
+                (await asyncio.to_thread(self.store.complete_demo_run,
                     user_id,
                     task_id,
                     run_ref,
@@ -1594,14 +1597,14 @@ class FlowService:
                         "prompt": None,
                         "boot_id": None,
                     },
-                )
+                ))
                 return
 
             # Ask about the code that was really built, so this has to wait for the result.
             result = run_res.result if isinstance(run_res.result, dict) else {}
             summary = str(result.get("explanation") or result.get("filename") or "")
             explain_prompt = await self._explain_prompt(sid, current["text"], summary)
-            self.store.complete_demo_run(
+            (await asyncio.to_thread(self.store.complete_demo_run,
                 user_id,
                 task_id,
                 run_ref,
@@ -1615,9 +1618,9 @@ class FlowService:
                     "prompt": explain_prompt,
                     "boot_id": None,
                 },
-            )
+            ))
         except Exception as exc:
-            self.store.complete_demo_run(
+            (await asyncio.to_thread(self.store.complete_demo_run,
                 user_id,
                 task_id,
                 run_ref,
@@ -1629,14 +1632,41 @@ class FlowService:
                     "prompt": None,
                     "boot_id": None,
                 },
-            )
+            ))
+
+    async def cancel_task(self, user_id: str, task_id: str) -> dict[str, Any]:
+        async with self._task_lock(task_id):
+            return await self._cancel_task(user_id, task_id)
+
+    async def _cancel_task(self, user_id: str, task_id: str) -> dict[str, Any]:
+        row = await asyncio.to_thread(self._require_task, user_id, task_id)
+        if row["state"] != "running":
+            raise FlowError("Only running tasks can be cancelled.", "invalid_transition", 400)
+        if row.get("runner") == "mcp":
+            cancel = getattr(self._get_runner(), "cancel", None)
+            if cancel is None or not row.get("runner_ref"):
+                raise FlowError("Open the MCP runner to cancel this task.", "runner_unavailable", 503)
+            result = await cancel(str(row["runner_ref"]))
+            if not result.ok or result.runner_status != "cancelled":
+                raise FlowError(result.error or "Cancellation could not be confirmed.", "runner_unavailable", 503)
+        else:
+            running = self._demo_runs.get(task_id)
+            if running is not None:
+                running.cancel()
+                await asyncio.gather(running, return_exceptions=True)
+        updated = await asyncio.to_thread(self.store.update_task, user_id, task_id, {
+            "state": "failed", "runner_status": "cancelled", "prompt": None,
+            "boot_id": None, "error": "Task cancelled. You can retry when ready.", "notice": None,
+        })
+        return await asyncio.to_thread(self.format_task, user_id, updated)
+
 
     async def approve_task(self, user_id: str, task_id: str, approved: bool) -> dict[str, Any]:
         async with self._task_lock(task_id):
             return await self._approve_task(user_id, task_id, approved)
 
     async def _approve_task(self, user_id: str, task_id: str, approved: bool) -> dict[str, Any]:
-        row = self._require_task(user_id, task_id)
+        row = (await asyncio.to_thread(self._require_task, user_id, task_id))
         if row["state"] != "awaiting_approval":
             raise FlowError(
                 f"Task is not awaiting approval (state: '{row['state']}').",
@@ -1650,8 +1680,8 @@ class FlowService:
         agent_note = f" {AGENT_APPROVAL_NOTICE}" if agent_waiting else ""
         if not approved:
             dialogue = _append_dialogue(dialogue, "system", "note", "Result rejected by you.")
-            skill_after = self.get_skill_object(user_id, sid) if sid != "other" else None
-            updated = self.store.update_task(
+            skill_after = (await asyncio.to_thread(self.get_skill_object, user_id, sid)) if sid != "other" else None
+            updated = (await asyncio.to_thread(self.store.update_task,
                 user_id,
                 task_id,
                 {
@@ -1662,8 +1692,8 @@ class FlowService:
                     "notice": f"Result rejected. Kept for reference.{agent_note}",
                     "skill_after": skill_after,
                 },
-            )
-            return self.format_task(user_id, updated)
+            ))
+            return (await asyncio.to_thread(self.format_task, user_id, updated))
 
         dialogue = _append_dialogue(dialogue, "system", "note", "Result approved by you.")
         mode = row.get("mode") or "direct"
@@ -1672,7 +1702,7 @@ class FlowService:
             if isinstance(row.get("result"), dict):
                 result_summary = str(row["result"].get("explanation") or row["result"].get("filename") or "")
             explain_prompt = await self._explain_prompt(sid, row["text"], result_summary)
-            updated = self.store.update_task(
+            updated = (await asyncio.to_thread(self.store.update_task,
                 user_id,
                 task_id,
                 {
@@ -1682,11 +1712,11 @@ class FlowService:
                     "prompt": explain_prompt,
                     "notice": f"Result approved.{agent_note}",
                 },
-            )
-            return self.format_task(user_id, updated)
+            ))
+            return (await asyncio.to_thread(self.format_task, user_id, updated))
 
-        skill_after = self.get_skill_object(user_id, sid) if sid != "other" else None
-        updated = self.store.update_task(
+        skill_after = (await asyncio.to_thread(self.get_skill_object, user_id, sid)) if sid != "other" else None
+        updated = (await asyncio.to_thread(self.store.update_task,
             user_id,
             task_id,
             {
@@ -1697,8 +1727,8 @@ class FlowService:
                 "notice": f"Result approved.{agent_note}",
                 "skill_after": skill_after,
             },
-        )
-        return self.format_task(user_id, updated)
+        ))
+        return (await asyncio.to_thread(self.format_task, user_id, updated))
 
     async def submit_answer(
         self,
@@ -1712,7 +1742,7 @@ class FlowService:
         option_id: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        seen = self._require_task(user_id, task_id)
+        seen = (await asyncio.to_thread(self._require_task, user_id, task_id))
         limit = MAX_DESIGN_CHARS if seen.get("mode") == "lead" else MAX_ANSWER_CHARS
         if len((text or "").strip()) + len((reason or "").strip()) > limit:
             raise FlowError(f"Please keep your answer under {limit:,} characters.", "bad_request", 400)
@@ -1720,10 +1750,10 @@ class FlowService:
             raise FlowError("That option is too long.", "bad_request", 400)
 
         async with self._task_lock(task_id):
-            current = self._require_task(user_id, task_id)
+            current = (await asyncio.to_thread(self._require_task, user_id, task_id))
             if (current["state"], current.get("prompt")) != (seen["state"], seen.get("prompt")):
                 # Another submit answered this question first. Do not save it twice.
-                return self.format_task(user_id, current)
+                return (await asyncio.to_thread(self.format_task, user_id, current))
             return await self._submit_answer(
                 user_id,
                 task_id,
@@ -1757,7 +1787,7 @@ class FlowService:
         option_id: str | None,
         reason: str | None,
     ) -> dict[str, Any]:
-        row = self._require_task(user_id, task_id)
+        row = (await asyncio.to_thread(self._require_task, user_id, task_id))
         state = row["state"]
         sid = row.get("skill") or "other"
         dialogue = list(row.get("dialogue") or [])
@@ -1797,14 +1827,14 @@ class FlowService:
                 )
             except Exception:
                 score = None
-            moved = self._moved_on(user_id, row)
+            moved = (await asyncio.to_thread(self._moved_on, user_id, row))
             if moved is not None:
                 return moved
 
             if score is None:
                 notice = UNSCORED_NOTICE
             elif sid != "other":
-                self.store.add_evidence(
+                (await asyncio.to_thread(self.store.add_evidence,
                     user_id,
                     sid,
                     "explain",
@@ -1812,7 +1842,7 @@ class FlowService:
                     hints=0,
                     task_id=task_id,
                     note="level_check",
-                )
+                ))
 
             dialogue = _append_dialogue(dialogue, "user", "level", clean_text, score=score)
             row["answered_question"] = True
@@ -1849,7 +1879,7 @@ class FlowService:
                     pass
 
             if clean_option and suggested_options:
-                user_lang = self.get_user_language(user_id)
+                user_lang = (await asyncio.to_thread(self.get_user_language, user_id))
                 if user_lang != "en-IN":
                     from sarvam.translate import get_cached_translation
 
@@ -1861,7 +1891,7 @@ class FlowService:
                             break
 
             if not clean_option and clean_text:
-                user_lang = self.get_user_language(user_id)
+                user_lang = (await asyncio.to_thread(self.get_user_language, user_id))
                 from sarvam.translate import get_cached_translation
 
                 for opt in suggested_options:
@@ -1909,7 +1939,7 @@ class FlowService:
                         ),
                     )
                     if score is not None and sid != "other":
-                        self.store.add_evidence(
+                        (await asyncio.to_thread(self.store.add_evidence,
                             user_id,
                             sid,
                             "design",
@@ -1917,8 +1947,8 @@ class FlowService:
                             hints=0,
                             task_id=task_id,
                             note="assist_decision_reason",
-                        )
-                    latest = self._require_task(user_id, task_id)
+                        ))
+                    latest = (await asyncio.to_thread(self._require_task, user_id, task_id))
                     # Add the score to the saved entry, and keep anything the runner added meanwhile.
                     final_dialogue = [dict(entry) for entry in latest.get("dialogue") or []]
                     for entry in reversed(final_dialogue):
@@ -1928,8 +1958,8 @@ class FlowService:
                     updates: dict[str, Any] = {"dialogue": final_dialogue}
                     if score is None and not latest.get("notice"):
                         updates["notice"] = UNSCORED_NOTICE
-                    updated = self.store.update_task(user_id, task_id, updates)
-                    return self.format_task(user_id, updated)
+                    updated = (await asyncio.to_thread(self.store.update_task, user_id, task_id, updates))
+                    return (await asyncio.to_thread(self.format_task, user_id, updated))
 
                 dialogue = _append_dialogue(dialogue, "user", "assist", decision_text, score=None)
                 return await self._execute_runner(
@@ -1956,14 +1986,14 @@ class FlowService:
                 )
             except Exception:
                 score = None
-            moved = self._moved_on(user_id, row)
+            moved = (await asyncio.to_thread(self._moved_on, user_id, row))
             if moved is not None:
                 return moved
 
             if score is None:
                 notice = UNSCORED_NOTICE
             elif sid != "other":
-                self.store.add_evidence(
+                (await asyncio.to_thread(self.store.add_evidence,
                     user_id,
                     sid,
                     "design",
@@ -1971,7 +2001,7 @@ class FlowService:
                     hints=0,
                     task_id=task_id,
                     note="assist_decision",
-                )
+                ))
 
             dialogue = _append_dialogue(dialogue, "user", "assist", clean_text, score=score)
             brief = build_brief("assist", row["text"], decision_text=clean_text, high_risk=_needs_approval(row))
@@ -2000,7 +2030,7 @@ class FlowService:
                     dialogue = _append_dialogue(dialogue, "user", "lead", clean_text)
                 if isinstance(checklist, dict) and sid != "other":
                     covered = sum(1 for k in DESIGN_KEYS if checklist.get(k))
-                    self.store.add_evidence(
+                    (await asyncio.to_thread(self.store.add_evidence,
                         user_id,
                         sid,
                         "design",
@@ -2008,18 +2038,15 @@ class FlowService:
                         hints=hints_used,
                         task_id=task_id,
                         note="lead_fill_gaps",
-                    )
+                    ))
                 dialogue = _append_dialogue(
                     dialogue,
                     "system",
                     "note",
-                    "Kalo filled the remaining design gaps and started the task.",
+                    "Kalo asked the coding agent to complete the remaining design requirements.",
                 )
-                filled_design = (
-                    f"{prev_design}\n\n[Remaining gaps filled by Kalo based on task requirements.]"
-                    if prev_design
-                    else "[Kalo filled the design gaps based on task requirements.]"
-                )
+                missing = [key for key in DESIGN_KEYS if not isinstance(checklist, dict) or not checklist.get(key)]
+                filled_design = f"{prev_design}\n\nComplete these missing requirements from the task: {', '.join(missing)}."
                 brief = build_brief(
                     "lead",
                     row["text"],
@@ -2071,7 +2098,7 @@ class FlowService:
                 )
             except Exception:
                 new_checklist = None
-            moved = self._moved_on(user_id, row)
+            moved = (await asyncio.to_thread(self._moved_on, user_id, row))
             if moved is not None:
                 return moved
 
@@ -2098,7 +2125,7 @@ class FlowService:
             missing = [k for k in DESIGN_KEYS if not new_checklist.get(k)]
             if not missing:
                 if sid != "other":
-                    self.store.add_evidence(
+                    (await asyncio.to_thread(self.store.add_evidence,
                         user_id,
                         sid,
                         "design",
@@ -2106,7 +2133,7 @@ class FlowService:
                         hints=hints_used,
                         task_id=task_id,
                         note="lead_complete",
-                    )
+                    ))
                 brief = build_brief(
                     "lead",
                     row["text"],
@@ -2143,7 +2170,7 @@ class FlowService:
                 hints_used=hints_used,
                 is_mock=hint_mock,
             )
-            updated = self.store.update_task(
+            updated = (await asyncio.to_thread(self.store.update_task,
                 user_id,
                 task_id,
                 {
@@ -2154,15 +2181,15 @@ class FlowService:
                     "dialogue": dialogue,
                     "prompt": lead_prompt,
                 },
-            )
-            return self.format_task(user_id, updated)
+            ))
+            return (await asyncio.to_thread(self.format_task, user_id, updated))
 
         # 4. Explain-back after result
         if state == "explain":
-            skill_after = self.get_skill_object(user_id, sid) if sid != "other" else None
+            skill_after = (await asyncio.to_thread(self.get_skill_object, user_id, sid)) if sid != "other" else None
             if skip:
                 dialogue = _append_dialogue(dialogue, "system", "note", "Skipped explain-back.")
-                updated = self.store.update_task(
+                updated = (await asyncio.to_thread(self.store.update_task,
                     user_id,
                     task_id,
                     {
@@ -2171,8 +2198,8 @@ class FlowService:
                         "prompt": None,
                         "skill_after": skill_after,
                     },
-                )
-                return self.format_task(user_id, updated)
+                ))
+                return (await asyncio.to_thread(self.format_task, user_id, updated))
 
             if not clean_text:
                 raise FlowError("Please enter your explanation or click skip.", "bad_request", 400)
@@ -2191,14 +2218,14 @@ class FlowService:
                 )
             except Exception:
                 score = None
-            moved = self._moved_on(user_id, row)
+            moved = (await asyncio.to_thread(self._moved_on, user_id, row))
             if moved is not None:
                 return moved
 
             if score is None:
                 notice = UNSCORED_NOTICE
             elif sid != "other":
-                self.store.add_evidence(
+                (await asyncio.to_thread(self.store.add_evidence,
                     user_id,
                     sid,
                     "explain",
@@ -2206,11 +2233,11 @@ class FlowService:
                     hints=0,
                     task_id=task_id,
                     note="explain_back",
-                )
-                skill_after = self.get_skill_object(user_id, sid)
+                ))
+                skill_after = (await asyncio.to_thread(self.get_skill_object, user_id, sid))
 
             dialogue = _append_dialogue(dialogue, "user", "explain", clean_text, score=score)
-            updated = self.store.update_task(
+            updated = (await asyncio.to_thread(self.store.update_task,
                 user_id,
                 task_id,
                 {
@@ -2220,8 +2247,8 @@ class FlowService:
                     "notice": notice,
                     "skill_after": skill_after,
                 },
-            )
-            return self.format_task(user_id, updated)
+            ))
+            return (await asyncio.to_thread(self.format_task, user_id, updated))
 
         raise FlowError(f"Cannot submit an answer in state '{state}'.", "invalid_transition", 400)
 
@@ -2376,7 +2403,7 @@ class FlowService:
         return self.format_task(user_id, updated)
 
     async def set_risk(self, user_id: str, task_id: str, high_risk: bool) -> dict[str, Any]:
-        row = self._require_task(user_id, task_id)
+        row = (await asyncio.to_thread(self._require_task, user_id, task_id))
         if row["state"] not in PRE_RUN_STATES:
             raise FlowError("Cannot change risk after the task has started.", "invalid_transition", 400)
 

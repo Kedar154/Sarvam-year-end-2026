@@ -5,7 +5,7 @@ pub fn app_url() -> String {
         .ok()
         .map(|u| u.trim().trim_end_matches('/').to_string())
         .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| "https://loka.ygpt.dev".into())
+        .unwrap_or_else(|| "http://127.0.0.1:3000".into())
 }
 
 pub fn docs_url() -> String {
@@ -13,7 +13,7 @@ pub fn docs_url() -> String {
         .ok()
         .map(|u| u.trim().trim_end_matches('/').to_string())
         .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| "https://loka.ygpt.dev".into())
+        .unwrap_or_else(|| "https://github.com/Kedar154/Sarvam-year-end-2026".into())
 }
 
 pub fn agent_url(slug: &str) -> String {

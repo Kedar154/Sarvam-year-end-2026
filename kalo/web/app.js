@@ -70,6 +70,8 @@
     activeTab: "new",
     pollTimer: null,
     pollTaskId: null,
+    pollSeq: 0,
+    dictationSeq: 0,
     busy: false,
     mockShown: false,
     draftAnswer: "",
@@ -384,7 +386,7 @@
 
   function releaseRecorder(rec, stream) {
     clearInterval(rec._kaloTimer);
-    stream.getTracks().forEach(function (t) { t.stop(); });
+    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
     if (appState.recorder === rec) {
       appState.recorder = null;
       appState.recorderStream = null;
@@ -393,6 +395,7 @@
   }
 
   function stopRecording(cancelOnly) {
+    if (cancelOnly) appState.dictationSeq = (appState.dictationSeq || 0) + 1;
     var rec = appState.recorder;
     if (!rec) {
       return;
@@ -411,6 +414,7 @@
   }
 
   function clearPolling() {
+    appState.pollSeq += 1;
     clearTimeout(appState.pollTimer);
     appState.pollTimer = null;
     appState.pollTaskId = null;
@@ -431,16 +435,17 @@
     }
     clearPolling();
     appState.pollTaskId = taskId;
+    var seq = appState.pollSeq;
     var failures = 0;
 
     // The next check is planned only after the last one has finished, so they never overlap.
     async function poll() {
-      if (!isRunning(taskId)) {
+      if (seq !== appState.pollSeq || !isRunning(taskId)) {
         return;
       }
       try {
         var updated = await apiJson("/tasks/" + encodeURIComponent(taskId));
-        if (!isRunning(taskId)) {
+        if (seq !== appState.pollSeq || !isRunning(taskId)) {
           return; // another task was opened while this answer was on its way
         }
         if (failures >= 3) {
@@ -453,7 +458,7 @@
           loadSkills({ silent: true });
         }
       } catch (err) {
-        if (!isRunning(taskId)) {
+        if (seq !== appState.pollSeq || !isRunning(taskId)) {
           return;
         }
         if (err.status === 404 || err.status === 401 || err.status === 403) {
@@ -462,12 +467,17 @@
           return;
         }
         failures += 1;
+        if (failures >= 6) {
+          clearPolling();
+          showToast("Status checks paused. Use Check status now to retry.", true);
+          return;
+        }
         if (failures === 3) {
           appState.taskError = "Kalo can't check this task right now. It will keep trying.";
           renderCurrentTask();
         }
       }
-      if (isRunning(taskId)) {
+      if (seq === appState.pollSeq && isRunning(taskId)) {
         appState.pollTimer = setTimeout(poll, POLL_INTERVAL_MS * Math.pow(2, Math.min(failures, 3)));
       }
     }
@@ -2594,6 +2604,18 @@
     ]);
   }
 
+  function runnerLink(task) {
+    if (!task.runner_url) return null;
+    try {
+      var url = new URL(task.runner_url);
+      if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+      return el("a", { href: url.href, target: "_blank", rel: "noopener noreferrer", className: "btn btn-secondary btn-sm", text: "Open in MCP runner" });
+    } catch (_err) {
+      return null;
+    }
+  }
+
+
   function renderCurrentTask() {
     var root = byId("current-task-root");
     if (!root) {
@@ -2619,6 +2641,8 @@
       return;
     }
 
+    var commonRunnerLink = runnerLink(task);
+    if (commonRunnerLink) root.appendChild(commonRunnerLink);
     var canJustDoIt = task.state !== "running" && task.state !== "awaiting_approval" && task.state !== "explain" && task.state !== "done";
     root.appendChild(renderTaskHeader(task, canJustDoIt && task.state !== "decided"));
 
@@ -2635,6 +2659,15 @@
     } else if (task.state === "ready") {
       root.appendChild(renderReady(task));
     } else if (task.state === "running") {
+      root.appendChild(el("button", {
+        type: "button", className: "btn btn-ghost", text: "Cancel task",
+        onClick: function () {
+          runTaskAction(async function () {
+            var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/cancel", { method: "POST" });
+            setTask(updated);
+          }, "Confirming cancellation...");
+        }
+      }));
       root.appendChild(renderRunning(task));
     } else if (task.state === "awaiting_approval") {
       root.appendChild(el("div", { className: "card stack-md" }, [
@@ -2728,7 +2761,12 @@
       }
       return;
     }
+    var session = appState.dictationSeq = (appState.dictationSeq || 0) + 1;
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      if (session !== appState.dictationSeq) {
+        stream.getTracks().forEach(function (track) { track.stop(); });
+        return;
+      }
       var chunks = [];
       var mimeType = pickAudioMimeType();
       var rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
@@ -2752,7 +2790,7 @@
           button.textContent = "Speak a task (max 25s)";
           button.setAttribute("aria-pressed", "false");
         }
-        if (rec._kaloCancelled || !chunks.length) {
+        if (rec._kaloCancelled || session !== appState.dictationSeq || !chunks.length) {
           if (statusNode) {
             statusNode.textContent = "";
           }
@@ -2775,6 +2813,7 @@
         }
         try {
           var res = await apiJson("/tasks/dictate", { method: "POST", body: fd });
+          if (rec._kaloCancelled || session !== appState.dictationSeq) return;
           updateMockBanner(Boolean(res && res.mock));
           if (!res.ok) {
             if (statusNode) {
@@ -3189,8 +3228,8 @@
     setDeadlinePreset("144");
     var hasFragment = consumeTaskFragment();
     renderCurrentTask();
+    await loadHealth();
     var bootTasks = [
-      loadHealth(),
       loadLanguage(),
       loadSkills({ silent: true })
     ];

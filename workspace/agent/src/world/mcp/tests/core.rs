@@ -3,7 +3,16 @@ use super::*;
 
 #[cfg(test)]
 mod docs_tests {
-    use super::docs_path;
+    use super::{docs_path, bundled_docs};
+
+    #[test]
+    fn bundled_pages_include_real_project_docs() {
+        assert!(bundled_docs("/llms.txt").unwrap().contains("configuration"));
+        assert!(bundled_docs("/docs.md").unwrap().contains("KALO"));
+        assert!(bundled_docs("/docs/backends.md").unwrap().contains("Claude"));
+        assert!(bundled_docs("/llms-full.txt").unwrap().contains("WORLD_DOCS_URL"));
+        assert!(bundled_docs("/docs/missing.md").is_err());
+    }
 
     #[test]
     fn docs_links_map_to_markdown() {

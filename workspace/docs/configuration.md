@@ -99,10 +99,14 @@ Everything has a working default.
 | `WORLD_FEEDS_ALLOW_PRIVATE` | off | Lets feeds and skill downloads reach private addresses |
 | `WORLD_ENABLE_OPENCODE` | off | Offers the OpenCode CLI |
 | `WORLD_PRICING`, `WORLD_PRICING_FETCH` | built in, on | List price overrides for CLIs that report tokens but not dollars, and the twice-daily refresh from OpenRouter's public model list |
-| `WORLD_DOCS_URL` | `https://loka.ygpt.dev` | Where the `read_docs` agent tool reads Loka's docs |
+| `WORLD_DOCS_URL` | unset (bundled project docs) | Optional Markdown docs server for `read_docs` |
 | `WORLD_SEARCH_INDEX` | on | `off` skips building search indexes; search still works by scanning |
 | `LINEAR_WEBHOOK_SECRET`, `CLICKUP_WEBHOOK_SECRET` | none | Webhooks without a secret are rejected |
 
 ## Running the pieces by hand
 
 For development only; see [CONTRIBUTING.md](../CONTRIBUTING.md). The API needs `DATABASE_URL`, `AUTH_DISABLED=true`, `API_BIND_HOST=127.0.0.1` and `LOKA_APP_SESSION_FILE` (where it reads or writes the app session; `loka-api login-link` prints a one-time link that hands a browser the cookie). `AUTH_DISABLED_ORIGINS` adds exact extra origins to the allowlist. The runner needs `WORLD_RUNNER_URL`, `WORLD_RUNNER_ID`, `WORLD_RUNNER_TOKEN` and `WORLD_RUNNER_ROOT`. `AUTH_DISABLED=true` makes every request the one local user, which is safe only while the API listens on `127.0.0.1`.
+
+## Project service defaults
+
+App links default to `http://127.0.0.1:3000`. The docs tool uses bundled project documentation unless `WORLD_DOCS_URL` is set. Online desktop updates, kit registries/uploads, and the inherited Pro flow require explicit configuration. Existing runtime identifiers and local data paths are retained. Debug Pro builds accept `KALO_PRO_URL` or the legacy `LOKA_PRO_URL`.

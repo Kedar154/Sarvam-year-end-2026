@@ -1,11 +1,11 @@
-# Loka x Sarvam Python Layer (Directly on Top of Rust)
+# KALO x Sarvam Python Layer (Directly on Top of Rust)
 
 A Python FastAPI layer that sits on top of the Rust backend in `workspace/`. The repository includes the Classroom frontend and Rust runtime changes used by this integration. See [QNA_PIPELINE.md](../QNA_PIPELINE.md) for the current teaching flow; the Prism-only diagrams and live results below describe earlier checks.
 
 ## Architecture
 
 ```text
-Loka Frontend / Any Client (:3000)
+KALO Frontend / Any Client (:3000)
         |
         v  (already points to port 8081!)
 Python Layer — sarvam_service (:8081)
@@ -16,7 +16,7 @@ Python Layer — sarvam_service (:8081)
   └── Everything else (incl. SSE stream) --> Transparently forwarded straight to Rust (:8082)
         |
         v
-Loka Existing Rust Backend (PORT=8082, untouched!)
+KALO Existing Rust Backend (PORT=8082, untouched!)
 ```
 
 ## Repository layout
@@ -28,7 +28,7 @@ Loka Existing Rust Backend (PORT=8082, untouched!)
 ### 1. Add your Sarvam API key (local only, never committed)
 Copy `sarvam_service/.env.example` to `sarvam_service/.env` and paste your real `SARVAM_API_KEY`.
 
-### 2. Start Loka's existing Rust backend on port `8082`
+### 2. Start KALO's existing Rust backend on port `8082`
 ```bash
 # macOS / Linux
 cd workspace

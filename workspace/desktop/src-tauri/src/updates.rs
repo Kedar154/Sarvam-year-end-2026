@@ -39,6 +39,9 @@ pub(crate) struct Updates {
 }
 
 pub(crate) fn spawn(app: &AppHandle) {
+    if !app.config().plugins.0.contains_key("updater") {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK).await;
@@ -95,6 +98,10 @@ fn view(app: &AppHandle, state: &'static str) -> UpdateView {
 }
 
 async fn check(app: &AppHandle, quiet: bool) {
+    if !app.config().plugins.0.contains_key("updater") {
+        set(app, view(app, "current"), !quiet);
+        return;
+    }
     let updates = app.state::<Updates>();
     let Ok(_guard) = updates.busy.try_lock() else {
         return;

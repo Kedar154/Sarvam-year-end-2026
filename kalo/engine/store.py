@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -93,6 +94,8 @@ CREATE INDEX IF NOT EXISTS idx_evidence_user_skill ON evidence (user_id, skill, 
 CREATE INDEX IF NOT EXISTS idx_tasks_user_created ON tasks (user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_task ON decisions (task_id);
 CREATE INDEX IF NOT EXISTS idx_rate_limits_lookup ON rate_limits (bucket, user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_bucket_created ON rate_limits (bucket, created_at);
+CREATE INDEX IF NOT EXISTS idx_usage_created ON usage (created_at);
 """
 
 EXTRA_TASK_COLUMNS: dict[str, str] = {
@@ -250,27 +253,62 @@ def _deserialize_task(row: sqlite3.Row) -> dict[str, Any]:
     return data
 
 
+class _MemoryConnectionLease:
+    def __init__(self, connection, lock):
+        self.connection = connection
+        self.lock = lock
+
+    def __getattr__(self, name):
+        return getattr(self.connection, name)
+
+    def close(self):
+        try:
+            self.connection.close()
+        finally:
+            self.lock.release()
+
+
+
 class Store:
     """Thread-safe SQLite store creating a fresh WAL-mode connection per operation."""
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
-        self._mem_uri: str | None = None
-        self._mem_anchor: sqlite3.Connection | None = None
+        self._connection_path = self.db_path
+        self._memory_lock = threading.RLock()
+        self._memory_anchor = None
         if self.db_path == ":memory:":
-            self._mem_uri = f"file:kalo_mem_{uuid.uuid4().hex}?mode=memory&cache=shared"
-            self._mem_anchor = sqlite3.connect(self._mem_uri, uri=True, timeout=10.0, check_same_thread=False)
+            self._connection_path = f"file:kalo_{uuid.uuid4().hex}?mode=memory&cache=shared"
+            self._memory_anchor = sqlite3.connect(self._connection_path, uri=True, check_same_thread=False)
         self.init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        if self._mem_uri is not None:
-            conn = sqlite3.connect(self._mem_uri, uri=True, timeout=10.0, check_same_thread=False)
-        else:
-            conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=5000;")
-        conn.execute("PRAGMA foreign_keys=ON;")
-        return conn
+
+    def _connect(self) -> sqlite3.Connection | _MemoryConnectionLease:
+        if self.db_path == ":memory:" and self._memory_anchor is None:
+            raise RuntimeError("The in-memory store is closed")
+        memory = self._memory_anchor is not None
+        if memory:
+            self._memory_lock.acquire()
+        conn = None
+        try:
+            conn = sqlite3.connect(self._connection_path, uri=memory, timeout=10.0, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=5000;")
+            conn.execute("PRAGMA foreign_keys=ON;")
+            return _MemoryConnectionLease(conn, self._memory_lock) if memory else conn
+        except Exception:
+            if conn is not None:
+                conn.close()
+            if memory:
+                self._memory_lock.release()
+            raise
+
+
+    def close(self) -> None:
+        if self._memory_anchor is not None:
+            self._memory_anchor.close()
+            self._memory_anchor = None
+
 
     def init_db(self) -> None:
         path = Path(self.db_path)
@@ -278,7 +316,7 @@ class Store:
             path.parent.mkdir(parents=True, exist_ok=True)
         conn = self._connect()
         try:
-            if self._mem_uri is None:
+            if self._memory_anchor is None:
                 conn.execute("PRAGMA journal_mode=WAL;")  # stored in the file, so once is enough
             conn.executescript(BASE_SCHEMA)
             existing = {
@@ -672,6 +710,27 @@ class Store:
             return int(cur.lastrowid)
         finally:
             conn.close()
+
+    def add_self_rating_once(self, user_id: str, skill: str, result: float,
+                             task_id: str, level: int) -> bool:
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT 1 FROM evidence WHERE user_id = ? AND skill = ? AND kind = 'self_rating' LIMIT 1",
+                (user_id, skill),
+            ).fetchone()
+            if existing:
+                return False
+            conn.execute(
+                "INSERT INTO evidence (user_id, skill, kind, result, hints, task_id, note, created_at) VALUES (?, ?, 'self_rating', ?, 0, ?, ?, ?)",
+                (user_id, skill, result, task_id, f"level_{level}", format_utc()),
+            )
+            conn.commit()
+            return True
+        finally:
+            conn.close()
+
 
     def has_self_rating(self, user_id: str, skill: str) -> bool:
         conn = self._connect()

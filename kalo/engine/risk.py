@@ -6,7 +6,7 @@ import re
 RISK_SIGNAL_RE = re.compile(
     r"(?<![a-z0-9])"
     r"(prod|production|payments?|billing|stripe|refunds?|auth|authentication|authorization|jwt|"
-    r"api[\s_-]*keys?|access[\s_-]*tokens?|secrets?|credentials?|migrations?|truncate|hotfix|"
+    r"api[\s_-]*keys?|access[\s_-]*tokens?|pii|credit[ -]+cards?|secrets?|credentials?|migrations?|truncate|hotfix|"
     r"customer[\s_-]+data|live[\s_-]+(?:servers?|users?|sites?|traffic|databases?|db|systems?)|"
     r"(?:deploy|release|push)(?:s|ed|ing)?\s+(?:\w+\s+){0,3}(?:to\s+)?live)"
     r"(?![a-z0-9])",
@@ -77,6 +77,11 @@ HARMLESS_CONTEXT_RE = re.compile(
 # A second instruction could hide real work behind a harmless one, so it cancels the exception.
 SECOND_STEP_RE = re.compile(r"(?<![a-z0-9])(?:and|then|also|aur|phir)(?![a-z0-9])|[;,\n&]|और|फिर", re.IGNORECASE)
 
+DESTRUCTIVE_RE = re.compile(
+    r"\b(?:drop\s+database|alter\s+table|force[- ]push|git\s+push\s+[^\n]*?(?:--force(?:-with-lease)?\b|-f\b)|terraform\s+destroy|kubectl\s+delete|chmod\s+777)\b",
+    re.IGNORECASE,
+)
+
 
 def _normalize_label(token: str) -> str:
     cleaned = re.sub(r"[\s_-]+", " ", token.strip().lower())
@@ -103,6 +108,9 @@ def detect_risk_signal(text: str) -> str | None:
     """Return the first fixed high-risk keyword/phrase matched on token boundaries, else None."""
     if not text:
         return None
+    destructive = DESTRUCTIVE_RE.search(text)
+    if destructive:
+        return destructive.group(0).lower()
     drop = DROP_TABLE_RE.search(text)
     if drop:
         return f"drop {drop.group(1).lower()}"
@@ -110,8 +118,10 @@ def detect_risk_signal(text: str) -> str | None:
         return "rm -rf"
     if FORCE_PUSH_RE.search(text):
         return "force push"
-    match = RISK_SIGNAL_RE.search(text)
-    if match:
+    for match in RISK_SIGNAL_RE.finditer(text):
+        if match.group(1).lower() == "auth" and re.search(r"\bunit\s+tests?\b", text, re.IGNORECASE) and not SECOND_STEP_RE.search(text):
+            if any(header.start() <= match.start() < header.end() for header in re.finditer(r"\bmock\s+auth\s+headers?\b", text, re.IGNORECASE)):
+                continue
         if re.match(r"(?:deploy|release|push)", match.group(1), re.IGNORECASE):
             return "going live"
         return _normalize_label(match.group(1))
@@ -124,8 +134,11 @@ def detect_risk_signal(text: str) -> str | None:
     if soft and not _is_harmless_context(text):
         return _normalize_label(soft.group(1))
     without_ui = DELETE_UI_RE.sub(" ", text)
-    if DELETE_VERB_RE.search(without_ui) and DELETE_TARGET_RE.search(without_ui):
-        return "delete data"
+    if DELETE_VERB_RE.search(without_ui):
+        for target in DELETE_TARGET_RE.finditer(without_ui):
+            if target.group(1) and target.group(1).lower() in {"file", "files"} and re.search(r"\btemp(?:orary)?\s+(?:cache\s+)?$", without_ui[:target.start()], re.IGNORECASE) and not SECOND_STEP_RE.search(text):
+                continue
+            return "delete data"
     return None
 
 

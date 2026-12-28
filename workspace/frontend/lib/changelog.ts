@@ -6,6 +6,11 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-28",
+    title: "KALO project defaults",
+    items: ["The desktop uses KALO branding. Project links replace vendor links; online updates and public setup sharing require configuration."],
+  },
+  {
     date: "2026-12-27",
     title: "Your learning experience in Settings",
     items: [

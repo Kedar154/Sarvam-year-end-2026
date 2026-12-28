@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import re
 import time
 from collections import OrderedDict
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from collections.abc import Awaitable, Callable
 
 import httpx
 
@@ -203,7 +204,7 @@ async def translate_text(
     settings: Settings | None = None,
     client: httpx.AsyncClient | None = None,
     usage_hook: UsageHook | None = None,
-    allow_call: Callable[[], bool] | None = None,
+    allow_call: Callable[[], bool | Awaitable[bool]] | None = None,
 ) -> TranslateResult:
     """Translate text with Mayura while preserving technical identifiers and failing soft.
 
@@ -292,7 +293,10 @@ async def translate_text(
             ok=failed[1],
             fallback_reason=failed[0],
         )
-    if allow_call is not None and not allow_call():
+    allowed = allow_call() if allow_call is not None else True
+    if inspect.isawaitable(allowed):
+        allowed = await allowed
+    if not allowed:
         return TranslateResult(
             text=text,
             source_language_code=source_language_code,

@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Loka",
+  "productName": "KALO",
   "version": "0.1.0",
   "identifier": "dev.ygpt.loka",
   "build": {
@@ -45,12 +45,6 @@
           "loka"
         ]
       }
-    },
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgwQzRGNDk3MjczMTE3QzMKUldUREZ6RW5sL1RFZ0pFdVFSVGVvTVJMZTdDWmdyOG9uVXJ5MDVIQkF1aERhZFNnQWRaZHE2VTkK",
-      "endpoints": [
-        "https://loka.ygpt.dev/updates/free/{{target}}/{{arch}}/{{current_version}}"
-      ]
     }
   }
 }

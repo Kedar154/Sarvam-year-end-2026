@@ -58,6 +58,7 @@ python3 -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python -m pytest -q
+node --test tests/web_audit.test.cjs
 python evals/run.py
 ```
 
@@ -68,3 +69,7 @@ KALO_MOCK=1 python -m uvicorn app:app --host 127.0.0.1 --port 8090
 ```
 
 Never commit `kalo/.env` or `kalo/*.db`. Both are listed in `.gitignore`.
+
+## Failure-mode audit fixes
+
+See [the audit integration report](../docs/AUDIT_INTEGRATION.md) for the retained fixes, regression coverage, and validation. Browser behavior tests use Node.js 20 or newer and require no npm packages. The tested dependency pins remain in `requirements.txt`.

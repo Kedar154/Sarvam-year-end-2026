@@ -88,7 +88,9 @@ async def test_start_returns_immediately_and_ignores_returned_url(tmp_path: Path
     assert body["params"]["name"] == "create_quest"
     args = body["params"]["arguments"]
     assert args["agent"] == "coder-bot"
-    assert args["title"] == "A" * 120
+    assert len(args["title"]) == 120
+    assert args["title"].startswith("A" * 80)
+    assert " [kalo:" in args["title"]
     assert args["brief"] == "Build it carefully."
     assert args["review"] is True
     assert args["time_limit_minutes"] == 5  # clamped from 2 to 5
@@ -150,19 +152,23 @@ async def test_content_text_json_fallback(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_create_quest_timeout_calls_list_quests_and_recovers(tmp_path: Path) -> None:
     calls: list[str] = []
+    created_title = ""
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))
+        nonlocal created_title
         name = body["params"]["name"]
         calls.append(name)
         if name == "create_quest":
+            created_title = body["params"]["arguments"]["title"]
             raise httpx.ReadTimeout("timed out")
         if name == "list_quests":
             return _rpc_json(
                 {
                     "quests": [
                         {"id": "q-other", "title": "Something else"},
-                        {"id": "q-recovered-42", "title": "Fix cache invalidation"},
+                        {"id": "q-old", "title": "Fix cache invalidation"},
+                        {"id": "q-recovered-42", "title": created_title},
                     ]
                 }
             )
