@@ -5,7 +5,7 @@
 <br />
 
 <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk">
-  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=18&duration=3200&pause=1100&color=E5A93C&center=true&vCenter=true&width=780&lines=AI+can+write+most+of+your+code.+How+much+do+you+still+understand%3F;Payment+bug+in+2h+%E2%86%92+Direct.+API+in+3d+%E2%86%92+Assist.+Caching+next+week+%E2%86%92+You+lead.;A+coding-agent+workspace+with+an+adaptive+Classroom+built+in.;8+Sarvam+AI+products+%C2%B7+English+%2B+10+Indian+languages+%C2%B7+Zero+unsafe+hand-backs." alt="Kalo tagline animation" />
+  <img src="https://readme-typing-svg.demolab.com?font=Inter&weight=700&size=20&duration=3200&pause=1200&color=167972&center=true&vCenter=true&width=820&height=46&lines=AI+writes+the+code.+How+much+do+you+still+understand%3F;Due+in+2h+%E2%86%92+Direct.+3+days+%E2%86%92+Assist.+Next+week+%E2%86%92+You+lead.;Coding+agents+%2B+an+adaptive+Classroom+built+right+in.;8+Sarvam+AI+products+%C2%B7+English+%2B+10+Indian+languages." alt="Kalo tagline animation" />
 </a>
 
 <br /><br />
