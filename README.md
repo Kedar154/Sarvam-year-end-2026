@@ -191,3 +191,8 @@ KALO_MOCK=1 .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8090
 ```
 
 Copy `kalo/.env.example` to `kalo/.env` before making live Sarvam calls. Environment files and local databases must remain excluded from version control.
+
+
+## QnA pipeline branch
+
+See [QNA_PIPELINE.md](QNA_PIPELINE.md) for the Classroom UI and Python teaching integration included in this branch.
