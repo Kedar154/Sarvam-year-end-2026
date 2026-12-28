@@ -20,6 +20,10 @@ MAX_KEYTERM_LEN = 64
 TTS_PATH = "/text-to-speech"
 TTS_MODEL = "bulbul:v4-flash"
 TTS_DEFAULT_SPEAKER = "simran_en_customer"
+# Sarvam advises a persona built for the language. Only ids listed in its docs belong here,
+# because an unknown id is refused. Other languages use the default voice, which the docs also
+# show speaking Tamil.
+TTS_SPEAKERS_BY_LANG: dict[str, str] = {"hi-IN": "aparna_hi_customer"}
 TTS_CODEC = "mp3"
 TTS_MAX_CHARS = 2500
 
@@ -172,7 +176,7 @@ async def speak_text(
     text: str,
     *,
     language_code: str = "en-IN",
-    speaker: str = TTS_DEFAULT_SPEAKER,
+    speaker: str | None = None,
     settings: Settings | None = None,
     client: httpx.AsyncClient | None = None,
     usage_hook: UsageHook | None = None,
@@ -194,7 +198,7 @@ async def speak_text(
     lang = (language_code or "en-IN").strip()
     payload: dict[str, Any] = {
         "model": TTS_MODEL,
-        "speaker": (speaker or TTS_DEFAULT_SPEAKER).strip(),
+        "speaker": (speaker or TTS_SPEAKERS_BY_LANG.get(lang, TTS_DEFAULT_SPEAKER)).strip(),
         "language_code": lang,
         "output_audio_codec": TTS_CODEC,
         "text": capped_text,
