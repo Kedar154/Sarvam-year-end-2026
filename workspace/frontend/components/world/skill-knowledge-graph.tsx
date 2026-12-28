@@ -73,11 +73,11 @@ export type KnowledgeGraphPayload = {
 };
 
 function attributionColor(attr: string) {
-  if (attr === "solo") return "#0fa3a3";
-  if (attr === "assisted") return "#d99a26";
-  if (attr === "exposure") return "#5c7cfa";
-  if (attr === "ai") return "#c44d42";
-  return "#c9b896";
+  if (attr === "solo") return "rgb(var(--w-link))";
+  if (attr === "assisted") return "rgb(var(--w-warn))";
+  if (attr === "exposure") return "rgb(var(--w-violet))";
+  if (attr === "ai") return "rgb(var(--w-danger))";
+  return "rgb(var(--w-muted))";
 }
 
 function attributionLabel(attr: string) {
@@ -142,221 +142,45 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
   const summary = graph.summary;
 
   const renderRadialOverview = () => {
-    const w = 900;
-    const h = 580;
-    const cx = 450;
-    const cy = 290;
-    const domRx = 250;
-    const domRy = 172;
-    const subRx = 355;
-    const subRy = 238;
-    const leafRx = 415;
-    const leafRy = 266;
-
-    const edges: ReactElement[] = [];
-    const subNodes: ReactElement[] = [];
-    const leafNodes: ReactElement[] = [];
-    const domNodes: ReactElement[] = [];
-
-    domainIds.forEach((domId, idx) => {
-      const dom = nodeById[domId];
-      if (!dom) return;
-      const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / Math.max(1, domainIds.length);
-      const dx = Math.round(cx + domRx * Math.cos(angle));
-      const dy = Math.round(cy + domRy * Math.sin(angle));
-
-      edges.push(
-        <line
-          key={`e-hub-${dom.id}`}
-          x1={cx}
-          y1={cy}
-          x2={dx}
-          y2={dy}
-          stroke={dom.total_interactions > 0 ? "rgb(var(--w-muted))" : "rgb(var(--w-line))"}
-          strokeWidth={dom.total_interactions > 0 ? 2 : 1.4}
-        />
-      );
-
-      dom.children.forEach((subId, sIdx) => {
-        const sub = nodeById[subId];
-        if (!sub) return;
-        const spread = (sIdx - (dom.children.length - 1) / 2) * 0.14;
-        const sAngle = angle + spread;
-        const sx = Math.round(cx + subRx * Math.cos(sAngle));
-        const sy = Math.round(cy + subRy * Math.sin(sAngle));
-
-        edges.push(
-          <line
-            key={`e-${dom.id}-${sub.id}`}
-            x1={dx}
-            y1={dy}
-            x2={sx}
-            y2={sy}
-            stroke={sub.total_interactions > 0 ? "rgb(var(--w-muted))" : "rgb(var(--w-line))"}
-            strokeWidth={sub.total_interactions > 0 ? 1.8 : 1.1}
-          />
-        );
-
-        const subR = Math.max(6.5, Math.round(nodeRadius(1, sub.elo) * 0.56));
-        subNodes.push(
-          <g
-            key={sub.id}
-            role="button"
-            tabIndex={0}
-            aria-label={`${sub.name}, Elo ${sub.elo}`}
-            className="cursor-pointer outline-hidden"
-            onClick={() => setSelectedId(sub.id)}
-            onKeyDown={(ev) => {
-              if (ev.key === "Enter" || ev.key === " ") {
-                ev.preventDefault();
-                setSelectedId(sub.id);
-              }
-            }}
-          >
-            <circle
-              cx={sx}
-              cy={sy}
-              r={subR}
-              fill={attributionColor(sub.dominant_attribution)}
-              fillOpacity={nodeOpacity(sub.confidence)}
-              stroke="rgb(var(--w-ink))"
-              strokeWidth={activeId === sub.id ? 3 : 1.6}
-            />
-            <title>{`${dom.name} -> ${sub.name} (Elo ${sub.elo}, confidence ${Math.round(sub.confidence * 100)}%)`}</title>
-          </g>
-        );
-
-        const activeLeaves = sub.children
-          .map((cid) => nodeById[cid])
-          .filter((c): c is GraphNode => Boolean(c && c.total_interactions > 0));
-
-        activeLeaves.forEach((leaf, lIdx) => {
-          const lAngle = sAngle + (lIdx - (activeLeaves.length - 1) / 2) * 0.06;
-          const lx = Math.max(22, Math.min(w - 22, Math.round(cx + leafRx * Math.cos(lAngle))));
-          const ly = Math.max(20, Math.min(h - 20, Math.round(cy + leafRy * Math.sin(lAngle))));
-
-          edges.push(
-            <line
-              key={`e-${sub.id}-${leaf.id}`}
-              x1={sx}
-              y1={sy}
-              x2={lx}
-              y2={ly}
-              stroke="rgb(var(--w-muted))"
-              strokeWidth={1.6}
-            />
-          );
-
-          leafNodes.push(
-            <g
-              key={leaf.id}
-              role="button"
-              tabIndex={0}
-              aria-label={`${leaf.name}, Elo ${leaf.elo}`}
-              className="cursor-pointer outline-hidden"
-              onClick={() => setSelectedId(leaf.id)}
-              onKeyDown={(ev) => {
-                if (ev.key === "Enter" || ev.key === " ") {
-                  ev.preventDefault();
-                  setSelectedId(leaf.id);
-                }
-              }}
-            >
-              <circle
-                cx={lx}
-                cy={ly}
-                r={Math.max(5.5, Math.round(nodeRadius(2, leaf.elo) * 0.6))}
-                fill={attributionColor(leaf.dominant_attribution)}
-                fillOpacity={nodeOpacity(leaf.confidence)}
-                stroke="rgb(var(--w-ink))"
-                strokeWidth={activeId === leaf.id ? 3 : 1.5}
-              />
-              <title>{`${dom.name} -> ${sub.name} -> ${leaf.name} (Elo ${leaf.elo})`}</title>
-            </g>
-          );
-        });
-      });
-
-      const r = nodeRadius(0, dom.elo);
-      const anchor = Math.cos(angle) > 0.2 ? "start" : Math.cos(angle) < -0.2 ? "end" : "middle";
-      const lDx = anchor === "start" ? r + 7 : anchor === "end" ? -(r + 7) : 0;
-      const lDy = anchor === "middle" ? (Math.sin(angle) < 0 ? -(r + 16) : r + 16) : -2;
-      const isSelected = activeId === dom.id;
-
-      domNodes.push(
-        <g
-          key={dom.id}
-          role="button"
-          tabIndex={0}
-          aria-label={`${dom.name}, Elo ${dom.elo}, confidence ${Math.round(dom.confidence * 100)}%`}
-          className="cursor-pointer outline-hidden"
-          onClick={() => setSelectedId(dom.id)}
-          onKeyDown={(ev) => {
-            if (ev.key === "Enter" || ev.key === " ") {
-              ev.preventDefault();
-              setSelectedId(dom.id);
-            }
-          }}
-        >
-          {isSelected && (
-            <circle
-              cx={dx}
-              cy={dy}
-              r={r + 5}
-              fill="none"
-              stroke="rgb(var(--w-ink))"
-              strokeWidth={2}
-              strokeDasharray="4 3"
-            />
-          )}
-          <circle
-            cx={dx}
-            cy={dy}
-            r={r}
-            fill={attributionColor(dom.dominant_attribution)}
-            fillOpacity={nodeOpacity(dom.confidence)}
-            stroke="rgb(var(--w-ink))"
-            strokeWidth={isSelected ? 3.2 : 2}
-          />
-          <text
-            x={dx + lDx}
-            y={dy + lDy}
-            textAnchor={anchor}
-            fontSize={11}
-            fontWeight={700}
-            fill="rgb(var(--w-ink))"
-          >
-            {truncateText(dom.name, 20)}
-          </text>
-          <text
-            x={dx + lDx}
-            y={dy + lDy + 12}
-            textAnchor={anchor}
-            fontSize={9.5}
-            fontWeight={600}
-            fill="rgb(var(--w-muted))"
-          >
-            {dom.total_interactions > 0 ? `Elo ${dom.elo} · ${Math.round(dom.confidence * 100)}%` : "Untested"}
-          </text>
-        </g>
-      );
-    });
+    const centerX = 450;
+    const centerY = 310;
+    const positions = domainIds.map((id, index) => ({
+      node: nodeById[id],
+      left: index < Math.ceil(domainIds.length / 2),
+      y: 64 + (index % Math.ceil(domainIds.length / 2)) * 80,
+    })).filter((item) => item.node);
 
     return (
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        role="img"
-        aria-label={`Overview of all ${domainIds.length} knowledge domains branching to subtopics and active concepts`}
-        className="block h-auto w-full min-w-[540px]"
-      >
-        <g>{edges}</g>
-        <circle cx={cx} cy={cy} r={30} fill="rgb(var(--w-card))" stroke="rgb(var(--w-ink))" strokeWidth={2} />
-        <text x={cx} y={cy + 4} textAnchor="middle" fontSize={11.5} fontWeight={800} fill="rgb(var(--w-ink))">
-          KALO
-        </text>
-        <g>{subNodes}</g>
-        <g>{leafNodes}</g>
-        <g>{domNodes}</g>
+      <svg viewBox="0 0 900 620" role="group" aria-label="Knowledge domains. Select a domain to explore its subtopics and concepts." className="block h-auto max-h-[42rem] w-full min-w-[48rem]">
+        {positions.map(({ node, left, y }) => (
+          <path key={`edge-${node.id}`} d={`M ${centerX} ${centerY} C ${left ? 360 : 540} ${centerY}, ${left ? 385 : 515} ${y}, ${left ? 300 : 600} ${y}`} fill="none" stroke={activeId === node.id ? "rgb(var(--w-link))" : "rgb(var(--w-line2))"} strokeWidth={activeId === node.id ? 2 : 1} />
+        ))}
+        <circle cx={centerX} cy={centerY} r={43} fill="rgb(var(--w-card))" stroke="rgb(var(--w-link))" strokeWidth={1.5} />
+        <text x={centerX} y={centerY - 1} textAnchor="middle" fontSize={14} fontWeight={700} fill="rgb(var(--w-strong))">Your skills</text>
+        <text x={centerX} y={centerY + 17} textAnchor="middle" fontSize={10} fill="rgb(var(--w-muted))">{domainIds.length} domains</text>
+        {positions.map(({ node, left, y }) => {
+          const x = left ? 300 : 600;
+          const labelX = left ? 44 : 640;
+          const selected = activeId === node.id;
+          const words = node.name.split(" ");
+          const lines: string[] = [""];
+          for (const word of words) {
+            const last = lines.length - 1;
+            if ((lines[last] + " " + word).trim().length > 28 && lines[last]) lines.push(word);
+            else lines[last] = (lines[last] + " " + word).trim();
+          }
+          return (
+            <g key={node.id} role="button" tabIndex={0} aria-label={`Explore ${node.name}`} className="group cursor-pointer outline-hidden" onClick={() => { setSelectedId(node.id); setDomainFilter(node.id); }} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedId(node.id); setDomainFilter(node.id); } }}>
+              <rect x={left ? 24 : 566} y={y - 32} width={310} height={64} rx={12} fill="rgb(var(--w-card))" stroke={selected ? "rgb(var(--w-link))" : "rgb(var(--w-line))"} strokeWidth={selected ? 1.5 : 1} className="group-hover:stroke-w-link group-focus-visible:stroke-w-link" />
+              <circle cx={x} cy={y} r={nodeRadius(0, node.elo) * 0.72} fill={attributionColor(node.dominant_attribution)} fillOpacity={nodeOpacity(node.confidence)} stroke={selected ? "rgb(var(--w-link))" : "rgb(var(--w-muted))"} strokeWidth={1.2} />
+              <text x={labelX} y={y - (lines.length > 1 ? 11 : 5)} fontSize={12} fontWeight={600} fill="rgb(var(--w-strong))">
+                {lines.map((line, index) => <tspan key={index} x={labelX} dy={index === 0 ? 0 : 15}>{line}</tspan>)}
+              </text>
+              <text x={labelX} y={y + 21} fontSize={10} fill="rgb(var(--w-muted))">{node.total_interactions > 0 ? `Elo ${node.elo} · ${Math.round(node.confidence * 100)}% confidence` : `${node.children.length} subtopics · Not assessed yet`}</text>
+              <title>{node.name}. Select to explore subtopics and concepts.</title>
+            </g>
+          );
+        })}
       </svg>
     );
   };
@@ -389,7 +213,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
           role="button"
           tabIndex={0}
           aria-label={`${node.name}, Elo ${node.elo}, confidence ${Math.round(node.confidence * 100)}%`}
-          className="cursor-pointer outline-hidden"
+          className="group cursor-pointer outline-hidden focus-visible:[&>circle]:stroke-w-link"
           onClick={() => setSelectedId(node.id)}
           onKeyDown={(ev) => {
             if (ev.key === "Enter" || ev.key === " ") {
@@ -399,7 +223,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
           }}
         >
           {isSelected && (
-            <circle cx={x} cy={y} r={r + 5} fill="none" stroke="rgb(var(--w-ink))" strokeWidth={2} strokeDasharray="4 3" />
+            <circle cx={x} cy={y} r={r + 5} fill="none" stroke="rgb(var(--w-line2))" strokeWidth={2} strokeDasharray="4 3" />
           )}
           <circle
             cx={x}
@@ -407,10 +231,10 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
             r={r}
             fill={attributionColor(node.dominant_attribution)}
             fillOpacity={nodeOpacity(node.confidence)}
-            stroke="rgb(var(--w-ink))"
+            stroke="rgb(var(--w-line2))"
             strokeWidth={isSelected ? 3.2 : 2}
           />
-          <text x={x + lDx} y={y + lDy} textAnchor={anchor} fontSize={11.5} fontWeight={700} fill="rgb(var(--w-ink))">
+          <text x={x + lDx} y={y + lDy} textAnchor={anchor} fontSize={11.5} fontWeight={700} fill="rgb(var(--w-strong))">
             {truncateText(node.name, node.level === 2 ? 28 : 22)}
           </text>
           <text x={x + lDx} y={y + lDy + 12} textAnchor={anchor} fontSize={9.5} fontWeight={600} fill="rgb(var(--w-muted))">
@@ -470,7 +294,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
         viewBox={`0 0 ${svgW} ${svgH}`}
         role="img"
         aria-label={`${domNode.name} 3-level skill hierarchy`}
-        className="block h-auto w-full min-w-[540px]"
+        className="block h-auto w-full min-w-[52.5rem]"
       >
         <g>{edges}</g>
         <g>{nodes}</g>
@@ -497,7 +321,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
           type="button"
           aria-pressed={domainFilter === "all"}
           onClick={() => setDomainFilter("all")}
-          className={`rounded-full border-2 border-w-ink px-2.5 py-1 text-w-xs font-semibold transition-colors motion-reduce:transition-none ${FOCUS} ${domainFilter === "all" ? "bg-w-invert text-w-oninvert" : "bg-w-field text-w-text hover:bg-w-sand"}`}
+          className={`rounded-full border border-w-line px-2.5 py-1 text-w-xs font-semibold transition-colors motion-reduce:transition-none ${FOCUS} ${domainFilter === "all" ? "bg-w-invert text-w-oninvert" : "bg-w-field text-w-text hover:bg-w-sand"}`}
         >
           All {domainIds.length} domains
         </button>
@@ -514,7 +338,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
                 setDomainFilter(dom.id);
                 setSelectedId(dom.id);
               }}
-              className={`rounded-full border-2 border-w-ink px-2.5 py-1 text-w-xs font-semibold transition-colors motion-reduce:transition-none ${FOCUS} ${active ? "bg-w-invert text-w-oninvert" : "bg-w-field text-w-text hover:bg-w-sand"}`}
+              className={`rounded-full border border-w-line px-2.5 py-1 text-w-xs font-semibold transition-colors motion-reduce:transition-none ${FOCUS} ${active ? "bg-w-invert text-w-oninvert" : "bg-w-field text-w-text hover:bg-w-sand"}`}
             >
               {dom.name}{dom.total_interactions > 0 ? ` (${dom.elo})` : ""}
             </button>
@@ -523,15 +347,15 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
       </div>
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-w-line bg-w-field px-3 py-2 text-w-xs text-w-text">
-        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#0fa3a3]" />Solo (independent 1st try)</span>
-        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#d99a26]" />Assisted (hint only)</span>
-        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#5c7cfa]" />Exposure (after explanation, no Elo gain)</span>
-        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#c44d42]" />AI (mistake / explained)</span>
-        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-ink bg-[#c9b896] opacity-45" />Untested</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-link" />Solo (independent 1st try)</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-warn" />Assisted (hint only)</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-violet" />Exposure (after explanation, no Elo gain)</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-danger" />AI (mistake / explained)</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-muted opacity-45" />Untested</span>
         <span className="text-w-muted">Size = Elo · Opacity = Confidence</span>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border-2 border-w-ink bg-w-paper p-2">
+      <div className="overflow-x-auto rounded-xl border border-w-line bg-w-paper p-3">
         {zoomedDomain ? renderDomainTree(zoomedDomain) : renderRadialOverview()}
       </div>
 
