@@ -52,11 +52,11 @@
 
 <table>
   <tr>
-    <td width="54%" align="center" valign="middle">
+    <td width="38%" align="center" valign="middle">
       <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk">
-        <img src="docs/screenshots/kalo-decision-engine.png" width="100%" alt="Kalo — The decision engine: Skill, Your level, Practice, Risk, and Deadline connected to Kalo (click to watch the 2:12 walkthrough on YouTube)" />
+        <img src="docs/screenshots/kalo-hero.png" width="320" alt="Kalo — Building your world (click to watch the 2:12 walkthrough on YouTube)" />
       </a>
-      <br />
+      <br /><br />
       <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk">
         <img alt="Play on YouTube" src="https://img.shields.io/badge/%E2%96%B6%20Play_Walkthrough-2%3A12_on_YouTube-e5a93c?style=for-the-badge&labelColor=1b171f" />
       </a>
