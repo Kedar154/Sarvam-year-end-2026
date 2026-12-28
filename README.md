@@ -54,7 +54,7 @@
   <tr>
     <td width="54%" align="center" valign="middle">
       <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk">
-        <img src="https://img.youtube.com/vi/zZN5kBWGkuk/maxresdefault.jpg" width="100%" alt="Watch the Kalo 2:12 demo video on YouTube" />
+        <img src="docs/screenshots/kalo-decision-engine.png" width="100%" alt="Kalo — The decision engine: Skill, Your level, Practice, Risk, and Deadline connected to Kalo (click to watch the 2:12 walkthrough on YouTube)" />
       </a>
       <br />
       <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk">

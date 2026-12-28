@@ -1,0 +1,175 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720" role="img" aria-label="Kalo — The decision engine: Skill, Your level, Practice, Risk, and Deadline connected to Kalo">
+  <defs>
+    <!-- Full-bleed rich dark emerald-plum radial backdrop (zero black bars) -->
+    <radialGradient id="bgGlowLeft" cx="22%" cy="22%" r="65%">
+      <stop offset="0%" stop-color="#143c38" />
+      <stop offset="55%" stop-color="#0f181c" />
+      <stop offset="100%" stop-color="#0b0c12" />
+    </radialGradient>
+    <radialGradient id="bgGlowCenter" cx="50%" cy="55%" r="48%">
+      <stop offset="0%" stop-color="#174742" stop-opacity="0.55" />
+      <stop offset="60%" stop-color="#1c1624" stop-opacity="0.25" />
+      <stop offset="100%" stop-color="#0b0c12" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="bgGlowRight" cx="82%" cy="68%" r="45%">
+      <stop offset="0%" stop-color="#153c37" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#0b0c12" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Card fills -->
+    <linearGradient id="cardFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#16292b" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#111a20" stop-opacity="0.96" />
+    </linearGradient>
+    <linearGradient id="cardStroke" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38d3c1" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#1e7e78" stop-opacity="0.65" />
+    </linearGradient>
+
+    <!-- Center K logo gradient -->
+    <linearGradient id="logoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14a493" />
+      <stop offset="100%" stop-color="#0c7469" />
+    </linearGradient>
+
+    <!-- Glow filters -->
+    <filter id="logoGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="16" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <filter id="dotGlow" x="-120%" y="-120%" width="340%" height="340%">
+      <feGaussianBlur stdDeviation="4" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+    <filter id="cardShadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.45" />
+    </filter>
+  </defs>
+
+  <!-- Full-bleed background -->
+  <rect width="1280" height="720" fill="url(#bgGlowLeft)" />
+  <rect width="1280" height="720" fill="url(#bgGlowCenter)" />
+  <rect width="1280" height="720" fill="url(#bgGlowRight)" />
+
+  <!-- Subtle concentric radar rings behind center emblem -->
+  <circle cx="640" cy="392" r="135" fill="none" stroke="#2dd4bf" stroke-opacity="0.08" stroke-width="1.5" />
+  <circle cx="640" cy="392" r="245" fill="none" stroke="#2dd4bf" stroke-opacity="0.05" stroke-width="1.5" />
+
+  <!-- Header title -->
+  <text x="640" y="92" text-anchor="middle" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="52" font-weight="800" letter-spacing="-0.8">The decision engine</text>
+  <text x="640" y="132" text-anchor="middle" fill="#9dd6ce" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="500">Five signals checked before any coding agent starts</text>
+
+  <!-- ALL 5 crisp connecting lines (drawn cleanly behind cards and logo) -->
+  <g stroke="#2dd4bf" stroke-width="2.6" stroke-opacity="0.85" fill="none" stroke-linecap="round">
+    <!-- 1. Skill -> Center -->
+    <line x1="368" y1="274" x2="570" y2="364" />
+    <!-- 2. Deadline -> Center -->
+    <line x1="912" y1="274" x2="710" y2="364" />
+    <!-- 3. Your level -> Center -->
+    <line x1="440" y1="496" x2="570" y2="424" />
+    <!-- 4. Practice -> Center -->
+    <line x1="640" y1="546" x2="640" y2="462" />
+    <!-- 5. Risk -> Center -->
+    <line x1="840" y1="496" x2="710" y2="424" />
+  </g>
+
+  <!-- Glowing gold signal pulses on ALL 5 lines -->
+  <g filter="url(#dotGlow)">
+    <circle cx="469" cy="319" r="6" fill="#f5b82e" />
+    <circle cx="811" cy="319" r="6" fill="#f5b82e" />
+    <circle cx="505" cy="460" r="6" fill="#f5b82e" />
+    <circle cx="640" cy="504" r="6" fill="#f5b82e" />
+    <circle cx="775" cy="460" r="6" fill="#f5b82e" />
+  </g>
+
+  <!-- Terminal connection anchor dots on card edges -->
+  <g fill="#2dd4bf">
+    <circle cx="368" cy="274" r="4" />
+    <circle cx="912" cy="274" r="4" />
+    <circle cx="440" cy="496" r="4" />
+    <circle cx="640" cy="546" r="4" />
+    <circle cx="840" cy="496" r="4" />
+  </g>
+
+  <!-- CARD 1: Skill (Top Left) -->
+  <g filter="url(#cardShadow)">
+    <rect x="76" y="198" width="292" height="126" rx="18" fill="url(#cardFill)" stroke="url(#cardStroke)" stroke-width="2" />
+    <!-- Skill bars icon -->
+    <g stroke="#38d3c1" stroke-width="3" stroke-linecap="round">
+      <line x1="104" y1="226" x2="128" y2="226" />
+      <line x1="104" y1="234" x2="121" y2="234" />
+      <line x1="104" y1="242" x2="114" y2="242" />
+    </g>
+    <text x="104" y="278" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="700">Skill</text>
+    <text x="104" y="305" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="400">What the task needs</text>
+  </g>
+
+  <!-- CARD 2: Deadline (Top Right) -->
+  <g filter="url(#cardShadow)">
+    <rect x="912" y="198" width="292" height="126" rx="18" fill="url(#cardFill)" stroke="url(#cardStroke)" stroke-width="2" />
+    <!-- Calendar icon -->
+    <g stroke="#38d3c1" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="940" y="223" width="22" height="20" rx="4" />
+      <line x1="946" y1="219" x2="946" y2="225" />
+      <line x1="956" y1="219" x2="956" y2="225" />
+      <line x1="940" y1="230" x2="962" y2="230" />
+    </g>
+    <text x="940" y="278" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="700">Deadline</text>
+    <text x="940" y="305" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="400">How much time is left</text>
+  </g>
+
+  <!-- CARD 3: Your level (Bottom Left) -->
+  <g filter="url(#cardShadow)">
+    <rect x="148" y="454" width="292" height="126" rx="18" fill="url(#cardFill)" stroke="url(#cardStroke)" stroke-width="2" />
+    <!-- Signal level icon -->
+    <g stroke="#38d3c1" stroke-width="3.2" stroke-linecap="round">
+      <line x1="178" y1="498" x2="178" y2="490" />
+      <line x1="187" y1="498" x2="187" y2="484" />
+      <line x1="196" y1="498" x2="196" y2="477" />
+    </g>
+    <text x="176" y="534" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="700">Your level</text>
+    <text x="176" y="561" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="400">How well you know it</text>
+  </g>
+
+  <!-- CARD 4: Practice (Bottom Center) -->
+  <g filter="url(#cardShadow)">
+    <rect x="494" y="546" width="292" height="126" rx="18" fill="url(#cardFill)" stroke="url(#cardStroke)" stroke-width="2" />
+    <!-- Clock icon -->
+    <g stroke="#38d3c1" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="532" cy="580" r="11" />
+      <polyline points="532,574 532,580 537,583" />
+    </g>
+    <text x="522" y="626" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="700">Practice</text>
+    <text x="522" y="653" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="400">How recently you used it</text>
+  </g>
+
+  <!-- CARD 5: Risk (Bottom Right) -->
+  <g filter="url(#cardShadow)">
+    <rect x="840" y="454" width="292" height="126" rx="18" fill="url(#cardFill)" stroke="url(#cardStroke)" stroke-width="2" />
+    <!-- Warning triangle icon -->
+    <g stroke="#38d3c1" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="880,476 892,498 868,498" />
+      <line x1="880" y1="484" x2="880" y2="491" />
+      <circle cx="880" cy="495" r="0.8" fill="#38d3c1" />
+    </g>
+    <text x="868" y="534" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="26" font-weight="700">Risk</text>
+    <text x="868" y="561" fill="#cbd5e1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="18" font-weight="400">What a mistake costs</text>
+  </g>
+
+  <!-- CENTER KALO LOGO -->
+  <g filter="url(#logoGlow)">
+    <rect x="570" y="322" width="140" height="140" rx="30" fill="url(#logoGrad)" stroke="#38d3c1" stroke-opacity="0.55" stroke-width="2" />
+    <!-- Vertical white bar of K -->
+    <line x1="612" y1="354" x2="612" y2="430" stroke="#ffffff" stroke-width="16" stroke-linecap="round" />
+    <!-- Lower white diagonal of K -->
+    <line x1="628" y1="392" x2="668" y2="429" stroke="#ffffff" stroke-width="16" stroke-linecap="round" />
+    <!-- Upper gold diagonal of K -->
+    <line x1="628" y1="392" x2="668" y2="355" stroke="#f5b82e" stroke-width="16" stroke-linecap="round" />
+  </g>
+</svg>
