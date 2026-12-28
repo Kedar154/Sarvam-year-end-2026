@@ -16,6 +16,7 @@ from knowledge_graph import (
     ATTRIBUTION_ASSISTED,
     ATTRIBUTION_EXPOSURE,
     ATTRIBUTION_SOLO,
+    SYNTHESIS_VALIDATOR_VERSION,
     classify_attribution,
     curated_catalogue_for_planner,
     derive_assistance_level,
@@ -324,6 +325,7 @@ async def synthesize_concept_assessment(
             "what_user_mistakes": what_mistakes,
             "claims": [c.model_dump() for c in synth.claims],
             "source": "sarvam_105b",
+            "validator_version": SYNTHESIS_VALIDATOR_VERSION,
         }
     except Exception:
         return None

@@ -403,13 +403,55 @@ def test_sarvam_service_model_written_concept_synthesis_and_guardrails(tmp_path)
     assert good_solo is not None
     assert "[E2]" in good_solo["what_user_knows"]
 
-    graph = build_knowledge_graph_payload(
+    # Stale cached summary from an older validator_version MUST be ignored even when log_count matches!
+    stale_graph = build_knowledge_graph_payload(
         {"validation": [exposure_log]},
-        synthesized_summaries={"validation": {**valid, "log_count": 1}},
+        synthesized_summaries={
+            "validation": {
+                "what_user_knows": "Old unvalidated summary claiming independent mastery [E999].",
+                "what_user_mistakes": "No mistakes.",
+                "source": "sarvam_105b",
+                "log_count": 1,
+                "validator_version": "v1",
+            }
+        },
     )
-    node = next(n for n in graph["nodes"] if n["id"] == "validation")
-    assert node["assessment"]["source"] == "sarvam_105b"
-    assert "[E1]" in node["what_user_knows"]
+    stale_node = next(n for n in stale_graph["nodes"] if n["id"] == "validation")
+    assert stale_node["assessment"]["source"] == "deterministic"
+    assert "[E999]" not in stale_node["what_user_knows"]
+
+    # Current validator_version summary IS accepted cleanly and persisted via TeachingFlowStore
+    from teaching_flow import TeachingFlowStore
+
+    store = TeachingFlowStore(tmp_path / "cache_version.sqlite3")
+    with store.connect() as db:
+        db.execute(
+            "INSERT INTO concept_logs (event_key, user_id, concept_id, task_id, task_title, decision_id, mode, attempt, accepted, assistance_level, attribution, pending_retry, question, user_answer, objective, feedback, created_at) "
+            "VALUES ('ev1', 'u1', 'validation', 't1', 'CSV', 'd1', 'lead', 1, 1, 'explanation', 'exposure', 0, 'Q?', 'Validate rows', 'Obj', '', '2026-12-27T10:00:00+00:00')"
+        )
+    store.save_concept_summary(
+        "u1",
+        "validation",
+        log_count=1,
+        what_user_knows="Stale v1 summary [E999].",
+        what_user_mistakes="None.",
+        validator_version="v1",
+    )
+    assert store.concept_detail("u1", "validation")["concept"]["assessment"]["source"] == "deterministic"
+
+    store.save_concept_summary(
+        "u1",
+        "validation",
+        log_count=1,
+        what_user_knows=valid["what_user_knows"],
+        what_user_mistakes=valid["what_user_mistakes"],
+        source=valid["source"],
+        validator_version=valid["validator_version"],
+    )
+    fresh_node = store.concept_detail("u1", "validation")["concept"]
+    assert fresh_node["assessment"]["source"] == "sarvam_105b"
+    assert fresh_node["assessment"]["validator_version"] == valid["validator_version"]
+    assert "[E1]" in fresh_node["what_user_knows"]
 
 
 def test_sarvam_service_attribution_matrix():

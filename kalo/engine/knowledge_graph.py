@@ -46,6 +46,7 @@ MAX_ELO = 1800
 INITIAL_CONFIDENCE = 0.0
 MIN_ACTIVE_CONFIDENCE = 0.22
 MAX_CONFIDENCE = 0.98
+SYNTHESIS_VALIDATOR_VERSION = "v2-claims"
 
 
 @dataclass(frozen=True)
@@ -1549,6 +1550,7 @@ def build_knowledge_graph_payload(
         if (
             cached_synth
             and int(cached_synth.get("log_count") or 0) == len(logs)
+            and str(cached_synth.get("validator_version") or "") == SYNTHESIS_VALIDATOR_VERSION
             and len(logs) > 0
             and str(cached_synth.get("what_user_knows") or "").strip()
             and str(cached_synth.get("what_user_mistakes") or "").strip()
@@ -1556,6 +1558,7 @@ def build_knowledge_graph_payload(
             metrics["what_user_knows"] = str(cached_synth["what_user_knows"]).strip()
             metrics["what_user_mistakes"] = str(cached_synth["what_user_mistakes"]).strip()
             metrics["assessment"]["source"] = str(cached_synth.get("source") or "sarvam_105b")
+            metrics["assessment"]["validator_version"] = SYNTHESIS_VALIDATOR_VERSION
         task_keys_by_node[nid] = leaf_task_keys
         node_payloads[nid] = {
             "id": ndef.id,

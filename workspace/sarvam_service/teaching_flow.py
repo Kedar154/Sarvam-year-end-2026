@@ -8,6 +8,7 @@ from pathlib import Path
 
 from knowledge_graph import (
     CONCEPT_NODES,
+    SYNTHESIS_VALIDATOR_VERSION,
     build_knowledge_graph_payload,
     infer_parent_subtopic,
     resolve_concept_id,
@@ -45,9 +46,12 @@ class TeachingFlowStore:
                 "CREATE TABLE IF NOT EXISTS concept_summaries ("
                 "user_id TEXT NOT NULL, concept_id TEXT NOT NULL, log_count INTEGER NOT NULL, "
                 "what_user_knows TEXT NOT NULL, what_user_mistakes TEXT NOT NULL, "
-                "source TEXT NOT NULL, updated_at TEXT NOT NULL, "
+                "source TEXT NOT NULL, validator_version TEXT NOT NULL DEFAULT 'v1', updated_at TEXT NOT NULL, "
                 "PRIMARY KEY(user_id, concept_id))"
             )
+            summary_cols = {row[1] for row in db.execute("PRAGMA table_info(concept_summaries)").fetchall()}
+            if "validator_version" not in summary_cols:
+                db.execute("ALTER TABLE concept_summaries ADD COLUMN validator_version TEXT NOT NULL DEFAULT 'v1'")
             db.execute("CREATE INDEX IF NOT EXISTS idx_ws_concept_logs ON concept_logs (user_id, concept_id, created_at)")
         path.chmod(0o600)
 
@@ -222,16 +226,17 @@ class TeachingFlowStore:
         what_user_knows: str,
         what_user_mistakes: str,
         source: str = "sarvam_105b",
+        validator_version: str = SYNTHESIS_VALIDATOR_VERSION,
     ) -> None:
         with self.connect() as db:
             db.execute(
                 "INSERT INTO concept_summaries "
-                "(user_id, concept_id, log_count, what_user_knows, what_user_mistakes, source, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "(user_id, concept_id, log_count, what_user_knows, what_user_mistakes, source, validator_version, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                 "ON CONFLICT(user_id, concept_id) DO UPDATE SET "
                 "log_count = excluded.log_count, what_user_knows = excluded.what_user_knows, "
                 "what_user_mistakes = excluded.what_user_mistakes, source = excluded.source, "
-                "updated_at = excluded.updated_at",
+                "validator_version = excluded.validator_version, updated_at = excluded.updated_at",
                 (
                     user_id,
                     resolve_concept_id(concept_id),
@@ -239,6 +244,7 @@ class TeachingFlowStore:
                     what_user_knows[:900],
                     what_user_mistakes[:900],
                     str(source)[:40],
+                    str(validator_version or SYNTHESIS_VALIDATOR_VERSION)[:40],
                     datetime.now(timezone.utc).isoformat(),
                 ),
             )
@@ -247,7 +253,7 @@ class TeachingFlowStore:
         with self.connect() as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
-                "SELECT concept_id, log_count, what_user_knows, what_user_mistakes, source, updated_at "
+                "SELECT concept_id, log_count, what_user_knows, what_user_mistakes, source, validator_version, updated_at "
                 "FROM concept_summaries WHERE user_id = ?",
                 (user_id,),
             ).fetchall()

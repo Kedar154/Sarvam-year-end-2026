@@ -41,6 +41,7 @@ from lead_pipeline import (
     respond as respond_to_lead,
     synthesize_concept_assessment,
 )
+from knowledge_graph import SYNTHESIS_VALIDATOR_VERSION
 from task_brief import implementation_brief
 
 MAX_AUDIO_BYTES = 16 * 1024 * 1024
@@ -925,7 +926,11 @@ def create_app(
                     node = detail["concept"]
                     log_count = len(detail["logs"])
                     existing = flows.get_concept_summaries(flow["user_id"]).get(node["id"])
-                    if not existing or int(existing.get("log_count") or 0) != log_count:
+                    if (
+                        not existing
+                        or int(existing.get("log_count") or 0) != log_count
+                        or str(existing.get("validator_version") or "") != SYNTHESIS_VALIDATOR_VERSION
+                    ):
                         synth = await synthesize_concept_assessment(
                             sarvam,
                             concept_name=node["name"],
@@ -939,6 +944,7 @@ def create_app(
                                 what_user_knows=synth["what_user_knows"],
                                 what_user_mistakes=synth["what_user_mistakes"],
                                 source=synth["source"],
+                                validator_version=synth.get("validator_version", SYNTHESIS_VALIDATOR_VERSION),
                             )
         if flow["stage"] == "released":
             await _release_intake_task(request, flow, scope)
