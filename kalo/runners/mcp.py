@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import json
-import uuid
 from typing import Any
 
 import httpx
 
 from config import Settings, get_settings
 from runners.base import RunnerResult
-from sarvam.client import http_client_context
 
 NOT_CONNECTED_ERROR = "MCP runner is not connected"
 DEFAULT_TIME_LIMIT_MINUTES = 30
@@ -19,14 +17,6 @@ MAX_TIME_LIMIT_MINUTES = 1440
 
 class _McpError(Exception):
     """Structured MCP/HTTP error returned by MCP server."""
-
-
-class _McpTemporaryError(_McpError):
-    """The server is busy or restarting. The quest itself may be fine."""
-
-
-TEMPORARY_HTTP_STATUSES = {408, 425, 429}
-FINISHED_STATUSES = {"done", "failed", "cancelled"}
 
 
 def _parse_json_object(raw: str) -> dict[str, Any] | None:
@@ -137,9 +127,8 @@ class McpRunner:
             },
         }
 
-        shared_client = self._client or http_client_context.get()
-        if shared_client is not None:
-            response = await shared_client.post(
+        if self._client is not None:
+            response = await self._client.post(
                 self.settings.mcp_url,
                 headers=headers,
                 json=payload,
@@ -159,9 +148,7 @@ class McpRunner:
             err_detail = f"MCP server returned HTTP {response.status_code}."
             if rpc and isinstance(rpc.get("error"), dict) and rpc["error"].get("message"):
                 err_detail = str(rpc["error"]["message"])
-            temporary = response.status_code >= 500 or response.status_code in TEMPORARY_HTTP_STATUSES
-            error_type = _McpTemporaryError if temporary else _McpError
-            raise error_type(self._sanitize(err_detail))
+            raise _McpError(self._sanitize(err_detail))
 
         if rpc is None:
             raise _McpError("MCP server returned an invalid response.")
@@ -205,8 +192,7 @@ class McpRunner:
                 continue
             q_title = str(quest.get("title") or "").strip()
             q_id = quest.get("id") or quest.get("quest_id")
-            finished = str(quest.get("status") or "").strip().lower() in FINISHED_STATUSES
-            if q_id and q_title == target and not finished:
+            if q_id and q_title == target:
                 return str(q_id)
         return None
 
@@ -224,8 +210,7 @@ class McpRunner:
 
         raw_text = str(task.get("text") or "")
         first_line = next((line.strip() for line in raw_text.splitlines() if line.strip()), "")
-        marker = f" [{str(task.get('id') or 'kalo')[:40]}:{uuid.uuid4().hex}]"
-        title = (first_line or "Kalo task")[:120 - len(marker)] + marker
+        title = (first_line or "Kalo task")[:120]
 
         raw_limit = task.get("time_limit_minutes")
         try:
@@ -238,7 +223,7 @@ class McpRunner:
             "agent": self.settings.mcp_agent.strip(),
             "title": title,
             "brief": brief,
-            "review": bool(task.get("high_risk") or task.get("risk_unknown")),
+            "review": bool(task.get("high_risk")),
             "time_limit_minutes": time_limit_minutes,
         }
         repo = task.get("repo")
@@ -322,20 +307,6 @@ class McpRunner:
             result=None,
         )
 
-    async def cancel(self, ref: str) -> RunnerResult:
-        if not self.settings.has_mcp_token:
-            return RunnerResult(False, self.name, "not_connected", runner_ref=ref, error=NOT_CONNECTED_ERROR)
-        try:
-            await self._call_mcp("cancel_task", {"task": ref})
-            result = await self.status(ref)
-            if result.runner_status != "cancelled":
-                return RunnerResult(False, self.name, result.runner_status, runner_ref=ref,
-                                    runner_url=self._quest_url(ref), error="Cancellation is not confirmed. Check the MCP runner.")
-            return RunnerResult(True, self.name, "cancelled", runner_ref=ref, runner_url=self._quest_url(ref))
-        except Exception:
-            return RunnerResult(False, self.name, "not_connected", runner_ref=ref,
-                                runner_url=self._quest_url(ref), error="Could not confirm cancellation. Open the MCP runner to stop the task.")
-
     async def status(self, ref: str) -> RunnerResult:
         runner_url = self._quest_url(str(ref))
         if not self.settings.has_mcp_token:
@@ -360,16 +331,6 @@ class McpRunner:
                 runner_url=runner_url,
                 result=None,
                 error="MCP runner is temporarily unreachable.",
-            )
-        except _McpTemporaryError as exc:
-            return RunnerResult(
-                ok=False,
-                runner=self.name,
-                runner_status="not_connected",
-                runner_ref=ref,
-                runner_url=runner_url,
-                result=None,
-                error=self._sanitize(str(exc)),
             )
         except _McpError as exc:
             return RunnerResult(

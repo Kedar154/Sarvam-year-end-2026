@@ -1,10 +1,8 @@
 """Sarvam chat completions wrapper for 105B coaching and code preview generation."""
 from __future__ import annotations
 
-import asyncio
 import json
 import re
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
@@ -12,7 +10,7 @@ from typing import Any, TypeVar
 import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
-from config import CODE_TOTAL_BUDGET, Settings, get_settings
+from config import Settings, get_settings
 from sarvam.client import UsageHook, is_mock, post_json
 
 CHAT_PATH = "/v2/chat/completions"
@@ -653,39 +651,30 @@ async def generate_code_preview(
     system_prompt = _load_prompt("code_preview.md")
     user_content = f"Task: {task_text}\n\nBrief:\n{brief}"
     primary_model = (cfg.coding_model or DEFAULT_FALLBACK_CODE_MODEL).strip()
-    candidates = [primary_model, cfg.coding_model_final.strip(), DEFAULT_FALLBACK_CODE_MODEL]
-    models_to_try = list(dict.fromkeys(name for name in candidates if name))
+    models_to_try = [primary_model]
+    if primary_model != DEFAULT_FALLBACK_CODE_MODEL:
+        models_to_try.append(DEFAULT_FALLBACK_CODE_MODEL)
 
     last_error = "code_preview_failed"
     last_model = primary_model
-    give_up_at = time.monotonic() + CODE_TOTAL_BUDGET
     for model in models_to_try:
         last_model = model
         max_format_attempts = 2
         for attempt in range(max_format_attempts):
-            remaining = give_up_at - time.monotonic()
-            if remaining < 5:
-                break
-            try:
-                validated, err = await asyncio.wait_for(
-                    _call_chat_json(
-                        system_prompt=system_prompt,
-                        user_content=user_content,
-                        schema=_CodePreviewPayload,
-                        model=model,
-                        max_tokens=CODE_MAX_TOKENS,
-                        timeout=min(cfg.code_timeout, remaining),
-                        product="code_preview",
-                        reasoning_effort=None,
-                        settings=cfg,
-                        client=client,
-                        usage_hook=usage_hook,
-                        retry=(len(models_to_try) == 1 and attempt == 0),
-                    ),
-                    timeout=remaining,
-                )
-            except asyncio.TimeoutError:
-                validated, err = None, "timeout"
+            validated, err = await _call_chat_json(
+                system_prompt=system_prompt,
+                user_content=user_content,
+                schema=_CodePreviewPayload,
+                model=model,
+                max_tokens=CODE_MAX_TOKENS,
+                timeout=cfg.code_timeout,
+                product="code_preview",
+                reasoning_effort=None,
+                settings=cfg,
+                client=client,
+                usage_hook=usage_hook,
+                retry=(len(models_to_try) == 1 and attempt == 0),
+            )
             if validated is not None:
                 return CodePreview(
                     filename=validated.filename,

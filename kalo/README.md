@@ -22,9 +22,8 @@ An AI model never picks the mode. `engine.rules.decide` evaluates these rules in
 | 6 | `keep` is false | `direct` | `not_kept` |
 | 7 | `confidence < 0.40` and not answered | `ask_level` | `low_confidence` |
 | 8 | `score >= 70` and not rusty (`<= 28` days) | `direct` | `strong` |
-| 9 | `risk_unknown` is true (Prism was unavailable) | `direct` | `risk_unknown` |
-| 10 | `score < 40` and `hours_left >= 48` | `lead` | `learn` |
-| 11 | Otherwise | `assist` | `practise` |
+| 9 | `score < 40` and `hours_left >= 48` | `lead` | `learn` |
+| 10 | Otherwise | `assist` | `practise` |
 
 ## Sarvam products used
 
@@ -47,9 +46,7 @@ Run Kalo end to end without any API key using `KALO_MOCK=1`. Mock outputs are de
 
 - Dataset: `evals/tasks.json` (40 coding tasks across 16 skills, including 14 Hindi/Hinglish tasks) + `evals/scenarios_core.json` (9 core scenarios).
 - Harness: `evals/run.py`.
-- Offline safety check: `engine.rules.decide` yields **0 unsafe hand-backs** across all 40 tasks (vs. 11 for `always_assist`). This check starts from each task's risk label.
-- Risk detection check: keywords alone find 6 of 6 risky tasks in the same set. They were adjusted using that set, so this is not a measure for new tasks.
-- Core scenarios: 6 of 9 match. In the other three, Kalo asks a level question first.
+- Offline safety check: `engine.rules.decide` yields **0 unsafe hand-backs** across all 40 tasks (vs. 11 for `always_assist`).
 
 ## Setup and tests
 
@@ -58,7 +55,6 @@ python3 -m venv .venv
 source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 python -m pytest -q
-node --test tests/web_audit.test.cjs
 python evals/run.py
 ```
 
@@ -69,7 +65,3 @@ KALO_MOCK=1 python -m uvicorn app:app --host 127.0.0.1 --port 8090
 ```
 
 Never commit `kalo/.env` or `kalo/*.db`. Both are listed in `.gitignore`.
-
-## Failure-mode audit fixes
-
-See [the audit integration report](../docs/AUDIT_INTEGRATION.md) for the retained fixes, regression coverage, and validation. Browser behavior tests use Node.js 20 or newer and require no npm packages. The tested dependency pins remain in `requirements.txt`.

@@ -38,22 +38,6 @@
   var MAX_RECORD_SECONDS = 25;
   var MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
   var POLL_INTERVAL_MS = 1500;
-  var TOAST_MS = 6000;
-  var MAX_ANSWER_CHARS = 4000;
-  var MAX_DESIGN_CHARS = 8000;
-  var STATE_LABELS = {
-    new: "New",
-    needs_skill: "Pick a skill",
-    needs_level: "Quick check",
-    decided: "Ready to start",
-    collecting: "Needs your input",
-    ready: "Ready to run",
-    running: "Running",
-    awaiting_approval: "Needs approval",
-    explain: "Result ready",
-    done: "Done",
-    failed: "Failed"
-  };
   var STORAGE_TASK_KEY = "kalo_active_task_id";
 
   var appState = {
@@ -69,25 +53,19 @@
     deadlineHours: 144,
     activeTab: "new",
     pollTimer: null,
-    pollTaskId: null,
-    pollSeq: 0,
-    dictationSeq: 0,
     busy: false,
     mockShown: false,
     draftAnswer: "",
     draftTaskId: null,
     draftTaskState: null,
-    assistOptionId: "",
-    assistOptionValue: "",
-    assistReason: "",
-    toastTimer: null,
-    recentKey: "",
     voiceError: "",
     docError: "",
     docThinTip: false,
     taskError: "",
     recorder: null,
     recorderStream: null,
+    recorderTimer: null,
+    recorderSecondsLeft: MAX_RECORD_SECONDS,
     recorderTarget: null,
     audioPlayer: null,
     audioUrl: null,
@@ -160,20 +138,15 @@
     if (!region) {
       return;
     }
-    clearTimeout(appState.toastTimer);
     clearNode(region);
     if (!message) {
       return;
     }
-    function dismiss() {
-      clearTimeout(appState.toastTimer);
-      clearNode(region);
-    }
-    region.appendChild(el("div", { className: isError ? "toast toast-error" : "toast" }, [
-      el("span", { text: message }),
-      el("button", { type: "button", className: "toast-close", "aria-label": "Dismiss message", text: "\u00d7", onClick: dismiss })
-    ]));
-    appState.toastTimer = setTimeout(dismiss, isError ? TOAST_MS * 2 : TOAST_MS);
+    var box = el("div", {
+      className: isError ? "toast toast-error" : "toast",
+      text: message
+    });
+    region.appendChild(box);
   }
 
   function setInlineError(id, message) {
@@ -224,9 +197,6 @@
     var h = Number(hours);
     if (Number.isNaN(h)) {
       return "No deadline";
-    }
-    if (h <= 0) {
-      return "Due now";
     }
     if (h < 1) {
       return "Less than 1 hour";
@@ -366,132 +336,59 @@
     }
   }
 
-  // Each recorder owns its timer and stream. Stopping is asynchronous, so by the time an old
-  // recorder reports back, a new one may already be in use and must be left alone.
-  function startRecordTimer(rec, onTick) {
-    var secondsLeft = MAX_RECORD_SECONDS;
-    onTick(secondsLeft);
-    rec._kaloTimer = setInterval(function () {
-      secondsLeft -= 1;
-      if (secondsLeft > 0) {
-        onTick(secondsLeft);
-        return;
-      }
-      clearInterval(rec._kaloTimer);
-      if (rec.state !== "inactive") {
-        rec.stop();
-      }
-    }, 1000);
-  }
-
-  function releaseRecorder(rec, stream) {
-    clearInterval(rec._kaloTimer);
-    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
-    if (appState.recorder === rec) {
-      appState.recorder = null;
-      appState.recorderStream = null;
-      appState.recorderTarget = null;
-    }
-  }
-
   function stopRecording(cancelOnly) {
-    if (cancelOnly) appState.dictationSeq = (appState.dictationSeq || 0) + 1;
+    if (appState.recorderTimer) {
+      clearInterval(appState.recorderTimer);
+      appState.recorderTimer = null;
+    }
     var rec = appState.recorder;
-    if (!rec) {
-      return;
-    }
-    if (cancelOnly) {
-      rec._kaloCancelled = true;
-    }
-    if (rec.state !== "inactive") {
+    if (rec && rec.state !== "inactive") {
       try {
+        if (cancelOnly) {
+          rec._kaloCancelled = true;
+        }
         rec.stop();
       } catch (_err) {
         /* ignore */
       }
     }
-    releaseRecorder(rec, appState.recorderStream);
+    if (cancelOnly && appState.recorderStream) {
+      appState.recorderStream.getTracks().forEach(function (t) {
+        t.stop();
+      });
+      appState.recorderStream = null;
+      appState.recorder = null;
+      appState.recorderTarget = null;
+    }
   }
 
   function clearPolling() {
-    appState.pollSeq += 1;
-    clearTimeout(appState.pollTimer);
-    appState.pollTimer = null;
-    appState.pollTaskId = null;
-  }
-
-  function isRunning(taskId) {
-    return Boolean(appState.task && appState.task.id === taskId && appState.task.state === "running");
+    if (appState.pollTimer) {
+      clearInterval(appState.pollTimer);
+      appState.pollTimer = null;
+    }
   }
 
   function syncPolling() {
-    if (!appState.task || appState.task.state !== "running") {
-      clearPolling();
-      return;
-    }
-    var taskId = appState.task.id;
-    if (appState.pollTaskId === taskId) {
-      return; // already being checked
-    }
     clearPolling();
-    appState.pollTaskId = taskId;
-    var seq = appState.pollSeq;
-    var failures = 0;
-
-    // The next check is planned only after the last one has finished, so they never overlap.
-    async function poll() {
-      if (seq !== appState.pollSeq || !isRunning(taskId)) {
-        return;
-      }
-      try {
-        var updated = await apiJson("/tasks/" + encodeURIComponent(taskId));
-        if (seq !== appState.pollSeq || !isRunning(taskId)) {
-          return; // another task was opened while this answer was on its way
-        }
-        if (failures >= 3) {
-          appState.taskError = "";
-          renderCurrentTask();
-        }
-        failures = 0;
-        setTask(updated, { preservePreview: false, silentDraftReset: true });
-        if (updated.state === "explain" || updated.state === "done") {
-          loadSkills({ silent: true });
-        }
-      } catch (err) {
-        if (seq !== appState.pollSeq || !isRunning(taskId)) {
-          return;
-        }
-        if (err.status === 404 || err.status === 401 || err.status === 403) {
-          setTask(null);
-          showToast("This task can't be found any more. It may belong to another browser session.", true);
-          return;
-        }
-        failures += 1;
-        if (failures >= 6) {
+    if (appState.task && appState.task.state === "running") {
+      var taskId = appState.task.id;
+      appState.pollTimer = setInterval(async function () {
+        if (!appState.task || appState.task.id !== taskId || appState.task.state !== "running") {
           clearPolling();
-          showToast("Status checks paused. Use Check status now to retry.", true);
           return;
         }
-        if (failures === 3) {
-          appState.taskError = "Kalo can't check this task right now. It will keep trying.";
-          renderCurrentTask();
+        try {
+          var updated = await apiJson("/tasks/" + encodeURIComponent(taskId));
+          setTask(updated, { preservePreview: false, silentDraftReset: true });
+          if (updated.state === "explain" || updated.state === "done") {
+            loadSkills({ silent: true });
+          }
+        } catch (_err) {
+          /* keep polling gently */
         }
-      }
-      if (seq === appState.pollSeq && isRunning(taskId)) {
-        appState.pollTimer = setTimeout(poll, POLL_INTERVAL_MS * Math.pow(2, Math.min(failures, 3)));
-      }
+      }, POLL_INTERVAL_MS);
     }
-    appState.pollTimer = setTimeout(poll, POLL_INTERVAL_MS);
-  }
-
-  // While a task runs, most checks bring nothing new. Drawing the page again would move the
-  // keyboard focus and interrupt screen readers.
-  function looksTheSame(before, after) {
-    return Boolean(before && after) && before.id === after.id &&
-      before.state === "running" && after.state === "running" &&
-      ["runner_status", "runner_url", "notice", "error", "language"].every(function (key) {
-        return before[key] === after[key];
-      });
   }
 
   function switchTab(tabId, focusTab) {
@@ -584,9 +481,6 @@
         } else if (data.runner === "mcp") {
           pill.textContent = "MCP runner ready";
           pill.className = "pill pill-ok";
-        } else if (data.runner_status === "needs_api_key") {
-          pill.textContent = "Sarvam API key missing";
-          pill.className = "pill pill-rose";
         } else {
           pill.textContent = "Demo runner ready";
           pill.className = "pill pill-ok";
@@ -616,9 +510,8 @@
       updateMockBanner(Boolean(data.mock));
       appState.skills = Array.isArray(data.skills) ? data.skills : [];
       if (data.profile) {
-        var profileChanged = appState.profile !== data.profile;
         appState.profile = data.profile;
-        if (!appState.profileLabel || profileChanged) {
+        if (!appState.profileLabel || appState.profile === "default") {
           appState.profileLabel = data.profile === "beginner"
             ? "Beginner (sample)"
             : data.profile === "rusty_expert"
@@ -635,68 +528,15 @@
     }
   }
 
-  function showProfileConfirm(profileId) {
-    var box = byId("profile-confirm");
-    if (!box) {
-      return;
-    }
-    clearNode(box);
-    box.appendChild(el("p", {
-      text: "This replaces the skill history you built with your own answers. It cannot be undone."
-    }));
-    box.appendChild(el("div", { className: "action-group" }, [
-      el("button", {
-        type: "button",
-        className: "btn btn-danger btn-sm",
-        text: profileId === "reset" ? "Erase my skill history" : "Replace my skill history",
-        onClick: function () {
-          switchProfile(profileId, true);
-        }
-      }),
-      el("button", {
-        type: "button",
-        className: "btn btn-secondary btn-sm",
-        text: "Keep my history",
-        onClick: hideProfileConfirm
-      })
-    ]));
-    box.hidden = false;
-  }
-
-  function hideProfileConfirm() {
-    var box = byId("profile-confirm");
-    if (box) {
-      clearNode(box);
-      box.hidden = true;
-    }
-  }
-
-  // The open task was decided with the old profile, so ask the rules again.
-  async function refreshTaskAfterProfileChange() {
-    var task = appState.task;
-    if (!task) {
-      return;
-    }
-    var path = "/tasks/" + encodeURIComponent(task.id);
-    var canDecideAgain = (task.state === "decided" || task.state === "needs_level") && task.rule !== "override";
-    var updated = canDecideAgain
-      ? await apiJson(path + "/deadline", { method: "POST", json: { hours_left: task.hours_left } })
-      : await apiJson(path);
-    if (appState.task && appState.task.id === task.id) {
-      setTask(updated);
-    }
-  }
-
-  async function switchProfile(profileId, confirmed) {
+  async function switchProfile(profileId) {
     if (appState.busy) {
       return;
     }
     appState.busy = true;
-    hideProfileConfirm();
     try {
       var data = await apiJson("/profile", {
         method: "POST",
-        json: { id: profileId, confirm: Boolean(confirmed) }
+        json: { id: profileId }
       });
       updateMockBanner(Boolean(data.mock));
       appState.profile = data.profile || profileId;
@@ -714,16 +554,11 @@
       }
       updateProfileButtons();
       renderSkills();
-      await refreshTaskAfterProfileChange();
       var toastText = profileId === "reset"
         ? "Skills reset to a clean slate."
         : ("Loaded " + appState.profileLabel + ".");
       showToast(toastText, false);
     } catch (err) {
-      if (err.code === "confirmation_required") {
-        showProfileConfirm(profileId);
-        return;
-      }
       showToast(err.message || "Could not switch profile.", true);
     } finally {
       appState.busy = false;
@@ -878,10 +713,6 @@
     return "";
   }
 
-  function audioExtension(mime) {
-    return mime.indexOf("mp4") >= 0 ? "mp4" : (mime.indexOf("ogg") >= 0 ? "ogg" : "webm");
-  }
-
   async function toggleMicRecording(options) {
     var btn = options.button;
     var statusNode = options.statusNode;
@@ -935,16 +766,19 @@
     appState.recorder = recorder;
     appState.recorderStream = stream;
     appState.recorderTarget = targetKey;
+    appState.recorderSecondsLeft = MAX_RECORD_SECONDS;
 
-    function updateRecBtn(secondsLeft) {
+    function updateRecBtn() {
       if (btn) {
-        btn.textContent = "Stop (" + secondsLeft + "s)";
+        btn.textContent = "Stop (" + appState.recorderSecondsLeft + "s)";
         btn.classList.add("btn-recording");
       }
       if (statusNode) {
-        statusNode.textContent = "Listening... auto-stops in " + secondsLeft + "s.";
+        statusNode.textContent = "Listening... auto-stops in " + appState.recorderSecondsLeft + "s.";
       }
     }
+
+    updateRecBtn();
 
     recorder.ondataavailable = function (ev) {
       if (ev.data && ev.data.size > 0) {
@@ -953,8 +787,15 @@
     };
 
     recorder.onstop = async function () {
-      releaseRecorder(recorder, stream);
+      if (appState.recorderTimer) {
+        clearInterval(appState.recorderTimer);
+        appState.recorderTimer = null;
+      }
+      stream.getTracks().forEach(function (t) { t.stop(); });
       var cancelled = Boolean(recorder._kaloCancelled);
+      appState.recorder = null;
+      appState.recorderStream = null;
+      appState.recorderTarget = null;
 
       if (btn) {
         btn.textContent = idleText;
@@ -974,9 +815,10 @@
       }
 
       var actualMime = mimeType || (chunks[0] && chunks[0].type) || "audio/webm";
+      var ext = actualMime.indexOf("mp4") >= 0 ? "mp4" : (actualMime.indexOf("ogg") >= 0 ? "ogg" : "webm");
       var blob = new Blob(chunks, { type: actualMime });
       var fd = new FormData();
-      fd.append("file", blob, "recording." + audioExtension(actualMime));
+      fd.append("file", blob, "recording." + ext);
       fd.append("mode", "codemix");
 
       if (statusNode) {
@@ -1010,7 +852,14 @@
     };
 
     recorder.start();
-    startRecordTimer(recorder, updateRecBtn);
+    appState.recorderTimer = setInterval(function () {
+      appState.recorderSecondsLeft -= 1;
+      if (appState.recorderSecondsLeft <= 0) {
+        stopRecording(false);
+      } else {
+        updateRecBtn();
+      }
+    }, 1000);
   }
 
   async function uploadDocForText(file, options) {
@@ -1030,7 +879,6 @@
     }
     var fd = new FormData();
     fd.append("file", file, file.name || "design.png");
-    fd.append("language", appState.language || "en-IN");
     if (statusNode) {
       statusNode.textContent = "Reading upload...";
     }
@@ -1156,7 +1004,6 @@
     var options = opts || {};
     var prevId = appState.task ? appState.task.id : null;
     var prevState = appState.task ? appState.task.state : null;
-    var unchanged = looksTheSame(appState.task, task);
     appState.task = task;
     if (task && task.id) {
       safeStorageSet(STORAGE_TASK_KEY, task.id);
@@ -1169,9 +1016,6 @@
     }
     if (!options.silentDraftReset && (!task || task.id !== prevId || task.state !== prevState)) {
       appState.draftAnswer = "";
-      appState.assistOptionId = "";
-      appState.assistOptionValue = "";
-      appState.assistReason = "";
       appState.draftTaskId = task ? task.id : null;
       appState.draftTaskState = task ? task.state : null;
       appState.docThinTip = false;
@@ -1182,57 +1026,7 @@
       stopRecording(true);
     }
     syncPolling();
-    if (!unchanged) {
-      renderCurrentTask();
-    }
-    var recentKey = task ? task.id + ":" + task.state : "";
-    if (recentKey !== appState.recentKey) {
-      appState.recentKey = recentKey;
-      loadRecentTasks();
-    }
-  }
-
-  async function loadRecentTasks() {
-    var root = byId("recent-tasks-root");
-    if (!root) {
-      return;
-    }
-    var tasks;
-    try {
-      var data = await apiJson("/tasks");
-      tasks = data && Array.isArray(data.tasks) ? data.tasks : [];
-    } catch (_err) {
-      return;
-    }
-    var activeId = appState.task ? appState.task.id : null;
-    var others = tasks.filter(function (item) { return item.id !== activeId; });
-    var wasOpen = Boolean(root.querySelector("details[open]"));
-    clearNode(root);
-    if (!others.length) {
-      return;
-    }
-    var list = el("div", { className: "stack-sm" });
-    others.forEach(function (item) {
-      list.appendChild(el("button", {
-        type: "button",
-        className: "btn btn-secondary btn-sm recent-task-btn",
-        onClick: function () {
-          runTaskAction(async function () {
-            setTask(await apiJson("/tasks/" + encodeURIComponent(item.id)));
-            byId("current-task-root").scrollIntoView({ block: "start" });
-          }, "Opening task...");
-        }
-      }, [
-        el("span", { className: "recent-task-text", text: item.text }),
-        el("span", { className: "pill pill-sand", text: STATE_LABELS[item.state] || item.state })
-      ]));
-    });
-    var box = el("details", { className: "details-box" }, [
-      el("summary", { text: "Recent tasks (" + others.length + ")" }),
-      list
-    ]);
-    box.open = wasOpen || !appState.task;
-    root.appendChild(box);
+    renderCurrentTask();
   }
 
   async function requestTaskPreview(taskId, hoursLeft) {
@@ -1433,7 +1227,6 @@
       id: options.textareaId,
       className: "textarea",
       rows: options.rows || "4",
-      maxlength: String(options.maxLength || MAX_ANSWER_CHARS),
       placeholder: options.placeholder || "Type your answer or use the microphone...",
       value: appState.draftAnswer
     });
@@ -1553,17 +1346,6 @@
     }
     if (task.high_risk) {
       badges.push(el("span", { className: "pill pill-rose", text: "High risk" }));
-    } else if (task.risk_unknown) {
-      badges.push(el("span", { className: "pill pill-lemon", text: "Risk not checked" }));
-    }
-    var agentUrl = String(task.runner_url || "");
-    if (/^https?:\/\//i.test(agentUrl)) {
-      badges.push(el("a", {
-        href: agentUrl,
-        target: "_blank",
-        rel: "noopener noreferrer",
-        text: "Open in your agent"
-      }));
     }
     return el("div", { className: "card card-compact stack-sm" }, [
       el("div", { className: "task-summary-bar" }, [
@@ -1743,7 +1525,7 @@
                 });
                 setTask(updated);
                 loadSkills({ silent: true });
-              }, "Checking your answer...");
+              }, "Recording decision and generating code preview...");
             }
           }),
           el("button", {
@@ -1785,8 +1567,6 @@
       ? Math.max(1, Math.min(168, Math.round(Number(active.hours_left))))
       : 1;
     var hoursDiff = active.hours_left !== undefined && Number(active.hours_left) !== Number(task.hours_left);
-    // The slider only shows whole hours from 1 to 168, so save its value only if the user moved it.
-    var sliderMoved = Boolean(appState.preview);
 
     var sliderInput = el("input", {
       id: "live-deadline-slider",
@@ -1806,7 +1586,6 @@
 
     function onSliderChange(val) {
       var h = Math.max(1, Math.min(168, Number(val)));
-      sliderMoved = true;
       sliderInput.value = String(h);
       sliderLabel.textContent = formatHours(h);
       schedulePreview(task.id, h);
@@ -1828,7 +1607,7 @@
         appState.previewTimer = null;
       }
       var sliderHours = Number(sliderInput.value);
-      var hasDiff = sliderMoved && Number.isFinite(sliderHours) && (task.hours_left === null || sliderHours !== Number(task.hours_left));
+      var hasDiff = Number.isFinite(sliderHours) && (task.hours_left === null || sliderHours !== Number(task.hours_left));
       if (!hasDiff) {
         return task;
       }
@@ -1842,7 +1621,7 @@
       clearNode(pendingConfirmBox);
       pendingConfirmBox.hidden = false;
       pendingConfirmBox.appendChild(el("p", {
-        text: (task.high_risk ? "This task is marked high risk." : "The risk of this task was not checked.") + " Confirm switching from Direct to " + modeLabel(targetMode) + "?"
+        text: "This task is marked high risk. Confirm switching from Direct to " + modeLabel(targetMode) + "?"
       }));
       pendingConfirmBox.appendChild(el("div", { className: "action-group" }, [
         el("button", {
@@ -1876,55 +1655,21 @@
       ? "Confirmed by you"
       : (Math.round(Number(task.tag_probability || 0) * 100) + "% tag match");
 
-    function buildRiskButton(label, highRisk) {
-      return el("button", {
-        type: "button",
-        className: "btn btn-secondary btn-sm",
-        text: label,
-        onClick: function () {
-          runTaskAction(async function () {
-            var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/risk", {
-              method: "POST",
-              json: { high_risk: highRisk }
-            });
-            setTask(updated);
-            showToast(updated.high_risk ? "Marked as high risk." : "Marked as normal risk (logged).", false);
-          });
-        }
-      });
-    }
-    var riskButtons = [];
-    if (task.high_risk) {
-      riskButtons.push(buildRiskButton("Lower risk", false));
-    } else {
-      if (task.risk_unknown) {
-        riskButtons.push(buildRiskButton("Mark normal risk", false));
-      }
-      riskButtons.push(buildRiskButton("Mark high risk", true));
-    }
-
-    var skillSelect = el("select", {
-      id: "change-skill-select",
-      className: "select-sm skill-change-select",
-      "aria-label": "Change skill",
-      onChange: function () {
-        if (!skillSelect.value) {
-          return;
-        }
+    var riskToggleBtn = el("button", {
+      type: "button",
+      className: "btn btn-secondary btn-sm",
+      text: task.high_risk ? "Lower risk" : "Mark high risk",
+      onClick: function () {
         runTaskAction(async function () {
-          var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/skill", {
+          var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/risk", {
             method: "POST",
-            json: { skill: skillSelect.value }
+            json: { high_risk: !task.high_risk }
           });
           setTask(updated);
-          showToast("Skill changed to " + updated.skill_label + ".", false);
-        }, "Checking your history for this skill...");
+          showToast(updated.high_risk ? "Marked as high risk." : "Risk lowered (logged).", false);
+        });
       }
-    }, [el("option", { value: "", text: "Change skill" })].concat(
-      ALL_SKILLS.filter(function (s) { return s.id !== task.skill; }).map(function (s) {
-        return el("option", { value: s.id, text: s.label });
-      })
-    ));
+    });
 
     var modeButtons = ["direct", "assist", "lead"].map(function (m) {
       return el("button", {
@@ -1934,7 +1679,7 @@
         "aria-pressed": displayMode === m ? "true" : "false",
         text: modeLabel(m),
         onClick: function () {
-          if ((task.high_risk || task.risk_unknown) && (m === "assist" || m === "lead")) {
+          if (task.high_risk && (m === "assist" || m === "lead")) {
             showHighRiskModeConfirm(m);
             return;
           }
@@ -2003,8 +1748,7 @@
           el("div", { className: "input-tile" }, [
             el("span", { className: "input-tile-label", text: "1. Skill" }),
             el("span", { className: "input-tile-value", text: task.skill_label || task.skill || "Unknown" }),
-            el("span", { className: "input-tile-sub", text: skillMatchText }),
-            skillSelect
+            el("span", { className: "input-tile-sub", text: skillMatchText })
           ]),
           el("div", { className: "input-tile" }, [
             el("span", { className: "input-tile-label", text: "2. Skill score" }),
@@ -2029,10 +1773,11 @@
             el("span", { className: "input-tile-label", text: "4. Risk" }),
             el("span", {
               className: "input-tile-value",
-              text: task.high_risk ? "High risk" : (task.risk_unknown ? "Not checked" : "Low risk")
+              text: task.high_risk ? "High risk" : "Low risk"
             }),
-            task.risk_reason ? el("span", { className: "input-tile-sub", text: task.risk_reason }) : null
-          ].concat(riskButtons)),
+            task.risk_reason ? el("span", { className: "input-tile-sub", text: task.risk_reason }) : null,
+            riskToggleBtn
+          ]),
           el("div", { className: "input-tile" }, [
             el("span", { className: "input-tile-label", text: "5. Deadline" }),
             el("span", {
@@ -2056,7 +1801,8 @@
             type: "button",
             className: "btn btn-primary btn-lg",
             text: "Start",
-            onClick: function () {
+            onClick: function (ev) {
+              ev.currentTarget.disabled = true;
               runTaskAction(async function () {
                 var currentTask = await syncSliderDeadlineIfNeeded();
                 if (currentTask.state !== "decided") {
@@ -2085,21 +1831,16 @@
   function renderCollectingAssist(task) {
     var prompt = task.prompt || {};
     var questionText = prompt.question || "Which approach fits this task best?";
-    var selectedOption = appState.assistOptionValue;
+    var selectedOption = "";
     var optionBtns = [];
 
     var reasonArea = el("textarea", {
       id: "assist-reason-text",
       className: "textarea",
       rows: "2",
-      maxlength: String(MAX_ANSWER_CHARS),
-      placeholder: "Optional: explain briefly in your own words why you picked this option...",
-      value: appState.assistReason,
-      onInput: function () {
-        appState.assistReason = reasonArea.value;
-      }
+      placeholder: "Optional: explain briefly in your own words why you picked this option..."
     });
-    var reasonBox = el("div", { id: "assist-why-box", className: "stack-sm", hidden: !selectedOption }, [
+    var reasonBox = el("div", { id: "assist-why-box", className: "stack-sm", hidden: true }, [
       el("label", { for: "assist-reason-text", className: "field-label", text: "Why this one? (optional)" }),
       reasonArea,
       el("p", {
@@ -2117,7 +1858,7 @@
     });
 
     var optBlock = null;
-    var selectedOptionId = appState.assistOptionId;
+    var selectedOptionId = "";
     var rawOptionItems = Array.isArray(prompt.option_items) && prompt.option_items.length
       ? prompt.option_items
       : (Array.isArray(prompt.options) ? prompt.options.map(function (optText, idx) {
@@ -2134,14 +1875,12 @@
           type: "button",
           className: "option-btn",
           "data-option-id": optId,
-          "aria-pressed": selectedOptionId === optId ? "true" : "false",
+          "aria-pressed": "false",
           text: optLabel,
           onClick: function () {
             var deselect = selectedOptionId === optId;
             selectedOptionId = deselect ? "" : optId;
             selectedOption = deselect ? "" : optValue;
-            appState.assistOptionId = selectedOptionId;
-            appState.assistOptionValue = selectedOption;
             for (var i = 0; i < optionBtns.length; i++) {
               optionBtns[i].setAttribute(
                 "aria-pressed",
@@ -2249,14 +1988,9 @@
       textareaId: "lead-design-text",
       targetKey: "lead",
       rows: "5",
-      maxLength: MAX_DESIGN_CHARS,
       allowPhoto: true,
-      label: prompt.checklist
-        ? "Add what is missing (your earlier text is already saved)"
-        : "Your design (type, record voice, or upload a photo)",
-      placeholder: prompt.checklist
-        ? "Write only the parts marked Missing..."
-        : "Describe the main parts, data flow, one edge case, and done criteria..."
+      label: "Your design (type, record voice, or upload a photo)",
+      placeholder: "Describe the main parts, data flow, one edge case, and done criteria..."
     });
 
     var fillGapsBtn = prompt.can_fill_gaps ? el("button", {
@@ -2312,10 +2046,9 @@
                   method: "POST",
                   json: { text: ans.getText(), skip: false }
                 });
-                appState.draftAnswer = ""; // saved on the server, so do not send it twice
                 setTask(updated);
                 loadSkills({ silent: true });
-              }, "Checking your design...");
+              }, "Recording decision and generating code preview...");
             }
           }),
           fillGapsBtn
@@ -2360,7 +2093,7 @@
         el("div", { className: "spinner", "aria-hidden": "true" }),
         el("div", { className: "stack-sm" }, [
           el("strong", { text: task.runner === "demo" ? "Generating code preview..." : "Generating result..." }),
-          el("span", { className: "hint-text", text: "This page updates by itself." })
+          el("span", { className: "hint-text", text: "Checking status every 1.5 seconds." })
         ])
       ]),
       el("div", { className: "action-bar" }, [
@@ -2604,18 +2337,6 @@
     ]);
   }
 
-  function runnerLink(task) {
-    if (!task.runner_url) return null;
-    try {
-      var url = new URL(task.runner_url);
-      if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-      return el("a", { href: url.href, target: "_blank", rel: "noopener noreferrer", className: "btn btn-secondary btn-sm", text: "Open in MCP runner" });
-    } catch (_err) {
-      return null;
-    }
-  }
-
-
   function renderCurrentTask() {
     var root = byId("current-task-root");
     if (!root) {
@@ -2641,9 +2362,7 @@
       return;
     }
 
-    var commonRunnerLink = runnerLink(task);
-    if (commonRunnerLink) root.appendChild(commonRunnerLink);
-    var canJustDoIt = task.state !== "running" && task.state !== "awaiting_approval" && task.state !== "explain" && task.state !== "done";
+    var canJustDoIt = task.state !== "running" && task.state !== "explain" && task.state !== "done";
     root.appendChild(renderTaskHeader(task, canJustDoIt && task.state !== "decided"));
 
     if (task.state === "needs_skill") {
@@ -2659,21 +2378,11 @@
     } else if (task.state === "ready") {
       root.appendChild(renderReady(task));
     } else if (task.state === "running") {
-      root.appendChild(el("button", {
-        type: "button", className: "btn btn-ghost", text: "Cancel task",
-        onClick: function () {
-          runTaskAction(async function () {
-            var updated = await apiJson("/tasks/" + encodeURIComponent(task.id) + "/cancel", { method: "POST" });
-            setTask(updated);
-          }, "Confirming cancellation...");
-        }
-      }));
       root.appendChild(renderRunning(task));
     } else if (task.state === "awaiting_approval") {
       root.appendChild(el("div", { className: "card stack-md" }, [
         el("h2", { className: "card-title", text: "Waiting for your approval" }),
-        el("p", { className: "card-subtitle", text: (task.high_risk ? "This task is high risk. " : "The risk of this task was not checked. ") +
-          "Review the result below before approving or rejecting it." }),
+        el("p", { className: "card-subtitle", text: "This task is high risk. Review the result below before approving or rejecting it." }),
         el("div", { className: "action-group" }, [
           el("button", {
             type: "button",
@@ -2754,26 +2463,31 @@
       stopRecording(false);
       return;
     }
-    stopRecording(true);
+    if (appState.recorder) {
+      stopRecording(true);
+    }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
       if (statusNode) {
         statusNode.textContent = "Microphone is unavailable in this browser. Type your task instead.";
       }
       return;
     }
-    var session = appState.dictationSeq = (appState.dictationSeq || 0) + 1;
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
-      if (session !== appState.dictationSeq) {
-        stream.getTracks().forEach(function (track) { track.stop(); });
-        return;
-      }
       var chunks = [];
-      var mimeType = pickAudioMimeType();
+      var mimeType = "";
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+        mimeType = "audio/webm;codecs=opus";
+      } else if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported("audio/webm")) {
+        mimeType = "audio/webm";
+      }
       var rec = mimeType ? new MediaRecorder(stream, { mimeType: mimeType }) : new MediaRecorder(stream);
+      var discarded = false;
       appState.recorder = rec;
       appState.recorderStream = stream;
       appState.recorderTarget = "dictate_task";
+      appState.recorderSecondsLeft = MAX_RECORD_SECONDS;
       if (button) {
+        button.textContent = "Stop speaking (" + MAX_RECORD_SECONDS + "s)";
         button.setAttribute("aria-pressed", "true");
       }
       if (statusNode) {
@@ -2785,21 +2499,24 @@
         }
       });
       rec.addEventListener("stop", async function () {
-        releaseRecorder(rec, stream);
+        clearInterval(appState.recorderTimer);
+        appState.recorderTimer = null;
+        if (appState.recorderStream) {
+          appState.recorderStream.getTracks().forEach(function (t) { t.stop(); });
+          appState.recorderStream = null;
+        }
+        appState.recorder = null;
+        appState.recorderTarget = null;
         if (button) {
           button.textContent = "Speak a task (max 25s)";
           button.setAttribute("aria-pressed", "false");
         }
-        if (rec._kaloCancelled || session !== appState.dictationSeq || !chunks.length) {
-          if (statusNode) {
-            statusNode.textContent = "";
-          }
+        if (discarded || !chunks.length) {
           return;
         }
-        var actualMime = mimeType || rec.mimeType || chunks[0].type || "audio/webm";
-        var blob = new Blob(chunks, { type: actualMime });
+        var blob = new Blob(chunks, { type: rec.mimeType || "audio/webm" });
         var fd = new FormData();
-        fd.append("file", blob, "task." + audioExtension(actualMime));
+        fd.append("file", blob, "task.webm");
         var tzName = "";
         try {
           tzName = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
@@ -2813,7 +2530,6 @@
         }
         try {
           var res = await apiJson("/tasks/dictate", { method: "POST", body: fd });
-          if (rec._kaloCancelled || session !== appState.dictationSeq) return;
           updateMockBanner(Boolean(res && res.mock));
           if (!res.ok) {
             if (statusNode) {
@@ -2858,11 +2574,14 @@
         }
       });
       rec.start();
-      startRecordTimer(rec, function (secondsLeft) {
-        if (button) {
-          button.textContent = "Stop speaking (" + secondsLeft + "s)";
+      appState.recorderTimer = setInterval(function () {
+        appState.recorderSecondsLeft -= 1;
+        if (appState.recorderSecondsLeft <= 0) {
+          stopRecording(false);
+        } else if (button) {
+          button.textContent = "Stop speaking (" + appState.recorderSecondsLeft + "s)";
         }
-      });
+      }, 1000);
     }).catch(function () {
       if (statusNode) {
         statusNode.textContent = "Microphone permission denied. Type your task instead.";
@@ -2895,7 +2614,6 @@
     document.querySelectorAll(".deadline-pills .pill-btn").forEach(function (btn) {
       btn.addEventListener("click", function () {
         setDeadlinePreset(btn.getAttribute("data-hours"));
-        setInlineError("new-task-error", "");
       });
     });
 
@@ -2956,13 +2674,6 @@
           if (ta) {
             ta.focus();
           }
-          return;
-        }
-        var deadlinePicked = appState.deadlineHours !== null ||
-          Boolean(document.querySelector(".deadline-pills .pill-btn[aria-pressed='true']"));
-        if (!deadlinePicked) {
-          setInlineError("new-task-error", "Please pick a deadline first. Choose No deadline if there isn't one.");
-          document.querySelector(".deadline-pills .pill-btn").focus();
           return;
         }
         var highRiskCb = byId("task-high-risk");
@@ -3228,8 +2939,8 @@
     setDeadlinePreset("144");
     var hasFragment = consumeTaskFragment();
     renderCurrentTask();
-    await loadHealth();
     var bootTasks = [
+      loadHealth(),
       loadLanguage(),
       loadSkills({ silent: true })
     ];
@@ -3237,9 +2948,6 @@
       bootTasks.push(restoreSavedTask());
     }
     await Promise.all(bootTasks);
-    if (!appState.task) {
-      loadRecentTasks();
-    }
   }
 
   window.addEventListener("beforeunload", function () {

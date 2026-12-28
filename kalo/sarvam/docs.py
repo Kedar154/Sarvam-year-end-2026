@@ -64,14 +64,8 @@ def _is_unsafe_zip_entry(info: zipfile.ZipInfo) -> bool:
     return False
 
 
-def _page_order(info: zipfile.ZipInfo) -> list[tuple[int, int, str]]:
-    """Sort page_2 before page_10."""
-    name = info.filename.replace("\\", "/").lower()
-    return [(0, int(part), "") if part.isdecimal() else (1, 0, part) for part in re.split(r"(\d+)", name)]
-
-
 def extract_safe_markdown(zip_bytes: bytes) -> tuple[str | None, str | None]:
-    """Validate ZIP entries and join every .md (or .txt) file in page order."""
+    """Validate ZIP entries and extract the first .md (or .txt) file safely."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
     except (zipfile.BadZipFile, OSError, ValueError):
@@ -105,7 +99,7 @@ def extract_safe_markdown(zip_bytes: bytes) -> tuple[str | None, str | None]:
         if not target_list:
             return None, "no_text_in_zip"
 
-        target_list.sort(key=_page_order)
+        target_list.sort(key=lambda item: item.filename.replace("\\", "/").lower())
         parts: list[str] = []
         total_read = 0
         try:
@@ -256,7 +250,7 @@ async def parse_document(
     if zip_bytes is None:
         return DocParseResult(text="", thin=False, ok=False, error=dl_err or "doc_download_failed", mock=False)
 
-    text, zip_err = await asyncio.to_thread(extract_safe_markdown, zip_bytes)
+    text, zip_err = extract_safe_markdown(zip_bytes)
     if text is None:
         return DocParseResult(text="", thin=False, ok=False, error=zip_err or "invalid_zip", mock=False)
 

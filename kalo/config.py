@@ -12,8 +12,7 @@ ENV_PATH = KALO_DIR / ".env"
 
 PRISM_TIMEOUT = 5.0
 COACH_TIMEOUT = 20.0
-CODE_TIMEOUT = 80.0
-CODE_TOTAL_BUDGET = 130.0  # all tries together, below the 180 s limit for a stuck task
+CODE_TIMEOUT = 120.0
 STT_TIMEOUT = 12.0
 TTS_TIMEOUT = 15.0
 DOC_TIMEOUT = 60.0
@@ -28,7 +27,7 @@ class Settings:
     sarvam_api_key: str = field(default="", repr=False)
     sarvam_base_url: str = "https://api.sarvam.ai"
     coding_model: str = "deepseekv4.1-flash-1017"
-    coding_model_final: str = "glm5.3"  # second choice when coding_model fails
+    coding_model_final: str = "glm5.3"
     coach_model: str = "sarvam-105b"
     runner: str = "demo"
     mcp_url: str = "http://127.0.0.1:8081/mcp"
@@ -39,7 +38,6 @@ class Settings:
     kalo_public: bool = False
     kalo_mock: bool = False
     kalo_mock_prism_fail: bool = False
-    trusted_proxy_hops: int = 0
     port: int = 8090
     prism_timeout: float = PRISM_TIMEOUT
     coach_timeout: float = COACH_TIMEOUT
@@ -91,11 +89,6 @@ def get_settings(*, reload_env: bool = False) -> Settings:
     except ValueError:
         port = 8090
 
-    try:
-        proxy_hops = max(0, int((os.getenv("KALO_PROXY_HOPS") or "0").strip()))
-    except ValueError:
-        proxy_hops = 0
-
     return Settings(
         sarvam_api_key=(os.getenv("SARVAM_API_KEY") or "").strip(),
         sarvam_base_url=(os.getenv("SARVAM_BASE_URL") or "https://api.sarvam.ai").strip().rstrip("/"),
@@ -111,6 +104,5 @@ def get_settings(*, reload_env: bool = False) -> Settings:
         kalo_public=kalo_public,
         kalo_mock=kalo_mock,
         kalo_mock_prism_fail=kalo_mock_prism_fail,
-        trusted_proxy_hops=proxy_hops,
         port=port,
     )

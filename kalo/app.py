@@ -1,15 +1,11 @@
 """FastAPI application for Kalo."""
 from __future__ import annotations
 
-import asyncio
-from contextlib import asynccontextmanager
 import base64
 import binascii
-import hashlib
 import math
 import re
 import uuid
-from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -33,12 +29,6 @@ PUBLIC_TRANSLATE_USER_LIMIT = 100
 PUBLIC_TRANSLATE_TOTAL_LIMIT = 1000
 PUBLIC_DICTATE_USER_LIMIT = 20
 PUBLIC_DICTATE_TOTAL_LIMIT = 200
-PUBLIC_ESTIMATE_USER_LIMIT = 10
-PUBLIC_ESTIMATE_TOTAL_LIMIT = 100
-PUBLIC_ANSWER_USER_LIMIT = 100
-PUBLIC_ANSWER_TOTAL_LIMIT = 1500
-# Clearing cookies makes a new user, so each network address also has a limit.
-PUBLIC_IP_LIMIT_FACTOR = 3
 WEB_DIR = KALO_DIR / "web"
 
 MIME_TYPES = {
@@ -62,7 +52,7 @@ def _validate_hours_left(value: float | None) -> float | None:
 
 
 class CreateTaskRequest(BaseModel):
-    text: str = Field(max_length=8000)
+    text: str
     hours_left: float | None = None
     high_risk: bool = False
 
@@ -81,12 +71,12 @@ class SelfRatingRequest(BaseModel):
 
 
 class AnswerRequest(BaseModel):
-    text: str = Field(default="", max_length=8000)
+    text: str = ""
     skip: bool = False
     fill_gaps: bool = False
-    selected_option: str | None = Field(default=None, max_length=2000)
-    option_id: str | None = Field(default=None, max_length=80)
-    reason: str | None = Field(default=None, max_length=2000)
+    selected_option: str | None = None
+    option_id: str | None = None
+    reason: str | None = None
 
 
 class LanguageRequest(BaseModel):
@@ -131,7 +121,6 @@ class KeepSkillRequest(BaseModel):
 
 class ProfileRequest(BaseModel):
     id: str
-    confirm: bool = False
 
 
 class PastWorkEstimateRequest(BaseModel):
@@ -148,12 +137,12 @@ class PastWorkSaveRequest(BaseModel):
 
 
 class SpeakRequest(BaseModel):
-    text: str = Field(max_length=3000)
+    text: str
     language_code: str = "en-IN"
 
 
 class DictationRequest(BaseModel):
-    audio: str = Field(default="", max_length=((MAX_UPLOAD_BYTES + 2) // 3) * 4 + 256)
+    audio: str = Field(default="")
     language: str | None = None
     before: str | None = None
     after: str | None = None
@@ -172,10 +161,6 @@ def _resolve_db_path(raw: str) -> str:
     return str(KALO_DIR / p)
 
 
-class AudioTooLargeError(ValueError):
-    """The encoded recording is over the upload limit."""
-
-
 def _decode_base64_audio(raw: str) -> bytes | None:
     text = (raw or "").strip()
     if not text:
@@ -183,7 +168,7 @@ def _decode_base64_audio(raw: str) -> bytes | None:
     if "," in text and text.lower().startswith("data:"):
         text = text.split(",", 1)[1].strip()
     if len(text) > ((MAX_UPLOAD_BYTES * 4) // 3) + 16:
-        raise AudioTooLargeError
+        return None
     try:
         decoded = base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError):
@@ -196,59 +181,22 @@ def _decode_base64_audio(raw: str) -> bytes | None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
     store = Store(_resolve_db_path(cfg.kalo_db))
-    store.prune_old_logs()
     store.fail_stale_running_demo_tasks()
     flow = FlowService(store=store, settings=cfg)
     store.fail_orphaned_demo_tasks(flow.boot_id)
 
-    @asynccontextmanager
-    async def lifespan(app):
-        from sarvam.client import shared_http_client
-        async def prune_daily():
-            while True:
-                await asyncio.sleep(86400)
-                await asyncio.to_thread(store.prune_old_logs)
-        cleanup = asyncio.create_task(prune_daily())
-        async with shared_http_client() as client:
-            app.state.http_client = client
-            try:
-                yield
-            finally:
-                cleanup.cancel()
-                await asyncio.gather(cleanup, return_exceptions=True)
-                await flow.drain_background()
-        (await asyncio.to_thread(store.close))
-
-    app = FastAPI(
-        title="Kalo",
-        lifespan=lifespan,
-        version="0.1.0",
-        docs_url=None if cfg.kalo_public else "/docs",
-        redoc_url=None if cfg.kalo_public else "/redoc",
-        openapi_url=None if cfg.kalo_public else "/openapi.json",
-    )
-    from request_limits import BodySizeLimit
-    app.add_middleware(BodySizeLimit, max_bytes=15 * 1024 * 1024)
+    app = FastAPI(title="Kalo", version="0.1.0")
     app.state.settings = cfg
     app.state.store = store
     app.state.flow = flow
 
     @app.middleware("http")
     async def kalo_uid_middleware(request: Request, call_next):
-        # Browsers set this header themselves. It stops other websites from posting forms and
-        # uploads here with a visitor's browser, which would use up that visitor's limits.
-        if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("sec-fetch-site") == "cross-site":
-            return _error("Requests from other websites are not allowed.", "cross_site", 403)
         raw_uid = (request.cookies.get(COOKIE_NAME) or "").strip().lower()
         needs_cookie = not bool(HEX_UID_RE.match(raw_uid))
         uid = uuid.uuid4().hex if needs_cookie else raw_uid
         request.state.user_id = uid
-        from sarvam.client import http_client_context
-        token = http_client_context.set(getattr(app.state, "http_client", None))
-        try:
-            response = await call_next(request)
-        finally:
-            http_client_context.reset(token)
+        response = await call_next(request)
         if needs_cookie:
             forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
             is_https = request.url.scheme == "https" or forwarded_proto == "https"
@@ -284,18 +232,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def _uid(request: Request) -> str:
         return str(request.state.user_id)
 
-    def _client_ip(request: Request) -> str:
-        """Hashed network address. X-Forwarded-For counts only when KALO_PROXY_HOPS says a proxy set it."""
-        address = request.client.host if request.client else "unknown"
-        hops = cfg.trusted_proxy_hops
-        if hops:
-            parts = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
-            if len(parts) >= hops:
-                address = parts[-hops]
-        return "ip:" + hashlib.sha256(address.encode("utf-8")).hexdigest()[:24]
-
-    async def _usage_hook(product: str, model: str, ms: int, ok: bool, detail: str) -> None:
-        await asyncio.to_thread(store.log_usage, product, model, ms, ok, detail)
+    def _usage_hook(product: str, model: str, ms: int, ok: bool, detail: str) -> None:
+        store.log_usage(product, model, ms, ok, detail)
 
     # ------------------------------------------------------------------
     # Static frontend
@@ -310,10 +248,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "<body><h1>Kalo API is running</h1></body></html>",
             status_code=200,
         )
-
-    @app.get("/favicon.ico", include_in_schema=False)
-    async def favicon() -> Response:
-        return FileResponse(WEB_DIR / "favicon.svg", media_type="image/svg+xml")
 
     @app.get("/static/{asset_path:path}")
     async def static_asset(asset_path: str) -> Response:
@@ -334,7 +268,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/health")
     async def health() -> dict[str, Any]:
         if cfg.runner == "demo":
-            runner_status = "ready" if cfg.has_sarvam_key or cfg.kalo_mock else "needs_api_key"
+            runner_status = "ready"
         else:
             runner_status = "ready" if cfg.has_mcp_token and bool(cfg.mcp_agent.strip()) else "not_connected"
         return {
@@ -347,62 +281,48 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "mock": cfg.kalo_mock,
         }
 
-    def _allow_translate(request: Request) -> Callable[[], Awaitable[bool]]:
-        """Checked once for each real Mayura call. Cached translations use no quota."""
-
-        async def _allow() -> bool:
-            if not cfg.kalo_public:
-                return True
-            limits = [
-                (_uid(request), PUBLIC_TRANSLATE_USER_LIMIT),
-                (_client_ip(request), PUBLIC_TRANSLATE_USER_LIMIT * PUBLIC_IP_LIMIT_FACTOR),
-            ]
-            return await asyncio.to_thread(store.reserve_rate_limit, "translate", limits, PUBLIC_TRANSLATE_TOTAL_LIMIT) is None
-
-        return _allow
+    def _allow_translate(user_id: str) -> bool:
+        if not cfg.kalo_public or flow.get_user_language(user_id) == "en-IN":
+            return True
+        if store.count_rate_limit_today(user_id, "translate") >= PUBLIC_TRANSLATE_USER_LIMIT:
+            return False
+        if store.count_rate_limit_today_total("translate") >= PUBLIC_TRANSLATE_TOTAL_LIMIT:
+            return False
+        store.record_rate_limit(user_id, "translate")
+        return True
 
     # ------------------------------------------------------------------
     # Tasks
     # ------------------------------------------------------------------
     @app.post("/tasks", status_code=201)
-    async def create_task(body: CreateTaskRequest, request: Request) -> Any:
+    async def create_task(body: CreateTaskRequest, request: Request) -> dict[str, Any]:
         uid = _uid(request)
-        if not body.text.strip():
-            raise FlowError("Task text cannot be empty.", "bad_request", 400)
-        if cfg.kalo_public and len(body.text.strip()) > 500:
-            raise FlowError("Task text must be 500 characters or fewer in public demo mode.", "bad_request", 400)
         task = await flow.create_task(
             uid,
             body.text,
             hours_left=body.hours_left,
             high_risk=body.high_risk,
-            client_ip=_client_ip(request),
         )
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
-
-    @app.get("/tasks")
-    async def list_tasks(request: Request, limit: int = 20) -> dict[str, Any]:
-        return {"tasks": (await asyncio.to_thread(flow.list_tasks, _uid(request), max(1, min(limit, 50))))}
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/dictate")
     async def dictate_task_route(
         request: Request,
         file: UploadFile = File(...),
         tz: str = Form(""),
-        tz_offset_minutes: int | None = Form(None, ge=-720, le=840),
+        tz_offset_minutes: int | None = Form(None),
     ) -> Response:
-        limited = await _check_public_limit(request, "dictate", PUBLIC_DICTATE_USER_LIMIT, PUBLIC_DICTATE_TOTAL_LIMIT)
+        limited = _check_public_limit(_uid(request), "dictate", PUBLIC_DICTATE_USER_LIMIT, PUBLIC_DICTATE_TOTAL_LIMIT)
         if limited is not None:
             return limited
-        from sarvam import dictate as sarvam_dictate
-
-        # Sarvam counts 10 MB as 10,000,000 bytes for Dictate, a little less than our upload limit.
-        data = await file.read(sarvam_dictate.MAX_AUDIO_BYTES + 1)
-        if len(data) > sarvam_dictate.MAX_AUDIO_BYTES:
+        data = await file.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
             return _error("Audio file exceeds the 10 MB limit.", "payload_too_large", 413)
         if not data:
             return _error("Audio file is empty.", "bad_request", 400)
         try:
+            from sarvam import dictate as sarvam_dictate
+
             res = await sarvam_dictate.dictate_task(
                 data,
                 file.filename or "task.webm",
@@ -457,25 +377,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def get_task(task_id: str, request: Request) -> dict[str, Any]:
         uid = _uid(request)
         task = await flow.poll_task(uid, task_id)
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/skill")
     async def select_skill(task_id: str, body: SelectSkillRequest, request: Request) -> dict[str, Any]:
         uid = _uid(request)
         task = await flow.select_skill(uid, task_id, body.skill)
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/rating")
     async def set_rating(task_id: str, body: SelfRatingRequest, request: Request) -> dict[str, Any]:
         uid = _uid(request)
         task = await flow.set_self_rating(uid, task_id, body.level)
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/answer")
-    async def submit_answer(task_id: str, body: AnswerRequest, request: Request) -> Any:
-        limited = await _check_public_limit(request, "answer", PUBLIC_ANSWER_USER_LIMIT, PUBLIC_ANSWER_TOTAL_LIMIT)
-        if limited is not None:
-            return limited
+    async def submit_answer(task_id: str, body: AnswerRequest, request: Request) -> dict[str, Any]:
         uid = _uid(request)
         task = await flow.submit_answer(
             uid,
@@ -487,55 +404,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             option_id=body.option_id,
             reason=body.reason,
         )
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/mode")
     async def set_mode(task_id: str, body: ModeRequest, request: Request) -> dict[str, Any]:
         uid = _uid(request)
-        task = (await asyncio.to_thread(flow.set_mode,
+        task = flow.set_mode(
             uid,
             task_id,
             body.mode,
             just_do_it=body.just_do_it,
             confirm_high_risk=body.confirm_high_risk,
-        ))
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
+        )
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/deadline")
     async def set_deadline(task_id: str, body: DeadlineRequest, request: Request) -> dict[str, Any]:
         uid = _uid(request)
-        task = (await asyncio.to_thread(flow.set_deadline, uid, task_id, body.hours_left))
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
-
-    @app.post("/tasks/{task_id}/cancel")
-    async def cancel_task(task_id: str, request: Request) -> dict[str, Any]:
-        uid = _uid(request)
-        task = await flow.cancel_task(uid, task_id)
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
+        task = flow.set_deadline(uid, task_id, body.hours_left)
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/approve")
     async def approve_task(task_id: str, body: ApproveRequest, request: Request) -> dict[str, Any]:
         uid = _uid(request)
         task = await flow.approve_task(uid, task_id, body.approved)
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/risk")
     async def set_risk(task_id: str, body: RiskRequest, request: Request) -> dict[str, Any]:
         uid = _uid(request)
         task = await flow.set_risk(uid, task_id, body.high_risk)
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/preview")
     async def preview_deadline(task_id: str, body: PreviewRequest, request: Request) -> dict[str, Any]:
         uid = _uid(request)
-        preview = (await asyncio.to_thread(flow.preview_deadline, uid, task_id, body.hours_left))
-        return await flow.localize_preview(uid, preview, allow_translate=_allow_translate(request))
+        preview = flow.preview_deadline(uid, task_id, body.hours_left)
+        return await flow.localize_preview(uid, preview, allow_translate=_allow_translate(uid))
 
     @app.post("/tasks/{task_id}/start")
     async def start_task(task_id: str, request: Request) -> dict[str, Any]:
         uid = _uid(request)
         task = await flow.start_task(uid, task_id)
-        return await flow.localize_task(uid, task, allow_translate=_allow_translate(request))
+        return await flow.localize_task(uid, task, allow_translate=_allow_translate(uid))
 
     # ------------------------------------------------------------------
     # Language preference (Mayura)
@@ -544,7 +455,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def get_language(request: Request) -> dict[str, Any]:
         from sarvam.translate import SUPPORTED_LANGUAGES
 
-        lang = (await asyncio.to_thread(flow.get_user_language, _uid(request)))
+        lang = flow.get_user_language(_uid(request))
         return {
             "language": lang,
             "label": SUPPORTED_LANGUAGES.get(lang, "English"),
@@ -553,50 +464,43 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/language")
     async def set_language(body: LanguageRequest, request: Request) -> dict[str, Any]:
-        return (await asyncio.to_thread(flow.set_user_language, _uid(request), body.language))
+        return flow.set_user_language(_uid(request), body.language)
 
     # ------------------------------------------------------------------
     # Skills & Profiles
     # ------------------------------------------------------------------
     @app.get("/skills")
     async def list_skills(request: Request) -> dict[str, Any]:
-        return (await asyncio.to_thread(flow.list_skills, _uid(request)))
+        return flow.list_skills(_uid(request))
 
     @app.patch("/skills/{skill}")
     async def update_skill(skill: str, body: KeepSkillRequest, request: Request) -> dict[str, Any]:
-        return (await asyncio.to_thread(flow.set_skill_keep, _uid(request), skill, body.keep))
+        return flow.set_skill_keep(_uid(request), skill, body.keep)
 
     @app.post("/profile")
     async def set_profile(body: ProfileRequest, request: Request) -> dict[str, Any]:
-        return (await asyncio.to_thread(flow.load_profile, _uid(request), body.id, confirm=body.confirm))
+        return flow.load_profile(_uid(request), body.id)
 
     @app.post("/profile/past-work/estimate")
-    async def estimate_past_work_route(body: PastWorkEstimateRequest, request: Request) -> Any:
-        limited = await _check_public_limit(request, "estimate", PUBLIC_ESTIMATE_USER_LIMIT, PUBLIC_ESTIMATE_TOTAL_LIMIT)
-        if limited is not None:
-            return limited
+    async def estimate_past_work_route(body: PastWorkEstimateRequest, request: Request) -> dict[str, Any]:
         return await flow.estimate_past_work(_uid(request), body.summary)
 
     @app.post("/profile/past-work/save")
     async def save_past_work_route(body: PastWorkSaveRequest, request: Request) -> dict[str, Any]:
-        return (await asyncio.to_thread(flow.save_past_work,
+        return flow.save_past_work(
             _uid(request),
             [{"skill": item.skill, "level": item.level} for item in body.estimates],
-        ))
+        )
 
-    async def _check_public_limit(request: Request, bucket: str, user_limit: int, total_limit: int) -> JSONResponse | None:
+    def _check_public_limit(user_id: str, bucket: str, user_limit: int, total_limit: int) -> JSONResponse | None:
         if not cfg.kalo_public:
             return None
-        limits = [
-            (_uid(request), user_limit),
-            (_client_ip(request), user_limit * PUBLIC_IP_LIMIT_FACTOR),
-        ]
-        blocked = await asyncio.to_thread(store.reserve_rate_limit, bucket, limits, total_limit)
-        if blocked is None:
-            return None
-        if blocked == "total":
+        if store.count_rate_limit_today(user_id, bucket) >= user_limit:
+            return _error(f"Daily demo limit reached for {bucket}.", "rate_limited", 429)
+        if store.count_rate_limit_today_total(bucket) >= total_limit:
             return _error(f"Overall daily demo limit reached for {bucket}.", "rate_limited", 429)
-        return _error(f"Daily demo limit reached for {bucket}.", "rate_limited", 429)
+        store.record_rate_limit(user_id, bucket)
+        return None
 
     # ------------------------------------------------------------------
     # Speech & Documents
@@ -607,7 +511,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         file: UploadFile = File(...),
         mode: str = Form("transcribe"),
     ) -> Response:
-        limited = await _check_public_limit(request, "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
+        limited = _check_public_limit(_uid(request), "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
         if limited is not None:
             return limited
         data = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -649,7 +553,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/speech/speak")
     async def speech_speak(body: SpeakRequest, request: Request) -> Response:
-        limited = await _check_public_limit(request, "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
+        limited = _check_public_limit(_uid(request), "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
         if limited is not None:
             return limited
         text = (body.text or "").strip()
@@ -681,7 +585,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         file: UploadFile = File(...),
         language: str = Form("en-IN"),
     ) -> Response:
-        limited = await _check_public_limit(request, "docs", PUBLIC_DOCS_USER_LIMIT, PUBLIC_DOCS_TOTAL_LIMIT)
+        limited = _check_public_limit(_uid(request), "docs", PUBLIC_DOCS_USER_LIMIT, PUBLIC_DOCS_TOTAL_LIMIT)
         if limited is not None:
             return limited
         data = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -755,7 +659,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/dictation/transcribe")
     async def dictation_transcribe(body: DictationRequest, request: Request) -> Response:
-        limited = await _check_public_limit(request, "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
+        limited = _check_public_limit(_uid(request), "speech", PUBLIC_SPEECH_USER_LIMIT, PUBLIC_SPEECH_TOTAL_LIMIT)
         if limited is not None:
             return limited
         if not (cfg.has_sarvam_key or cfg.kalo_mock):
@@ -763,10 +667,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=412,
                 content={"error": "Add SARVAM_API_KEY in kalo/.env to dictate with Sarvam Saaras"},
             )
-        try:
-            audio_bytes = _decode_base64_audio(body.audio)
-        except AudioTooLargeError:
-            return JSONResponse(status_code=413, content={"error": "That recording was too long"})
+        audio_bytes = _decode_base64_audio(body.audio)
         if audio_bytes is None:
             return JSONResponse(status_code=400, content={"error": "The recording could not be read"})
         if len(audio_bytes) > MAX_UPLOAD_BYTES:

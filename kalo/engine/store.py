@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import uuid
-import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -94,8 +92,6 @@ CREATE INDEX IF NOT EXISTS idx_evidence_user_skill ON evidence (user_id, skill, 
 CREATE INDEX IF NOT EXISTS idx_tasks_user_created ON tasks (user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_decisions_task ON decisions (task_id);
 CREATE INDEX IF NOT EXISTS idx_rate_limits_lookup ON rate_limits (bucket, user_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_rate_limits_bucket_created ON rate_limits (bucket, created_at);
-CREATE INDEX IF NOT EXISTS idx_usage_created ON usage (created_at);
 """
 
 EXTRA_TASK_COLUMNS: dict[str, str] = {
@@ -115,14 +111,7 @@ EXTRA_TASK_COLUMNS: dict[str, str] = {
     "checklist": "TEXT",
     "approval_status": "TEXT",
     "boot_id": "TEXT",
-    "deadline_set_at": "TEXT",
-    "risk_unknown": "INTEGER DEFAULT 0",
 }
-
-# States where the deadline is still counting down.
-COUNTDOWN_STATES = {"new", "needs_skill", "needs_level", "decided", "collecting", "ready", "failed"}
-
-SAMPLE_NOTE = "sample_profile"
 
 JSON_TASK_FIELDS = {
     "top_skills",
@@ -141,7 +130,6 @@ BOOL_TASK_FIELDS = {
     "skipped_question",
     "answered_question",
     "just_do_it",
-    "risk_unknown",
 }
 
 UPDATABLE_TASK_COLUMNS = {
@@ -203,21 +191,6 @@ def backdated_iso(age_days: float, now: datetime | None = None) -> str:
     return format_utc(base - timedelta(days=age_days))
 
 
-def remaining_hours(
-    hours_left: float | None,
-    set_at: str | None,
-    *,
-    now: datetime | None = None,
-) -> float | None:
-    """Hours left now, given the hours that were left when the deadline was set."""
-    if hours_left is None or not set_at:
-        return hours_left
-    elapsed = ((now or utc_now()) - parse_utc(set_at)).total_seconds()
-    if elapsed < 60:
-        return hours_left
-    return max(0.0, round(float(hours_left) - elapsed / 3600.0, 2))
-
-
 def _serialize_field(key: str, value: Any) -> Any:
     if key in JSON_TASK_FIELDS:
         if value is None:
@@ -245,28 +218,7 @@ def _deserialize_task(row: sqlite3.Row) -> dict[str, Any]:
         data["hints_used"] = 0
     if data.get("design_text") is None:
         data["design_text"] = ""
-    if data.get("state") in COUNTDOWN_STATES:
-        data["hours_left"] = remaining_hours(
-            data.get("hours_left"),
-            data.get("deadline_set_at") or data.get("created_at"),
-        )
     return data
-
-
-class _MemoryConnectionLease:
-    def __init__(self, connection, lock):
-        self.connection = connection
-        self.lock = lock
-
-    def __getattr__(self, name):
-        return getattr(self.connection, name)
-
-    def close(self):
-        try:
-            self.connection.close()
-        finally:
-            self.lock.release()
-
 
 
 class Store:
@@ -274,41 +226,23 @@ class Store:
 
     def __init__(self, db_path: str | Path) -> None:
         self.db_path = str(db_path)
-        self._connection_path = self.db_path
-        self._memory_lock = threading.RLock()
-        self._memory_anchor = None
+        self._mem_uri: str | None = None
+        self._mem_anchor: sqlite3.Connection | None = None
         if self.db_path == ":memory:":
-            self._connection_path = f"file:kalo_{uuid.uuid4().hex}?mode=memory&cache=shared"
-            self._memory_anchor = sqlite3.connect(self._connection_path, uri=True, check_same_thread=False)
+            self._mem_uri = f"file:kalo_mem_{uuid.uuid4().hex}?mode=memory&cache=shared"
+            self._mem_anchor = sqlite3.connect(self._mem_uri, uri=True, timeout=10.0, check_same_thread=False)
         self.init_db()
 
-
-    def _connect(self) -> sqlite3.Connection | _MemoryConnectionLease:
-        if self.db_path == ":memory:" and self._memory_anchor is None:
-            raise RuntimeError("The in-memory store is closed")
-        memory = self._memory_anchor is not None
-        if memory:
-            self._memory_lock.acquire()
-        conn = None
-        try:
-            conn = sqlite3.connect(self._connection_path, uri=memory, timeout=10.0, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA busy_timeout=5000;")
-            conn.execute("PRAGMA foreign_keys=ON;")
-            return _MemoryConnectionLease(conn, self._memory_lock) if memory else conn
-        except Exception:
-            if conn is not None:
-                conn.close()
-            if memory:
-                self._memory_lock.release()
-            raise
-
-
-    def close(self) -> None:
-        if self._memory_anchor is not None:
-            self._memory_anchor.close()
-            self._memory_anchor = None
-
+    def _connect(self) -> sqlite3.Connection:
+        if self._mem_uri is not None:
+            conn = sqlite3.connect(self._mem_uri, uri=True, timeout=10.0, check_same_thread=False)
+        else:
+            conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        return conn
 
     def init_db(self) -> None:
         path = Path(self.db_path)
@@ -316,8 +250,6 @@ class Store:
             path.parent.mkdir(parents=True, exist_ok=True)
         conn = self._connect()
         try:
-            if self._memory_anchor is None:
-                conn.execute("PRAGMA journal_mode=WAL;")  # stored in the file, so once is enough
             conn.executescript(BASE_SCHEMA)
             existing = {
                 row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
@@ -351,8 +283,6 @@ class Store:
         row.setdefault("answered_question", False)
         row.setdefault("just_do_it", False)
         row.setdefault("design_text", "")
-        row.setdefault("risk_unknown", False)
-        row.setdefault("deadline_set_at", row["created_at"])
 
         columns = [
             "id", "user_id", "text", "state", "skill", "tag_probability",
@@ -388,31 +318,17 @@ class Store:
         finally:
             conn.close()
 
-    def update_task(
-        self,
-        user_id: str,
-        task_id: str,
-        fields: dict[str, Any],
-        *,
-        expected_state: str | None = None,
-    ) -> dict[str, Any] | None:
-        """Update a task. With expected_state, change nothing (and return None) if it has moved on."""
+    def update_task(self, user_id: str, task_id: str, fields: dict[str, Any]) -> dict[str, Any] | None:
         updates = {k: v for k, v in fields.items() if k in UPDATABLE_TASK_COLUMNS}
         updates["updated_at"] = format_utc()
-        if "hours_left" in updates:
-            updates["deadline_set_at"] = updates["updated_at"]
         set_clause = ", ".join(f"{col} = ?" for col in updates)
         params = [_serialize_field(col, val) for col, val in updates.items()]
         params.extend([task_id, user_id])
-        state_clause = ""
-        if expected_state is not None:
-            state_clause = " AND state = ?"
-            params.append(expected_state)
 
         conn = self._connect()
         try:
             cur = conn.execute(
-                f"UPDATE tasks SET {set_clause} WHERE id = ? AND user_id = ?{state_clause}",
+                f"UPDATE tasks SET {set_clause} WHERE id = ? AND user_id = ?",
                 params,
             )
             conn.commit()
@@ -433,7 +349,7 @@ class Store:
         conn = self._connect()
         try:
             cur = conn.execute(
-                f"UPDATE tasks SET state = 'running', error = NULL, runner_ref = NULL, runner_status = NULL, updated_at = ? "
+                f"UPDATE tasks SET state = 'running', error = NULL, updated_at = ? "
                 f"WHERE id = ? AND user_id = ? AND state IN ({placeholders})",
                 [now_iso, task_id, user_id, *allowed_states],
             )
@@ -526,36 +442,6 @@ class Store:
                 (task_id, user_id),
             ).fetchone()
             return _deserialize_task(row) if row is not None else None
-        finally:
-            conn.close()
-
-    def fail_unconfirmed_mcp_tasks(
-        self,
-        max_age_seconds: int = 180,
-        *,
-        task_id: str | None = None,
-    ) -> int:
-        """Release MCP tasks that never received a quest id, e.g. after a restart mid-start."""
-        now = utc_now()
-        params: list[Any] = [
-            "The agent never confirmed this task. Check your agent for it, then click Retry.",
-            format_utc(now),
-            format_utc(now - timedelta(seconds=max_age_seconds)),
-        ]
-        task_clause = ""
-        if task_id is not None:
-            task_clause = " AND id = ?"
-            params.append(task_id)
-        conn = self._connect()
-        try:
-            cur = conn.execute(
-                "UPDATE tasks SET state = 'failed', error = ?, updated_at = ? "
-                "WHERE state = 'running' AND runner = 'mcp' AND runner_ref IS NULL AND updated_at < ?"
-                + task_clause,
-                params,
-            )
-            conn.commit()
-            return cur.rowcount
         finally:
             conn.close()
 
@@ -711,27 +597,6 @@ class Store:
         finally:
             conn.close()
 
-    def add_self_rating_once(self, user_id: str, skill: str, result: float,
-                             task_id: str, level: int) -> bool:
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            existing = conn.execute(
-                "SELECT 1 FROM evidence WHERE user_id = ? AND skill = ? AND kind = 'self_rating' LIMIT 1",
-                (user_id, skill),
-            ).fetchone()
-            if existing:
-                return False
-            conn.execute(
-                "INSERT INTO evidence (user_id, skill, kind, result, hints, task_id, note, created_at) VALUES (?, ?, 'self_rating', ?, 0, ?, ?, ?)",
-                (user_id, skill, result, task_id, f"level_{level}", format_utc()),
-            )
-            conn.commit()
-            return True
-        finally:
-            conn.close()
-
-
     def has_self_rating(self, user_id: str, skill: str) -> bool:
         conn = self._connect()
         try:
@@ -748,7 +613,7 @@ class Store:
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT kind, result, hints, task_id, note, created_at FROM evidence "
+                "SELECT kind, result, hints, task_id, created_at FROM evidence "
                 "WHERE user_id = ? AND skill = ? ORDER BY created_at ASC, id ASC",
                 (user_id, skill),
             ).fetchall()
@@ -765,7 +630,6 @@ class Store:
                     age_days=age_days,
                     hints=int(row["hints"] or 0),
                     task_id=row["task_id"],
-                    practice=row["note"] != "level_check",
                 )
             )
         return items
@@ -777,86 +641,6 @@ class Store:
             metrics["days_since"] = round(float(metrics["days_since"]), 1)
         metrics["has_evidence"] = any(e.kind != "ai_wrote" for e in ev)
         return metrics
-
-    def list_tasks(self, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
-        conn = self._connect()
-        try:
-            rows = conn.execute(
-                "SELECT id, text, state, mode, skill, created_at, updated_at FROM tasks "
-                "WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                (user_id, limit),
-            ).fetchall()
-            return [dict(row) for row in rows]
-        finally:
-            conn.close()
-
-    def prune_old_logs(self, *, rate_limit_days: int = 2, usage_days: int = 30) -> None:
-        """Forget old limit counters (including hashed network addresses) and old usage rows."""
-        conn = self._connect()
-        try:
-            conn.execute(
-                "DELETE FROM rate_limits WHERE created_at < ?",
-                (format_utc(utc_now() - timedelta(days=rate_limit_days)),),
-            )
-            conn.execute(
-                "DELETE FROM usage WHERE created_at < ?",
-                (format_utc(utc_now() - timedelta(days=usage_days)),),
-            )
-            conn.commit()
-        finally:
-            conn.close()
-
-    def has_real_evidence(self, user_id: str) -> bool:
-        """True when the user has skill history of their own, not only sample profile data."""
-        conn = self._connect()
-        try:
-            row = conn.execute(
-                "SELECT 1 FROM evidence WHERE user_id = ? AND COALESCE(note, '') != ? LIMIT 1",
-                (user_id, SAMPLE_NOTE),
-            ).fetchone()
-            return row is not None
-        finally:
-            conn.close()
-
-    def reserve_rate_limit(
-        self,
-        bucket: str,
-        limits: list[tuple[str, int]],
-        total_limit: int,
-    ) -> str | None:
-        """Atomically check and use one slot. Returns None if allowed, else "total" or the blocked id.
-
-        The first entry in `limits` is the user. Others (such as the network address) are
-        counted under their own id and left out of the overall total.
-        """
-        start = utc_day_start_iso()
-        conn = self._connect()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            for owner, limit in limits:
-                used = conn.execute(
-                    "SELECT COUNT(*) FROM rate_limits WHERE user_id = ? AND bucket = ? AND created_at >= ?",
-                    (owner, bucket, start),
-                ).fetchone()[0]
-                if used >= limit:
-                    conn.rollback()
-                    return owner
-            total = conn.execute(
-                "SELECT COUNT(*) FROM rate_limits WHERE bucket = ? AND created_at >= ? AND user_id NOT LIKE 'ip:%'",
-                (bucket, start),
-            ).fetchone()[0]
-            if total >= total_limit:
-                conn.rollback()
-                return "total"
-            now_iso = format_utc()
-            conn.executemany(
-                "INSERT INTO rate_limits (user_id, bucket, created_at) VALUES (?, ?, ?)",
-                [(owner, bucket, now_iso) for owner, _limit in limits],
-            )
-            conn.commit()
-            return None
-        finally:
-            conn.close()
 
     def record_rate_limit(self, user_id: str, bucket: str) -> None:
         conn = self._connect()
@@ -935,7 +719,7 @@ class Store:
                         float(item["result"]),
                         int(item.get("hints", 0)),
                         item.get("task_id"),
-                        item.get("note", SAMPLE_NOTE),
+                        item.get("note", "sample_profile"),
                         created_at,
                     ),
                 )

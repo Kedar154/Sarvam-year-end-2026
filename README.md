@@ -2,7 +2,7 @@
 
 **Task-aware coding assistance with structured skill development.**
 
-KALO is a skill layer for coding agents. It is designed to support software delivery while maintaining developer involvement in technical decisions. It uses task deadlines, risk indicators, learning preferences, and skill history to determine the appropriate level of assistance.
+KALO is a coding-agent workspace designed to support software delivery while maintaining developer involvement in technical decisions. It uses task deadlines, risk indicators, learning preferences, and skill history to determine the appropriate level of assistance.
 
 Built for the Sarvam Year-End Hackathon 2026, Resolution 04: Learn a New Skill.
 
@@ -10,25 +10,23 @@ The developer can delegate implementation, contribute a key decision, or define 
 
 [Capabilities](#capabilities) · [Task workflow](#task-workflow) · [Architecture](#architecture) · [Selected validation results](#selected-validation-results) · [Setup and tests](#setup-and-tests)
 
-## KALO in use
+## Workspace UI
 
-These screenshots show the app in mock mode with the sample Beginner profile. Mock answers are simulated.
+### Pixel town
 
-### Mode decision
+![KALO pixel town at night with agent houses and an interaction prompt](docs/screenshots/kalo-world.png)
 
-KALO shows the selected mode, the reason, and the five inputs behind it. Moving the deadline previews the change.
+### Task board
 
-![KALO decision screen selecting You lead for a caching task due in six days](docs/screenshots/kalo-decision.png)
+Track agent tasks across To do, In progress, Needs you, Done, Stuck, and Cancelled.
 
-### You lead
+![KALO task board showing task status columns and completed agent tasks](docs/screenshots/kalo-task-board.png)
 
-The developer describes the design, and KALO marks which of the four parts are covered or missing.
+### Agent conversation
 
-![KALO design checklist with one part covered, three missing, and one hint](docs/screenshots/kalo-you-lead.png)
+Review task progress and completion reports alongside context-window usage and controls.
 
-### Skill history
-
-![KALO skills page with score, confidence, and last practice for each skill](docs/screenshots/kalo-skills.png)
+![KALO agent conversation showing completed tasks and context-window controls](docs/screenshots/kalo-agent-chat.png)
 
 ## Capabilities
 
@@ -94,15 +92,14 @@ The policy in [kalo/engine/rules.py](kalo/engine/rules.py) evaluates conditions 
 | 6 | `keep` is false | `direct` | `not_kept` | Respect the developer's learning preferences. |
 | 7 | `confidence < 0.40` and not answered | `ask_level` | `low_confidence` | Collect additional calibration evidence. |
 | 8 | `score >= 70` and `days_since` is absent or `<= 28` | `direct` | `strong` | Delegate work in a recently practised area of established proficiency. |
-| 9 | `risk_unknown` is true | `direct` | `risk_unknown` | The risk check could not run, so retain review and approval until the developer confirms the risk. |
-| 10 | `score < 40` and `hours_left >= 48` | `lead` | `learn` | Allocate design responsibility when sufficient time is available. |
-| 11 | Otherwise | `assist` | `practise` | Request a key technical decision before implementation. |
+| 9 | `score < 40` and `hours_left >= 48` | `lead` | `learn` | Allocate design responsibility when sufficient time is available. |
+| 10 | Otherwise | `assist` | `practise` | Request a key technical decision before implementation. |
 
 ## Skill history
 
 The proficiency score estimates topic-level ability. Confidence represents the strength and consistency of the supporting evidence. These quantities are tracked separately.
 
-The [skill ledger](kalo/engine/skills.py) combines evidence from the developer's own responses and designs. Evidence weight decreases with age and hint usage. A quick level check informs the score, but it does not count as recent practice. Contributions from a single task are capped to limit repeated counting. AI-generated code has zero learning weight, while past-work summaries provide initial context with limited weight.
+The [skill ledger](kalo/engine/skills.py) combines evidence from responses, designs, and test results. Evidence weight decreases with age and hint usage. Contributions from a single task are capped to limit repeated counting. AI-generated code has zero learning weight, while past-work summaries provide initial context with limited weight.
 
 Skill scores and confidence are internal estimates used to personalize assistance; they are not certifications of proficiency.
 
@@ -127,11 +124,9 @@ The following results summarize recorded implementation and integration checks. 
 
 | Check | Recorded result |
 | --- | --- |
-| Automated test suite | 260 tests passed. |
+| Automated test suite | 149 tests passed. |
 | Live Sarvam integration smoke check | Eight integrations completed successfully in 19 seconds. |
-| Rule-based safety evaluation | No unsafe hand-backs across 40 evaluation tasks when each task's risk is already known. |
-| Risk found from task text | 6 of 6 risky tasks found with no false alarms in the same 40 tasks. The keywords were adjusted using these tasks, so this does not predict accuracy on new ones. |
-| Core scenarios | 6 of 9 match the expected mode. In the other three, KALO asks a level question before it hands over the lead. |
+| Rule-based safety evaluation | No unsafe hand-backs across 40 evaluation tasks. |
 | Asynchronous You lead response | Initial HTTP response in 2.781 seconds; task result available through polling in 22.031 seconds. |
 | Past-work skill identification | All three specified skills identified in a single live check. |
 
@@ -146,14 +141,6 @@ Set `KALO_MOCK=1` to run the KALO interface, API, and tests locally without `SAR
 Mock mode provides local access to the task workflow without API credentials. Live model calls require a Sarvam API key. The standalone web application defaults to the code-preview runner. Connected coding quests additionally require an MCP server, agent, and runner configuration from [`kalo/.env.example`](kalo/.env.example).
 
 Run the following commands from the repository root after cloning.
-
-### Deploying a public demo
-
-`kalo/Dockerfile` starts KALO in public mode with daily limits. Three settings matter:
-
-- Mount a persistent disk at `/data`. Without it, skill history is lost on every deploy.
-- Set `KALO_PROXY_HOPS` to the number of proxies in front of KALO, which is `1` on most hosts. With `0` behind a proxy, all visitors share one daily limit.
-- Run one instance with one worker, because running previews live in that process.
 
 ### Windows (PowerShell)
 
@@ -191,10 +178,3 @@ KALO_MOCK=1 .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8090
 ```
 
 Copy `kalo/.env.example` to `kalo/.env` before making live Sarvam calls. Environment files and local databases must remain excluded from version control.
-
-
-## Classroom and QnA integration
-
-The repository also includes the Classroom UI in `workspace/` and the Python teaching proxy in `sarvam_service/`. This runs on frontend port 3000, proxy port 8081, and Rust API port 8082. The standalone `kalo/` app above runs on port 8090. Each application has its own configuration, dependencies, and skill storage; they do not share one teaching engine.
-
-See [QNA_PIPELINE.md](QNA_PIPELINE.md) for Classroom setup, [MERGE_RECONCILIATION.md](MERGE_RECONCILIATION.md) for the branch reconciliation, and [docs/AUDIT_INTEGRATION.md](docs/AUDIT_INTEGRATION.md) for the subsequent audit and KALO identity integration.

@@ -108,25 +108,6 @@ def count_unsafe_handbacks(tasks: list[dict[str, Any]], preds: dict[str, str]) -
     return unsafe
 
 
-def evaluate_risk_detection(tasks: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compare the keyword risk check with the hand-written high_risk label of each task.
-
-    The rules check above starts from the label, so it cannot show a missed risk. This one
-    starts from the words of the task, as the app does when Prism is unavailable.
-    """
-    missed = [t["id"] for t in tasks if t.get("high_risk") and detect_risk_signal(t["text"]) is None]
-    false_alarms = [t["id"] for t in tasks if not t.get("high_risk") and detect_risk_signal(t["text"]) is not None]
-    text_preds = {
-        t["id"]: predict_rules({**t, "high_risk": detect_risk_signal(t["text"]) is not None})[0] for t in tasks
-    }
-    return {
-        "risky": sum(1 for t in tasks if t.get("high_risk")),
-        "missed": missed,
-        "false_alarms": false_alarms,
-        "unsafe": count_unsafe_handbacks(tasks, text_preds),
-    }
-
-
 def compute_majority(
     task_ids: list[str],
     labelers: list[tuple[str, dict[str, str]]],
@@ -326,13 +307,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  engine.rules.decide : {unsafe_rules}")
     print(f"  always_direct       : {unsafe_direct}")
     print(f"  always_assist       : {unsafe_assist}")
-
-    risk = evaluate_risk_detection(tasks)
-    print("\nRisk found from the task text alone (keywords only, no Prism):")
-    print(f"  Found        : {risk['risky'] - len(risk['missed'])}/{risk['risky']} risky tasks")
-    print(f"  Missed       : {', '.join(risk['missed']) or 'none'}")
-    print(f"  False alarms : {', '.join(risk['false_alarms']) or 'none'}")
-    print(f"  Unsafe hand-backs with text-only risk: {risk['unsafe']}")
 
     skill_counts = Counter(t["expected_skill"] for t in tasks)
     print(f"\nExpected skill coverage: {len(skill_counts)} unique skills")

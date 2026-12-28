@@ -138,8 +138,6 @@ def parse_tag_and_risk(data: dict[str, Any]) -> TagRiskResult:
 
     skill_answer = answers.get("skill")
     normalized_probs: dict[str, float] = {}
-    valid_probs: dict[str, float] = {}
-    total = 0.0
     choice: str | None = None
 
     if isinstance(skill_answer, dict):
@@ -148,6 +146,7 @@ def parse_tag_and_risk(data: dict[str, Any]) -> TagRiskResult:
             choice = raw_choice
         raw_probs = skill_answer.get("probabilities")
         if isinstance(raw_probs, dict):
+            valid_probs: dict[str, float] = {}
             for k, v in raw_probs.items():
                 if k in SKILL_CRITERIA:
                     p = _as_prob(v)
@@ -168,11 +167,7 @@ def parse_tag_and_risk(data: dict[str, Any]) -> TagRiskResult:
         tag_probability = 0.0
     else:
         skill = choice
-        tag_probability = normalized_probs.get(choice, 0.0)
-        if total < 0.5:
-            # Most of the answer is missing. Scaling it up would turn a weak guess into a sure one.
-            tag_probability = min(tag_probability, valid_probs.get(choice, 0.0))
-        tag_probability = round(tag_probability, 4)
+        tag_probability = round(normalized_probs.get(choice, 0.0), 4)
 
     harm_probability: float | None = None
     harm_answer = answers.get("harm")
