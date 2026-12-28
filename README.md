@@ -77,22 +77,22 @@ Most tools force an unfair choice: **autopilot agents** that quietly erode your 
 
 Before any agent writes a line of code, fixed rules inspect **5 signals** — **skill needed**, **your level**, **recency**, **risk**, and **deadline** — and pick one of **3 modes**:
 
-<table>
+<table width="100%">
   <tr>
     <td width="33%" valign="top" align="left">
       <p align="center">
         <img alt="Direct Mode" src="https://img.shields.io/badge/MODE_1-DIRECT-b8405e?style=for-the-badge&labelColor=1b171f" />
       </p>
-      <h4 align="center">Payment bug · Due in 2 hours</h4>
-      <p><b>Signals:</b> Tight deadline + expensive mistake. No time for a lesson.</p>
-      <p><b>What happens:</b> Your agent fixes it immediately in an isolated copy of your repo. You review and approve.</p>
+      <h4 align="center">Payment bug · Due in 2h</h4>
+      <p><b>Signals:</b> Tight deadline + costly mistake.</p>
+      <p><b>What happens:</b> No time for a lesson. Your agent fixes it immediately in an isolated copy of your repo, and you review and approve.</p>
     </td>
     <td width="33%" valign="top" align="left">
       <p align="center">
         <img alt="Assist Mode" src="https://img.shields.io/badge/MODE_2-ASSIST-e5a93c?style=for-the-badge&labelColor=1b171f" />
       </p>
-      <h4 align="center">Orders API pagination · Due in 3 days</h4>
-      <p><b>Signals:</b> Low risk + you already know some of this (or are slightly rusty).</p>
+      <h4 align="center">Orders API · Due in 3d</h4>
+      <p><b>Signals:</b> Low risk + partial skill (or rusty).</p>
       <p><b>What happens:</b> Kalo walks you through the <b>key design decisions</b>, and your agent builds cleanly around your choices.</p>
     </td>
     <td width="33%" valign="top" align="left">
@@ -100,8 +100,8 @@ Before any agent writes a line of code, fixed rules inspect **5 signals** — **
         <img alt="You Lead Mode" src="https://img.shields.io/badge/MODE_3-YOU_LEAD-1e7e78?style=for-the-badge&labelColor=1b171f" />
       </p>
       <h4 align="center">Caching · Due next week</h4>
-      <p><b>Signals:</b> Low risk + new to you + comfortable slack to learn.</p>
-      <p><b>What happens:</b> Kalo opens <b>Classroom</b>. You design it by typing, speaking, or sketching; the agent builds <i>your</i> design, and explaining it grows your skill bar.</p>
+      <p><b>Signals:</b> Low risk + new skill + slack to learn.</p>
+      <p><b>What happens:</b> Kalo opens <b>Classroom</b>. You design by typing, speaking, or sketching; the agent builds <i>your</i> plan and grows your skill bar.</p>
     </td>
   </tr>
 </table>
