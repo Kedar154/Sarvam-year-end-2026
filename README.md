@@ -4,34 +4,22 @@
 
 <br />
 
-<a href="https://www.youtube.com/watch?v=zZN5kBWGkuk">
-  <img src="https://readme-typing-svg.demolab.com?font=Inter&weight=700&size=20&duration=3200&pause=1200&color=167972&center=true&vCenter=true&width=820&height=46&lines=AI+writes+the+code.+How+much+do+you+still+understand%3F;Due+in+2h+%E2%86%92+Direct.+3+days+%E2%86%92+Assist.+Next+week+%E2%86%92+You+lead.;Coding+agents+%2B+an+adaptive+Classroom+built+right+in.;8+Sarvam+AI+products+%C2%B7+English+%2B+10+Indian+languages." alt="Kalo tagline animation" />
-</a>
-
-<br /><br />
+<a href="https://www.youtube.com/watch?v=zZN5kBWGkuk"><img src="https://readme-typing-svg.demolab.com?font=Inter&weight=700&size=20&duration=3200&pause=1200&color=167972&center=true&vCenter=true&width=820&height=42&lines=AI+writes+the+code.+How+much+do+you+still+understand%3F;Due+in+2h+%E2%86%92+Direct.+3+days+%E2%86%92+Assist.+Next+week+%E2%86%92+You+lead.;Coding+agents+%2B+an+adaptive+Classroom+built+right+in.;8+Sarvam+AI+products+%C2%B7+11+supported+languages." alt="Kalo tagline animation" /></a>
 
 <p>
-  <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk">
-    <img alt="Watch 2:12 Demo Video" src="https://img.shields.io/badge/WATCH_DEMO_VIDEO-2%3A12_on_YouTube-e5a93c?style=for-the-badge&labelColor=1b171f&logo=youtube&logoColor=f5ebd6" />
-  </a>
-  <a href="#try-kalo-in-one-minute">
-    <img alt="Try in 1 Minute" src="https://img.shields.io/badge/TRY_IT_NOW-1_Minute_Local_Demo-1e7e78?style=for-the-badge&labelColor=1b171f" />
-  </a>
-  <a href="#powered-by-sarvam-ai">
-    <img alt="Sarvam Year-End Hackathon Resolution 04" src="https://img.shields.io/badge/SARVAM_HACKATHON-Resolution_04_%C2%B7_Learn_a_New_Skill-2d2436?style=for-the-badge&labelColor=1b171f" />
-  </a>
+  <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk"><img alt="Watch 2:12 Demo Video" src="https://img.shields.io/badge/WATCH_DEMO-2%3A12_Video-e5a93c?style=for-the-badge&labelColor=1b171f&logo=youtube&logoColor=f5ebd6" /></a>&nbsp;
+  <a href="#try-kalo-in-one-minute"><img alt="Try in 1 Minute" src="https://img.shields.io/badge/TRY_LOCALLY-1_Min_Demo-1e7e78?style=for-the-badge&labelColor=1b171f" /></a>&nbsp;
+  <a href="#powered-by-sarvam-ai"><img alt="Sarvam Hackathon Resolution 04" src="https://img.shields.io/badge/HACKATHON-Resolution_04-2d2436?style=for-the-badge&labelColor=1b171f" /></a>
 </p>
 
 <p>
-  <img alt="8 Sarvam AI Products" src="https://img.shields.io/badge/Sarvam_AI-8_Products-1e7e78?style=flat-square&labelColor=1b171f" />
-  <img alt="11 Languages" src="https://img.shields.io/badge/Languages-English_%2B_10_Indian-e5a93c?style=flat-square&labelColor=1b171f" />
-  <img alt="Teaching Service Tests" src="https://img.shields.io/badge/teaching_service_tests-95_passing-2e7d5b?style=flat-square" />
-  <img alt="Safety Eval" src="https://img.shields.io/badge/unsafe_hand--backs_(40_tasks)-0-2e7d5b?style=flat-square" />
-  <img alt="Live Sarvam Smoke" src="https://img.shields.io/badge/live_Sarvam_smoke-8%2F8_OK-1e7e78?style=flat-square" />
-  <img alt="Zero-Key Mock Mode" src="https://img.shields.io/badge/mock_mode-zero_key_ready-2d2436?style=flat-square" />
+  <img alt="8 Sarvam AI Products" src="https://img.shields.io/badge/Sarvam_AI-8_Products-1e7e78?style=flat-square&labelColor=1b171f" />&nbsp;
+  <img alt="11 Languages" src="https://img.shields.io/badge/Languages-11-e5a93c?style=flat-square&labelColor=1b171f" />&nbsp;
+  <img alt="95 Tests Passing" src="https://img.shields.io/badge/tests-95_passing-2e7d5b?style=flat-square" />&nbsp;
+  <img alt="0 Unsafe Hand-Backs" src="https://img.shields.io/badge/unsafe_hand--backs-0-2e7d5b?style=flat-square" />&nbsp;
+  <img alt="8/8 Live Smoke" src="https://img.shields.io/badge/live_smoke-8%2F8_OK-1e7e78?style=flat-square" />&nbsp;
+  <img alt="Zero-Key Mock Mode" src="https://img.shields.io/badge/mock_mode-zero_key-2d2436?style=flat-square" />
 </p>
-
-<br />
 
 <p>
   <a href="#watch-the-212-walkthrough"><b>Demo video</b></a> &nbsp;·&nbsp;
@@ -214,7 +202,7 @@ You don't need an API key to feel the core "aha!" moment. Start the standalone w
 2. **Type or speak a normal task:** `"Add a cache to the product list endpoint"`.
 3. **Set the deadline to `1 hour`** → Kalo picks **Direct** (*"It's due in 1 hour, so I'll do it"*).
 4. **Slide the deadline to `6 days`** → On the exact same task, Kalo flips live to **You lead** so you design it first.
-5. **Switch languages or use your voice** — pick English or any of 10 Indian languages, record a spoken answer (editable before sending), or upload a whiteboard sketch photo, then open **My skills** to watch your score and confidence update.
+5. **Switch languages or use your voice** — pick any of the 11 supported languages, record a spoken answer (editable before sending), or upload a whiteboard sketch photo, then open **My skills** to watch your score and confidence update.
 
 ### Built-in Everyday Capabilities
 
@@ -232,7 +220,7 @@ You don't need an API key to feel the core "aha!" moment. Start the standalone w
   <tr>
     <td width="50%" valign="top">
       <b>🌏 Coach in 11 Languages</b><br />
-      Questions, options, hints, and reasons in English + 10 Indian languages (Hindi, Bengali, Gujarati, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, Telugu) with optional AI-labelled voice readout.
+      Questions, options, hints, and reasons in 11 languages (English, Hindi, Bengali, Gujarati, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, and Telugu) with optional AI-labelled voice readout.
     </td>
     <td width="50%" valign="top">
       <b>📊 Honest Skill &amp; Confidence Tracking</b><br />
@@ -310,19 +298,31 @@ Eight Sarvam AI products run through Kalo — each handling one clear job:
 | **Saaras v4** (`/speech-to-text`) | Transcribes spoken answers in English, Hindi, and Hinglish (`transcribe` / `codemix`) into an editable text box | [`kalo/sarvam/speech.py`](kalo/sarvam/speech.py) · [`workspace/sarvam_service/sarvam_client.py`](workspace/sarvam_service/sarvam_client.py) |
 | **Bulbul v4 Flash** (`/text-to-speech`) | Optional, AI-labelled voice readout of coaching questions in the chosen language (MP3, never autoplayed) | [`kalo/sarvam/speech.py`](kalo/sarvam/speech.py) |
 | **Document AI** (`/doc-ai/v1/job/parse`) | Reads uploaded whiteboard photos and PDFs (10 MB max, safe ZIP extraction) into editable design text | [`kalo/sarvam/docs.py`](kalo/sarvam/docs.py) |
-| **Mayura v1** (`/translate`) | Translates coaching questions, options, hints, and reasons across English + 10 Indian languages while preserving code identifiers | [`kalo/sarvam/translate.py`](kalo/sarvam/translate.py) |
+| **Mayura v1** (`/translate`) | Translates coaching questions, options, hints, and reasons across all 11 supported languages while preserving code identifiers | [`kalo/sarvam/translate.py`](kalo/sarvam/translate.py) |
 | **Dictate v2** (`/v2/dictate`) | Turns one spoken sentence into a clean task description plus local-timezone deadline | [`kalo/sarvam/dictate.py`](kalo/sarvam/dictate.py) |
 
 ---
 
 ## Verified Results
 
-<table>
+<table width="100%">
   <tr>
-    <td width="25%" align="center"><h3>95 / 95</h3><sub>Teaching service tests passing<br />(1 skipped · 13.2 s)</sub></td>
-    <td width="25%" align="center"><h3>8 / 8 OK</h3><sub>Live Sarvam products verified<br />in one smoke run (19 s)</sub></td>
-    <td width="25%" align="center"><h3>0</h3><sub>Unsafe hand-backs across<br />40-task safety eval</sub></td>
-    <td width="25%" align="center"><h3>9 / 9</h3><sub>Live Prism mode eval<br />(100% · avg 719 ms)</sub></td>
+    <td width="25%" align="center" valign="top">
+      <h3>95 / 95</h3>
+      <sub><b>Teaching service tests</b><br />passing · 1 skipped (13.2 s)</sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <h3>8 / 8 OK</h3>
+      <sub><b>Live Sarvam products</b><br />verified in one run (19 s)</sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <h3>0</h3>
+      <sub><b>Unsafe hand-backs</b><br />40-task safety eval</sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <h3>9 / 9</h3>
+      <sub><b>Live Prism mode eval</b><br />100% · avg 719 ms</sub>
+    </td>
   </tr>
 </table>
 
