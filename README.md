@@ -77,11 +77,34 @@ Most tools force an unfair choice: **autopilot agents** that quietly erode your 
 
 Before any agent writes a line of code, fixed rules inspect **5 signals** — **skill needed**, **your level**, **recency**, **risk**, and **deadline** — and pick one of **3 modes**:
 
-| Real task | What Kalo sees | Mode | What happens next |
-| :--- | :--- | :---: | :--- |
-| **Payment bug due in 2 hours** | Tight deadline · Costly mistake | ![Direct](https://img.shields.io/badge/Direct-b8405e?style=flat-square) | No time for a lesson. Your agent fixes it in an isolated copy of your repo, and you review and approve. |
-| **Orders API pagination due in 3 days** | Low risk · Partial familiarity (or rusty) | ![Assist](https://img.shields.io/badge/Assist-d48c1c?style=flat-square) | Kalo walks you through the **key design decisions**, and your agent builds cleanly around your choices. |
-| **Caching due next week** | Low risk · New to you · Time to learn | ![You Lead](https://img.shields.io/badge/You_Lead-1e7e78?style=flat-square) | Kalo opens **Classroom**. You design it by typing, speaking, or sketching; the agent builds *your* design, and explaining it grows your skill bar. |
+<table>
+  <tr>
+    <td width="33%" valign="top" align="left">
+      <p align="center">
+        <img alt="Direct Mode" src="https://img.shields.io/badge/MODE_1-DIRECT-b8405e?style=for-the-badge&labelColor=1b171f" />
+      </p>
+      <h4 align="center">Payment bug · Due in 2 hours</h4>
+      <p><b>Signals:</b> Tight deadline + expensive mistake. No time for a lesson.</p>
+      <p><b>What happens:</b> Your agent fixes it immediately in an isolated copy of your repo. You review and approve.</p>
+    </td>
+    <td width="33%" valign="top" align="left">
+      <p align="center">
+        <img alt="Assist Mode" src="https://img.shields.io/badge/MODE_2-ASSIST-e5a93c?style=for-the-badge&labelColor=1b171f" />
+      </p>
+      <h4 align="center">Orders API pagination · Due in 3 days</h4>
+      <p><b>Signals:</b> Low risk + you already know some of this (or are slightly rusty).</p>
+      <p><b>What happens:</b> Kalo walks you through the <b>key design decisions</b>, and your agent builds cleanly around your choices.</p>
+    </td>
+    <td width="33%" valign="top" align="left">
+      <p align="center">
+        <img alt="You Lead Mode" src="https://img.shields.io/badge/MODE_3-YOU_LEAD-1e7e78?style=for-the-badge&labelColor=1b171f" />
+      </p>
+      <h4 align="center">Caching · Due next week</h4>
+      <p><b>Signals:</b> Low risk + new to you + comfortable slack to learn.</p>
+      <p><b>What happens:</b> Kalo opens <b>Classroom</b>. You design it by typing, speaking, or sketching; the agent builds <i>your</i> design, and explaining it grows your skill bar.</p>
+    </td>
+  </tr>
+</table>
 
 > [!TIP]
 > **Always in your control:** Clicking **"Just do it"** switches any task straight to **Direct** in one click — Kalo never blocks real delivery.
