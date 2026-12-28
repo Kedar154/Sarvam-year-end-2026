@@ -255,31 +255,79 @@ def test_sarvam_service_model_written_concept_synthesis_and_guardrails(tmp_path)
         }
     ])
 
-    # Guardrail: rejects ungrounded synthesis that falsely claims "independent mastery" when solo == 0
-    inflated = asyncio.run(
+    # Guardrail 1: rejects nonexistent citation [E999] even when another sentence contains a valid [E1]
+    hallucinated_ref = asyncio.run(
         synthesize_concept_assessment(
             SynthProvider({
-                "what_user_knows": "User has achieved independent mastery of validation [E1].",
-                "what_user_mistakes": "No mistakes observed [E1].",
+                "what_user_knows": "Applied validation after explanation [E1]. Also showed unaided understanding [E999].",
+                "what_user_mistakes": "No errors logged yet [E1].",
             }),
             concept_name="Validation",
             metrics=exposure_metrics,
         )
     )
-    assert inflated is None
+    assert hallucinated_ref is None
 
-    # Guardrail: rejects synthesis without [E#] citations
-    uncited = asyncio.run(
+    # Guardrail 2: rejects unsupported "unaided understanding" / "independent mastery" when solo == 0 (even with valid [E1])
+    for bad_claim in (
+        "User has achieved independent mastery of validation [E1].",
+        "User demonstrated unaided understanding of pre-write validation [E1].",
+        "User solved pre-write validation on their own [E1].",
+        "User applied validation cleanly without help [E1].",
+    ):
+        inflated = asyncio.run(
+            synthesize_concept_assessment(
+                SynthProvider({
+                    "what_user_knows": bad_claim,
+                    "what_user_mistakes": "No mistakes observed [E1].",
+                }),
+                concept_name="Validation",
+                metrics=exposure_metrics,
+            )
+        )
+        assert inflated is None, f"Should have rejected inflated claim: {bad_claim}"
+
+    # Guardrail 3: rejects uncited sentences in what_user_knows even if what_user_mistakes cites [E1]
+    uncited_knows = asyncio.run(
         synthesize_concept_assessment(
             SynthProvider({
                 "what_user_knows": "User saw an explanation of validation and answered correctly.",
-                "what_user_mistakes": "No errors logged yet.",
+                "what_user_mistakes": "No errors logged yet [E1].",
             }),
             concept_name="Validation",
             metrics=exposure_metrics,
         )
     )
-    assert uncited is None
+    assert uncited_knows is None
+
+    # Guardrail 4: rejects "no mistakes" when active_gaps exist, or missing gap citation
+    gap_metrics = compute_concept_metrics([
+        {
+            "id": 1,
+            "task_id": "t1",
+            "decision_id": "d1",
+            "mode": "lead",
+            "attempt": 2,
+            "accepted": False,
+            "assistance_level": "ai_resolved",
+            "attribution": ATTRIBUTION_AI,
+            "objective": "Validate rows before durable writes",
+            "user_answer": "Write first and clean up later",
+            "feedback": "Writing unvalidated rows can corrupt stored state",
+            "created_at": "2026-12-27T10:00:00+00:00",
+        }
+    ])
+    contradicted_gaps = asyncio.run(
+        synthesize_concept_assessment(
+            SynthProvider({
+                "what_user_knows": "No verified understanding yet; previous attempt failed [E1].",
+                "what_user_mistakes": "No mistakes recorded so far [E1].",
+            }),
+            concept_name="Validation",
+            metrics=gap_metrics,
+        )
+    )
+    assert contradicted_gaps is None
 
     # Valid evidence-linked model synthesis is accepted and merged into the graph payload
     valid = asyncio.run(

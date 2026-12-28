@@ -112,6 +112,74 @@ class ConceptSynthesis(Contract):
     what_user_mistakes: str = Field(min_length=15, max_length=900)
 
 
+_CITATION_RE = re.compile(r"\[E\d+\]")
+_ANY_BRACKET_E_RE = re.compile(r"\[E[^\]]*\]", re.IGNORECASE)
+_UNAIDED_CLAIM_RE = re.compile(
+    r"\b(unaided|independent(?:ly)?|solo|master(?:ed|y)|on (?:their|his|her) own|without (?:help|hints?|assistance|guidance|explanation))\b",
+    re.IGNORECASE,
+)
+_CAVEAT_NEGATION_RE = re.compile(
+    r"\b(no|not|never|none|zero|hasn't|has not|haven't|have not|needed|required|requires|awaiting|before|lacks|lacking|still needs?|yet|cannot|can't)\b",
+    re.IGNORECASE,
+)
+_NO_MISTAKES_CLAIM_RE = re.compile(
+    r"\b(no (?:mistakes|errors|gaps|issues|misconceptions)|mistake[- ]free|error[- ]free)\b",
+    re.IGNORECASE,
+)
+
+
+def _validate_concept_synthesis(synth: ConceptSynthesis, metrics: dict) -> bool:
+    """Strictly verify that every citation exists and no sentence inflates mastery or contradicts gaps."""
+    assessment = metrics.get("assessment") or {}
+    refs = assessment.get("evidence_refs") or []
+    valid_tags = {f"[{r['ref']}]" for r in refs if r.get("ref")}
+    if not valid_tags:
+        return False
+
+    knows = synth.what_user_knows.strip()
+    mistakes = synth.what_user_mistakes.strip()
+
+    # 1. Reject any invented, malformed, or nonexistent [E...] reference anywhere in either field.
+    for text in (knows, mistakes):
+        for raw_tag in _ANY_BRACKET_E_RE.findall(text):
+            if raw_tag not in valid_tags:
+                return False
+
+    knows_tags = set(_CITATION_RE.findall(knows))
+    mistakes_tags = set(_CITATION_RE.findall(mistakes))
+
+    # 2. Both fields must be grounded: what_user_knows always needs a real citation,
+    #    and what_user_mistakes needs a real citation whenever any gaps/mistakes exist.
+    if not knows_tags or not knows_tags.issubset(valid_tags):
+        return False
+    if not mistakes_tags.issubset(valid_tags):
+        return False
+
+    active_gaps = assessment.get("active_gaps") or []
+    resolved_gaps = assessment.get("resolved_gaps") or []
+    gap_tags = {
+        f"[{g['ref']}]" for g in active_gaps if g.get("ref")
+    } | {
+        f"[{g['from_ref']}]" for g in resolved_gaps if g.get("from_ref")
+    }
+    if gap_tags and not (mistakes_tags & gap_tags):
+        return False
+    if active_gaps and _NO_MISTAKES_CLAIM_RE.search(mistakes):
+        return False
+
+    # 3. Every sentence in what_user_knows making an affirmative claim must cite a valid [E#]
+    #    and cannot claim unaided/independent mastery when solo_count == 0.
+    solo_count = int(metrics.get("solo_count") or 0)
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", knows) if s.strip()]
+    for sentence in sentences:
+        if not _CITATION_RE.search(sentence):
+            return False
+        if solo_count == 0 and _UNAIDED_CLAIM_RE.search(sentence) and not _CAVEAT_NEGATION_RE.search(sentence):
+            return False
+
+    return True
+
+
 async def synthesize_concept_assessment(
     provider,
     *,
@@ -120,23 +188,23 @@ async def synthesize_concept_assessment(
 ) -> dict | None:
     """Use Sarvam 105B to synthesise an evidence-linked assessment grounded strictly in [E#] refs.
 
-    Fails soft (returns None) on model error, missing citations, or inflated mastery claims.
+    Fails soft (returns None) on model error, nonexistent citations, uncited sentences, or inflated claims.
     """
     assessment = metrics.get("assessment") or {}
     refs = assessment.get("evidence_refs") or []
     if not refs or not hasattr(provider, "teaching_json"):
         return None
-    valid_tags = {f"[{r['ref']}]" for r in refs if r.get("ref")}
     try:
         raw = await provider.teaching_json(
             ConceptSynthesis,
             (
                 "Synthesise a concise, evidence-linked assessment of what this developer understands and where "
                 "they struggle on this single concept, based ONLY on the supplied evidence_refs. "
-                "Cite supporting attempt IDs like [E1] or [E2] directly in your prose. "
+                "Every sentence in what_user_knows MUST cite at least one exact existing attempt ID like [E1] "
+                "from evidence_refs; NEVER invent citation IDs. "
                 "Distinguish independent mastery (solo), hint-assisted success (assisted), learning exposure after "
-                "an explanation (exposure: NEVER claim independent mastery from exposure alone), and unresolved vs "
-                "resolved mistakes. Keep both fields factual, concise (1-3 sentences), and free of fluff."
+                "an explanation (exposure: NEVER claim unaided or independent understanding when solo is 0), and "
+                "unresolved vs resolved mistakes. Keep both fields factual, concise (1-3 sentences), and free of fluff."
             ),
             {
                 "concept": concept_name,
@@ -152,10 +220,7 @@ async def synthesize_concept_assessment(
             },
         )
         synth = ConceptSynthesis.model_validate(raw)
-        combined = f"{synth.what_user_knows} {synth.what_user_mistakes}"
-        if valid_tags and not any(tag in combined for tag in valid_tags):
-            return None
-        if int(metrics.get("solo_count") or 0) == 0 and re.search(r"\bindependent mastery\b", synth.what_user_knows, re.I):
+        if not _validate_concept_synthesis(synth, metrics):
             return None
         return {
             "what_user_knows": synth.what_user_knows.strip(),
