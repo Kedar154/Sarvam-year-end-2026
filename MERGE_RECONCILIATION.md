@@ -28,4 +28,4 @@ Teaching acceptance, teaching unit tests, frontend build/tests, Rust builds/test
 
 The standalone app serves port 8090. Classroom uses the Next.js frontend on 3000, the Python proxy on 8081, and the Rust API on 8082. These stacks have separate configuration, dependencies, and skill stores. Merging their directories does not port Kalo's audit fixes into the teaching proxy or combine their learning policies.
 
-All changes are committed locally in the isolated `merge-reconcile/` worktree. Existing dirty checkouts were left intact. Remote main and the source branches have not been changed; the integration branch has not been pushed.
+The reconciliation was prepared and committed in the isolated `merge-reconcile/` worktree. Existing dirty checkouts were left intact. After reviewing the local merge, the maintainer requested publication to remote `main`. Publication uses a normal fast-forward push; the source feature branches are unchanged.
