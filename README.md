@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk"><img alt="Watch 2:12 Demo Video" src="https://img.shields.io/badge/WATCH_DEMO-2%3A12_Video-e5a93c?style=for-the-badge&labelColor=1b171f&logo=youtube&logoColor=f5ebd6" /></a>&nbsp;
-  <a href="#try-kalo-in-one-minute"><img alt="Try in 1 Minute" src="https://img.shields.io/badge/TRY_LOCALLY-1_Min_Demo-1e7e78?style=for-the-badge&labelColor=1b171f" /></a>&nbsp;
+  <a href="#try-kalo"><img alt="Run Kalo" src="https://img.shields.io/badge/TRY_LOCALLY-Kalo_App-1e7e78?style=for-the-badge&labelColor=1b171f" /></a>&nbsp;
   <a href="#powered-by-sarvam-ai"><img alt="Sarvam Hackathon Resolution 04" src="https://img.shields.io/badge/HACKATHON-Resolution_04-2d2436?style=for-the-badge&labelColor=1b171f" /></a>
 </p>
 
@@ -23,7 +23,7 @@
   <a href="#watch-the-212-walkthrough">Demo video</a> &nbsp;·&nbsp;
   <a href="#three-real-tasks-three-modes">3 real examples</a> &nbsp;·&nbsp;
   <a href="#inside-kalo">5 screens</a> &nbsp;·&nbsp;
-  <a href="#try-kalo-in-one-minute">Try in 1 minute</a> &nbsp;·&nbsp;
+  <a href="#try-kalo">Try Kalo</a> &nbsp;·&nbsp;
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
   <a href="#powered-by-sarvam-ai">Sarvam AI</a> &nbsp;·&nbsp;
   <a href="#verified-results">Results</a> &nbsp;·&nbsp;
@@ -142,15 +142,17 @@ Organize a team of specialist agents — like **Priya**, **Kalo Coder**, and **S
 
 ---
 
-## Try Kalo in One Minute
+## Try Kalo
 
-No API key needed. Start the standalone web app in mock mode (see [Run Kalo locally](#run-kalo-locally)) and try this 60-second walkthrough:
+Start Kalo using [Run Kalo locally](#run-kalo-locally), then open **http://127.0.0.1:3000/world**.
 
-1. **Pick a sample profile** at the top (**Beginner**) so Kalo knows you are new to caching.
-2. **Type or speak a normal task:** `"Add a cache to the product list endpoint"`.
-3. **Set the deadline to `1 hour`** → Kalo picks **Direct** (*"It's due in 1 hour, so I'll do it"*).
-4. **Slide the deadline to `6 days`** → On the exact same task, Kalo flips live to **You Lead** so you design it first.
-5. **Try voice or another language** — pick any of the **11 supported languages**, speak an answer (editable before sending), or upload a whiteboard sketch photo, then open **My skills** to watch your score and confidence update.
+1. **Open Home or Chat** and choose a configured agent.
+2. **Give it a normal task**, with a delivery deadline and project impact. For example: `Build a Python TTL cache with deterministic tests. Delivery deadline: 7 days. Personal project, low impact. I am new to caching.`
+3. **Follow the selected mode.** Direct prioritizes implementation; Partial Assist discusses selected gaps; Lead opens Classroom for design decisions. The stored skill profile also affects routing.
+4. **Check the result** in Tasks and inspect the generated output and test results.
+5. **Open Settings → Experience** to inspect the learning evidence recorded for your own contributions.
+
+A connected coding runner and working model credentials are required for agents to implement tasks. Installing and building the workspace is separate from this walkthrough.
 
 ### Everyday capabilities included
 
@@ -265,59 +267,33 @@ All numbers below come from real local test runs and live Sarvam API checks *(ti
 
 ## Run Kalo Locally
 
-### Option A — Quickest start: Standalone Kalo App (`kalo/`, 1 minute)
+Run these commands from the **repository root**. They assume dependencies are installed, Rust binaries are built, PostgreSQL is running, and database/model credentials are configured. See [local setup notes](workspace/LOCAL_SETUP.md) for the existing runtime requirements.
 
-Requires **Python 3.11+**. Runs immediately in **zero-key mock mode**, or live with your `SARVAM_API_KEY`.
-
-#### Windows (PowerShell)
-```powershell
-cd kalo
-python -m venv .venv
-.\.venv\Scripts\pip install -r requirements.txt
-
-$env:KALO_MOCK = "1"
-.\.venv\Scripts\python -m uvicorn app:app --host 127.0.0.1 --port 8090
-```
-
-#### macOS / Linux
-```bash
-cd kalo
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-
-KALO_MOCK=1 .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8090
-```
-
-Open **http://127.0.0.1:8090** in your browser.  
-For **live Sarvam AI**, copy `kalo/.env.example` to `kalo/.env`, add your `SARVAM_API_KEY`, and launch without `KALO_MOCK=1`.
-
-<details>
-<summary><b>Option B — Full Kalo Workspace (<code>workspace/</code>) &amp; Verification Commands</b></summary>
-
-Launch the full multi-agent workspace shown in the screenshots and video (Next.js frontend + Rust API + Classroom teaching service):
+### macOS / Linux
 
 ```bash
 cd workspace
 python3 scripts/run-local.py
 ```
 
-| Service | Local URL | Source |
-| :--- | :--- | :--- |
-| **Kalo Workspace UI** | `http://127.0.0.1:3000` | `workspace/frontend/` |
-| **Python Teaching & Sarvam Service** | `http://127.0.0.1:8081` | `workspace/sarvam_service/` |
-| **Rust Workspace API** | `http://127.0.0.1:8082` | `workspace/api/`, `workspace/agent/`, `workspace/shared/` |
+### Windows (WSL2)
 
-Full setup instructions: [`workspace/LOCAL_SETUP.md`](workspace/LOCAL_SETUP.md).
+Open Ubuntu through WSL2. If needed, enter it from PowerShell:
 
-#### Verification commands
+```powershell
+wsl -d Ubuntu
+```
 
-| Command | What it runs |
-| :--- | :--- |
-| `cd workspace/sarvam_service && pytest -q` | Teaching service, Classroom flow, and Sarvam wrapper tests (no key needed) |
-| `cd kalo && python evals/run.py` | 40-task policy & safety evaluation (no key needed) |
-| `cd kalo && python smoke.py` | Live smoke test across all 8 Sarvam AI products (requires `SARVAM_API_KEY`) |
+In Ubuntu, navigate to the repository root, then run:
 
-</details>
+```bash
+cd workspace
+python3 scripts/run-local.py
+```
+
+Use dependencies installed inside WSL; the launcher does not run directly in PowerShell. PostgreSQL can run inside WSL without Docker.
+
+Open **http://127.0.0.1:3000/world** in your browser. Keep the launcher running; press **Ctrl+C** to stop the app.
 
 ---
 
