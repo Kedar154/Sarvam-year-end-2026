@@ -142,7 +142,7 @@ The prepare step (`desktop/src-tauri/scripts/prepare-sidecar.sh`) builds `loka-a
 
 ## Development
 
-[CONTRIBUTING.md](CONTRIBUTING.md) shows how to run the API, the web app and a runner straight from source against a local Postgres, and lists the tests and house rules.
+[The setup guide](../README.md#run-kalo-locally) shows how to run the API, the web app and a runner straight from source against a local Postgres.
 
 ## Architecture
 

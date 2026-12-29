@@ -13,7 +13,7 @@
 <p>
   <img alt="8 Sarvam AI Products" src="https://img.shields.io/badge/Sarvam_AI-8_Products-1e7e78?style=flat-square&labelColor=1b171f" />&nbsp;
   <img alt="11 Languages" src="https://img.shields.io/badge/Languages-11-e5a93c?style=flat-square&labelColor=1b171f" />&nbsp;
-  <img alt="171 Tests Passing" src="https://img.shields.io/badge/tests-171_passing-2e7d5b?style=flat-square" />&nbsp;
+  <img alt="223 Tests Passing" src="https://img.shields.io/badge/tests-223_passing-2e7d5b?style=flat-square" />&nbsp;
   <img alt="0 Unsafe Hand-Backs" src="https://img.shields.io/badge/unsafe_hand--backs-0-2e7d5b?style=flat-square" />&nbsp;
   <img alt="8/8 Live Smoke" src="https://img.shields.io/badge/live_smoke-8%2F8_OK-1e7e78?style=flat-square" />&nbsp;
   <img alt="Zero-Key Mock Mode" src="https://img.shields.io/badge/mock_mode-zero_key-2d2436?style=flat-square" />
@@ -241,7 +241,7 @@ All numbers below come from real local test runs and live Sarvam API checks *(ti
 
 | What was checked | Recorded result | Source |
 | :--- | :--- | :--- |
-| **Workspace teaching service tests** | **171 passed**, 0 skipped | [tests/](workspace/sarvam_service/tests/) |
+| **Workspace teaching service tests** | **223 passed**, 0 skipped | [tests/](workspace/sarvam_service/tests/) |
 | **Live Sarvam integration smoke test** | **8 / 8 products OK** (`19 s`) | [smoke.py](kalo/smoke.py) |
 | **9-scenario live Prism mode eval** | **9 / 9 (100%)**, avg latency `719 ms` | [eval_prism.py](workspace/sarvam_service/eval_prism.py) |
 | **40-task safety policy eval** | **0 unsafe hand-backs** on high-risk or `< 4h` tasks | [run.py](kalo/evals/run.py) |
@@ -273,7 +273,7 @@ These instructions run the **full Kalo browser workspace** (`workspace/` on `htt
 | :--- | :--- | :--- | :--- |
 | **Windows 10 / 11** | [Windows (Ubuntu on WSL2)](#windows-ubuntu-on-wsl2) | Native Ubuntu PostgreSQL *(no Docker needed)* | Verified end-to-end on Ubuntu 24.04 (WSL2) |
 | **Linux (Ubuntu / Debian)** | [Steps 1–7 below](#1-install-prerequisites) | Docker `postgres:17` or native PostgreSQL | Native Ubuntu commands verified on Ubuntu 24.04 |
-| **macOS (Apple Silicon / Intel)** | [Steps 1–7 below](#1-install-prerequisites) | Docker Desktop or Homebrew `postgresql@17` | Verified against `workspace/` scripts & [`CONTRIBUTING.md`](workspace/CONTRIBUTING.md) *(not run on Mac hardware)* |
+| **macOS (Apple Silicon / Intel)** | [Steps 1–7 below](#1-install-prerequisites) | Docker Desktop or Homebrew `postgresql@17` | Verified against `workspace/` scripts *(not run on Mac hardware)* |
 
 > [!NOTE]
 > **Windows users:** Do **not** build `workspace/` in PowerShell or under `/mnt/c/...`. Jump straight to the dedicated [Windows (Ubuntu on WSL2)](#windows-ubuntu-on-wsl2) walkthrough below — it runs cleanly inside Ubuntu WSL2 without Docker Desktop and opens in your Windows browser.
@@ -740,7 +740,7 @@ Open the printed link in Chrome or Edge on **Windows** within 120 seconds — it
 
 | Command | What it runs |
 | :--- | :--- |
-| `cd workspace/sarvam_service && .venv/bin/python -m pytest -q` | 171 teaching service, Classroom, knowledge graph, and Sarvam wrapper tests (no API key needed) |
+| `cd workspace/sarvam_service && .venv/bin/python -m pytest -q` | 223 teaching service, Classroom, knowledge graph, and Sarvam wrapper tests (no API key needed) |
 | `cd kalo && python3 evals/run.py` | 40-task policy &amp; safety evaluation (no API key needed) |
 | `cd kalo && python3 smoke.py` | Live smoke test across all 8 Sarvam AI products (requires `SARVAM_API_KEY`) |
 
