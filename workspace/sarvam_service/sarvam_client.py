@@ -263,7 +263,7 @@ class SarvamClient:
                 "mode": {
                     "type": "choice",
                     "instructions": (
-                        "You are the teaching layer inside Loka between coding agents (Claude Code, Codex) and a developer. "
+                        "You are the teaching layer inside Kalo between coding agents (Claude Code, Codex) and a developer. "
                         "Using skill_level (0-100), skill_confidence (0-1), familiarity, times_worked_on, risk_score (0-1), "
                         "task_type, and deadline_hours, choose the single best interaction mode."
                     ),

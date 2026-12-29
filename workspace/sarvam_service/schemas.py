@@ -158,7 +158,7 @@ class SkillReassessResponse(BaseModel):
 
 
 class LokaDictateRequest(BaseModel):
-    audio: str = Field(..., description="Base64-encoded 16kHz WAV audio from Loka dictation-engine.ts")
+    audio: str = Field(..., description="Base64-encoded 16kHz WAV audio from Kalo dictation-engine.ts")
     language: str | None = Field(default=None)
     before: str | None = Field(default=None)
     after: str | None = Field(default=None)
@@ -174,6 +174,6 @@ class SpeechTranscribeResponse(BaseModel):
 
 class LokaProxyMessageRequest(BaseModel):
     target_kind: Literal["agent", "task_room"] = "agent"
-    target_id: str = Field(..., min_length=1, description="Loka agent UUID or task UUID")
+    target_id: str = Field(..., min_length=1, description="Kalo agent UUID or task UUID")
     teach: TeachDecideRequest
     extra_payload: dict[str, object] = Field(default_factory=dict)

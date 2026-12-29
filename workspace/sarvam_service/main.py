@@ -100,7 +100,7 @@ HOP_BY_HOP_HEADERS = {
 
 
 class ActiveInterceptContext(BaseModel):
-    """Default 4-factor context used when intercepting Loka Rust messages automatically."""
+    """Default 4-factor context used when intercepting Kalo Rust messages automatically."""
 
     user_id: str = "default_dev"
     topic: str = "general_engineering"
@@ -114,7 +114,7 @@ DEMO_HTML = r"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Loka x Sarvam Python Layer (On Top of Rust)</title>
+  <title>Kalo x Sarvam Python Layer (On Top of Rust)</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; max-width: 920px; margin: 24px auto; padding: 0 16px; background: #0f172a; color: #e2e8f0; }
     h1, h2 { color: #f8fafc; }
@@ -132,8 +132,8 @@ DEMO_HTML = r"""<!doctype html>
   </style>
 </head>
 <body>
-  <h1>Loka x Sarvam Python Layer (Sits Directly On Top of Rust)</h1>
-  <p>Intercepts Loka Rust messages for <b>Sarvam Prism</b> teaching decisions and Loka dictation for <b>Sarvam Saaras v4</b> STT.</p>
+  <h1>Kalo x Sarvam Python Layer (Sits Directly On Top of Rust)</h1>
+  <p>Intercepts Kalo Rust messages for <b>Sarvam Prism</b> teaching decisions and Kalo dictation for <b>Sarvam Saaras v4</b> STT.</p>
 
   <div class="card">
     <h2>1. Decide Teaching Mode (Sarvam Prism) & Set Live Rust Proxy Context</h2>
@@ -299,10 +299,10 @@ def create_app(
     speech_limiter = _UserRateLimiter(cfg.speech_user_rate_limit_per_minute)
 
     app = FastAPI(
-        title="Loka x Sarvam Python Layer (On Top of Rust)",
+        title="Kalo x Sarvam Python Layer (On Top of Rust)",
         version="0.2.0",
         description=(
-            "Transparent Python middleware layer sitting directly on top of Loka's Rust backend. "
+            "Transparent Python middleware layer sitting directly on top of Kalo's Rust backend. "
             "Intercepts agent messages for Sarvam Prism teaching mode + confidence scoring, "
             "intercepts dictation for Sarvam Saaras v4 STT, and forwards all other traffic to Rust."
         ),
@@ -350,7 +350,7 @@ def create_app(
                 await client.aclose()
                 raise HTTPException(
                     status_code=502,
-                    detail=f"Loka Rust backend unreachable at {cfg.loka_rust_api_url}: {exc}",
+                    detail=f"Kalo Rust backend unreachable at {cfg.loka_rust_api_url}: {exc}",
                 ) from exc
 
             async def _stream_gen():
@@ -382,7 +382,7 @@ def create_app(
         except httpx.RequestError as exc:
             raise HTTPException(
                 status_code=502,
-                detail=f"Loka Rust backend unreachable at {cfg.loka_rust_api_url}: {exc}",
+                detail=f"Kalo Rust backend unreachable at {cfg.loka_rust_api_url}: {exc}",
             ) from exc
 
         resp_headers = _filter_headers(upstream.headers)
@@ -623,12 +623,12 @@ def create_app(
             async with _rust_client() as client:
                 owner = await client.get(f"{cfg.loka_rust_api_url}/api/world/me", headers=headers)
         except httpx.RequestError as exc:
-            raise HTTPException(status_code=502, detail="Loka is unavailable. Your message was not sent.") from exc
+            raise HTTPException(status_code=502, detail="Kalo is unavailable. Your message was not sent.") from exc
         if owner.status_code != 200:
             return Response(content=owner.content, status_code=owner.status_code, media_type="application/json")
         user_id = owner.json().get("id")
         if not isinstance(user_id, str) or not user_id:
-            raise HTTPException(status_code=502, detail="Loka did not return your account identity. Your message was not sent.")
+            raise HTTPException(status_code=502, detail="Kalo did not return your account identity. Your message was not sent.")
         scope = f"{user_id}:/api/{upstream_path.lstrip('/').removeprefix('api/')}"
         lock = flow_locks.setdefault(scope, asyncio.Lock())
         async with lock:
@@ -942,7 +942,7 @@ def create_app(
             async with _rust_client() as client:
                 return await client.request(method, f"{cfg.loka_rust_api_url}{path}", headers=headers, json=payload)
         except httpx.RequestError as exc:
-            raise HTTPException(status_code=502, detail="Loka is unavailable. Retry your last message to finish the task handoff.") from exc
+            raise HTTPException(status_code=502, detail="Kalo is unavailable. Retry your last message to finish the task handoff.") from exc
 
     async def _start_direct_task(request: Request, path: str, scope: str, original: dict, user_id: str,
                                  text: str, payload: dict, headers: dict) -> Response:
@@ -1484,7 +1484,7 @@ def create_app(
             try:
                 flow["task_id"] = str(UUID(task["id"]))
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
-                raise HTTPException(status_code=502, detail="Loka did not return a valid task ID. No assignment was sent.") from exc
+                raise HTTPException(status_code=502, detail="Kalo did not return a valid task ID. No assignment was sent.") from exc
             flow["target_agent_id"] = scope.split("/agents/", 1)[1].split("/", 1)[0]
             flow.setdefault("user_id", scope.split(":", 1)[0])
             flows.save(scope, flow)

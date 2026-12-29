@@ -65,7 +65,7 @@ async function canonicalShareUrl(token: string): Promise<string> {
     const proto = (hdrs.get("x-forwarded-proto") || (host.startsWith("localhost") || host.startsWith("127.0.0.1") ? "http" : "https")).split(",")[0]?.trim();
     return `${proto}://${host}/kit/${token}`;
   }
-  return `https://loka.ygpt.dev/kit/${token}`;
+  return `/kit/${token}`;
 }
 
 export default async function SharedKitPage({ params }: Props) {

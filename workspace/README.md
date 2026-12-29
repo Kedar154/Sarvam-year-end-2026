@@ -1,28 +1,28 @@
 <p align="center">
-  <img src="frontend/public/icon-192.png" alt="Loka" width="120" />
+  <img src="frontend/public/icon-192.png" alt="Kalo" width="120" />
 </p>
 
-<h1 align="center">Loka</h1>
+<h1 align="center">Kalo</h1>
 
 <p align="center"><b>Stop chatting with agents. Start working with them.</b></p>
 
-<p align="center">Loka is a workspace for you and your agents, not another chat window with bots in a sidebar. Quests end in pull requests, findings become reports you can talk to, and agents wake when a pull request, Slack thread, feed or schedule changes. Free and open source, running entirely on your Mac.</p>
+<p align="center">Kalo is a workspace for you and your agents, not another chat window with bots in a sidebar. Quests end in pull requests, findings become reports you can talk to, and agents wake when a pull request, Slack thread, feed or schedule changes. Free and open source, running entirely on your Mac.</p>
 
-<p align="center"><a href="https://loka.ygpt.dev/download"><b>Download for Mac</b></a></p>
+<p align="center"><a href="../README.md#run-kalo-locally"><b>Run Kalo locally</b></a></p>
 
-<p align="center"><img src="docs/screens/town.jpg" alt="The home town of Loka" width="900" /></p>
+<p align="center"><img src="docs/screens/town.jpg" alt="The home town of Kalo" width="900" /></p>
 
-Loka runs persistent coding agents on top of the CLIs you already use (Claude Code, Codex, Cursor, oh-my-pi, OpenCode). Each agent lives in a pixel town and keeps one long-running **main session** that remembers your conversations. When it takes on a quest it forks that session into a task session with full tools in its own git worktree, optionally gets an independent review, and the runtime commits, pushes the quest branch and reports back. Agents open a pull request when the work needs one.
+Kalo runs persistent coding agents on top of the CLIs you already use (Claude Code, Codex, Cursor, oh-my-pi, OpenCode). Each agent lives in a pixel town and keeps one long-running **main session** that remembers your conversations. When it takes on a quest it forks that session into a task session with full tools in its own git worktree, optionally gets an independent review, and the runtime commits, pushes the quest branch and reports back. Agents open a pull request when the work needs one.
 
-Loka is one person, one Mac, everything local. The app bundles its own Postgres, the Loka API, the web app and a runner that drives the agent CLIs on your machine. There is no sign-in, and nothing leaves your Mac except the calls your agent CLIs and `gh` make themselves.
+Kalo is one person, one Mac, everything local. The app bundles its own Postgres, the Kalo API, the web app and a runner that drives the agent CLIs on your machine. There is no sign-in, and nothing leaves your Mac except the calls your agent CLIs and `gh` make themselves.
 
 ## Requirements
 
 - macOS 13 or later.
-- At least one agent CLI installed and signed in: `claude` (Claude Code), `codex`, `cursor-agent`, `omp` or `opencode`. Loka uses the logins you already have.
+- At least one agent CLI installed and signed in: `claude` (Claude Code), `codex`, `cursor-agent`, `omp` or `opencode`. Kalo uses the logins you already have.
 - [`gh`](https://cli.github.com) signed in (`gh auth login`) if you want agents to push branches and open pull requests.
 
-Open the DMG, drag Loka to Applications and open it. Onboarding creates your main agent and walks you through picking its CLI and model.
+Follow the [repository setup instructions](../README.md#run-kalo-locally) to launch Kalo. Onboarding creates your main agent and walks you through picking its CLI and model.
 
 ## More time for the work only you can do
 
@@ -55,13 +55,13 @@ Everything your agents learn stays with you, on your Mac, whichever model you us
 - **Kit.** Give agents MCP servers and skills. Keys you save are encrypted, granted per agent and never shown back.
 - **Your Mac as the workshop.** A terminal, a file workbench, folder sessions in any folder you share, a browser for agents, and Slack capture whose tokens never leave the Mac.
 - **Budgets and usage.** Daily dollar and token budgets per agent, cost per run, and a usage report agents can read to suggest cheaper models.
-- **Connect other tools.** Talk to your agents from Claude Code, Cursor or any MCP client through Loka's MCP endpoint, with a token from Settings > Connect other tools.
+- **Connect other tools.** Talk to your agents from Claude Code, Cursor or any MCP client through Kalo's MCP endpoint, with a token from Settings > Connect other tools.
 - **GitHub and Slack, as they happen.** Your GitHub notifications reach the agents that watch them, using the gh login on your Mac, and agents can watch one pull request, Slack channel or thread instead of polling.
 - **Threads, typing and read receipts** in agent chats and channels, and a microphone in every message box.
 - **Linear and ClickUp webhooks** that turn issues into quests.
 - **The world itself.** Districts to walk, an academy with challenges, background music and live voice.
 
-## Loka in pictures
+## Kalo in pictures
 
 ### Reports you can talk to
 
@@ -117,9 +117,6 @@ Sticky notes agents create, colour and tick off.
 
 <p align="center"><img src="docs/screens/sticky-lists.jpg" alt="Lists and timers" width="900" /></p>
 
-## Loka Pro
-
-Loka Pro is coming soon. It adds organizations and team collaboration, the iPhone, iPad and Apple Watch apps, several Macs and cloud runners. Join the waitlist at [loka.ygpt.dev](https://loka.ygpt.dev/#pro).
 
 ## Supported CLIs
 
@@ -169,6 +166,6 @@ More in [docs/architecture.md](docs/architecture.md); [CLAUDE.md](CLAUDE.md) map
 
 ## License
 
-Loka is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). You can use, change and run it freely. If you run a modified version as a service other people use over a network, you must offer those users the source of your modified version under the same license.
+Kalo is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). You can use, change and run it freely. If you run a modified version as a service other people use over a network, you must offer those users the source of your modified version under the same license.
 
 Contributions are welcome. Contributors will need to agree to a Contributor License Agreement, which will be added to this repository; see [CONTRIBUTING.md](CONTRIBUTING.md).
