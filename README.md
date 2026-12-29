@@ -267,33 +267,228 @@ All numbers below come from real local test runs and live Sarvam API checks *(ti
 
 ## Run Kalo Locally
 
-Run these commands from the **repository root**. They assume dependencies are installed, Rust binaries are built, PostgreSQL is running, and database/model credentials are configured. See [local setup notes](workspace/LOCAL_SETUP.md) for the existing runtime requirements.
+These instructions run the full browser workspace on Linux or macOS. They use Docker for PostgreSQL and run the API, teaching service, frontend, and coding runner on your machine.
 
-### macOS / Linux
+### 1. Install prerequisites
 
-```bash
-cd workspace
-python3 scripts/run-local.py
-```
+You need Git, a C/C++ compiler, Python 3.10 or later with `venv`, Node.js 22 and npm, stable Rust and Cargo, and Docker with its engine running. You also need a Sarvam API key for live teaching and speech, and a signed-in coding CLI for agents to perform tasks.
 
-### Windows (WSL2)
-
-Open Ubuntu through WSL2. If needed, enter it from PowerShell:
-
-```powershell
-wsl -d Ubuntu
-```
-
-In Ubuntu, navigate to the repository root, then run:
+**Ubuntu / Debian:** Install system tools and Docker. Skip packages you already have; if Docker is already installed and working, do not install `docker.io` or change group membership.
 
 ```bash
-cd workspace
-python3 scripts/run-local.py
+sudo apt update
+sudo apt install -y git curl build-essential pkg-config libssl-dev python3 python3-venv python3-pip docker.io
+sudo systemctl enable --now docker
+sudo usermod -aG docker "$USER"
 ```
 
-Use dependencies installed inside WSL; the launcher does not run directly in PowerShell. PostgreSQL can run inside WSL without Docker.
+Log out and back in to apply Docker group membership. If you already have Docker installed, keep your existing installation. Install Node 22 with nvm. Skip this if `node --version` already reports a compatible Node 22 installation:
 
-Open **http://127.0.0.1:3000/world** in your browser. Keep the launcher running; press **Ctrl+C** to stop the app.
+```bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.7/install.sh | bash
+export NVM_DIR="$HOME/.nvm"
+. "$NVM_DIR/nvm.sh"
+nvm install 22
+nvm alias default 22
+```
+
+**macOS:** Skip each tool that is already installed. Install the Xcode command line tools with `xcode-select --install`. Install [Homebrew](https://brew.sh/) if needed, then run:
+
+```bash
+brew install git node@22 python@3.12 pkg-config openssl
+brew install --cask docker-desktop
+export PATH="$(brew --prefix node@22)/bin:$(brew --prefix python@3.12)/libexec/bin:$PATH"
+open -a Docker
+```
+
+Complete Docker Desktop's first-run setup and wait for it to start. Add the `export PATH` line to `~/.zshrc` for future terminals.
+
+**Both platforms:** Install Rust and load it into your shell. Skip the installer if `cargo --version` works; use `rustup update stable` if your Rust toolchain needs updating:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
+rustup update stable
+rustup default stable
+```
+
+Install and sign in to a supported coding CLI so the runner can execute tasks. Skip installation if you already have a supported CLI signed in. For example, to use [Codex](https://github.com/openai/codex):
+
+```bash
+npm install -g @openai/codex
+codex login
+```
+
+Claude Code and other supported CLIs can also be used. Their model access is separate from the Sarvam API key. Install and sign in to GitHub CLI (`gh auth login`) if your agents need to push branches or open pull requests.
+
+Check `git --version`, `python3 --version`, `node --version`, `cargo --version`, and `docker info` before continuing.
+
+### 2. Clone and build
+
+Clone the repository if you do not already have it. The npm and Python commands install frontend and teaching-service dependencies; the Cargo command builds the API and runner. Skip cloning for an existing checkout, and skip dependency installation and the build on later launches unless dependencies or Rust source have changed.
+
+```bash
+git clone https://github.com/Kedar154/Sarvam-year-end-2026.git
+cd Sarvam-year-end-2026/workspace
+npm --prefix frontend ci
+python3 -m venv sarvam_service/.venv
+sarvam_service/.venv/bin/python -m pip install -r sarvam_service/requirements.txt
+cargo build --locked -p loka-api -p loka-agent
+mkdir -p target/local-dev
+```
+
+If you already cloned the repository, enter its `workspace/` directory instead. Run the remaining commands from `workspace/`, unless a block says to change directories. The first Rust build may take several minutes.
+
+### 3. Start PostgreSQL
+
+Create a local PostgreSQL 17 container and a persistent volume. Skip these creation commands if you already created this container; start it with `docker start kalo-postgres` instead:
+
+```bash
+docker volume create kalo-postgres-data
+docker run -d --name kalo-postgres --restart unless-stopped \
+  -e POSTGRES_USER=kalo -e POSTGRES_PASSWORD=kalo-local-dev -e POSTGRES_DB=kalo \
+  -p 127.0.0.1:55432:5432 -v kalo-postgres-data:/var/lib/postgresql/data postgres:17
+docker exec kalo-postgres pg_isready -U kalo -d kalo
+```
+
+Repeat the last command until it reports `accepting connections`. Create the container only once; on later runs use `docker start kalo-postgres`. The password above is for this local development database.
+
+### 4. Configure credentials
+
+Create `workspace/.env` with the following contents, or update the corresponding settings if it already exists:
+
+```dotenv
+DATABASE_URL=postgres://kalo:kalo-local-dev@127.0.0.1:55432/kalo
+AUTH_DISABLED=true
+API_BIND_HOST=127.0.0.1
+PORT=8082
+LOKA_APP_SESSION_FILE=target/local-dev/app-session.key
+WORLD_APP_URL=http://127.0.0.1:3000
+```
+
+Generate a persistent encryption key for saved provider credentials. This command keeps an existing key, so it can safely be skipped after the first setup:
+
+```bash
+python3 - <<'PY'
+import base64
+import secrets
+from pathlib import Path
+path = Path('.env')
+if not any(line.startswith('WORLD_SECRETS_KEY=') for line in path.read_text().splitlines()):
+    with path.open('a') as f:
+        f.write('\nWORLD_SECRETS_KEY=' + base64.b64encode(secrets.token_bytes(32)).decode() + '\n')
+path.chmod(0o600)
+PY
+```
+
+Keep this key across restarts. The API reads `.env` and applies migrations on startup. Local browser access still requires the session link in step 7.
+
+Copy the teaching service settings and edit the API key. Skip the copy if the file already exists; keep your existing key and settings:
+
+```bash
+cp -n sarvam_service/.env.example sarvam_service/.env
+```
+
+In `sarvam_service/.env`, set `SARVAM_API_KEY` to your actual key. Keep `SARVAM_SERVICE_PORT=8081`, `LOKA_RUST_API_URL=http://127.0.0.1:8082`, `ENABLE_AUTO_TEACH_INTERCEPT=true`, and `ENABLE_STRUCTURED_LEAD=true`. The `.env` files are ignored by Git; keep your keys private.
+
+### 5. Launch the app services
+
+Start these services each time you launch Kalo. Open three terminals in `workspace/` and leave each running; skip starting any service that is already running with this configuration.
+
+**Terminal 1 — Rust API:**
+
+```bash
+./target/debug/loka-api
+```
+
+Wait for the database migrations to finish and the API to listen on port 8082.
+
+**Terminal 2 — teaching service:**
+
+```bash
+cd sarvam_service
+.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8081
+```
+
+**Terminal 3 — frontend:**
+
+```bash
+cd frontend
+API_URL=http://127.0.0.1:8081 NEXT_TELEMETRY_DISABLED=1 \
+  npm run dev -- --webpack --hostname 127.0.0.1 --port 3000
+```
+
+Wait for Next.js to report that it is ready.
+
+### 6. Register and run the coding runner
+
+In a fourth terminal in `workspace/`, register a runner **once per database**. This saves its credentials in the ignored runtime directory:
+
+```bash
+python3 - <<'PY'
+import json
+import os
+import platform
+import shlex
+import urllib.request
+from pathlib import Path
+
+runtime = Path('target/local-dev').resolve()
+file = runtime / 'runner.env'
+if file.exists():
+    raise SystemExit('Runner credentials already exist; skip registration and start the runner.')
+request = urllib.request.Request(
+    'http://127.0.0.1:8082/api/world/runners',
+    data=json.dumps({'name': 'local', 'platform': platform.system().lower()}).encode(),
+    headers={'content-type': 'application/json',
+             'x-loka-app-session': (runtime / 'app-session.key').read_text().strip()},
+    method='POST')
+with urllib.request.urlopen(request, timeout=30) as response:
+    registration = json.load(response)
+values = {'WORLD_RUNNER_URL': 'http://127.0.0.1:8082',
+          'WORLD_RUNNER_ID': str(registration['runner']['id']),
+          'WORLD_RUNNER_TOKEN': registration['token'],
+          'WORLD_RUNNER_ROOT': str(runtime / 'runner')}
+with file.open('x', opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
+    output.write(''.join(f'{name}={shlex.quote(value)}\n' for name, value in values.items()))
+print('Runner registered; credentials saved in target/local-dev/runner.env')
+PY
+```
+
+Start the runner in the same terminal, under the account signed in to your coding CLI:
+
+```bash
+set -a
+. ./target/local-dev/runner.env
+set +a
+./target/debug/loka-agent runner
+```
+
+Reuse `runner.env` on later launches. If the database already has a runner and you have lost its credentials, revoke the old runner in the app before registering a replacement.
+
+### 7. Open Kalo
+
+In another terminal in `workspace/`, check that each service responds and generate a browser login link. Health checks are optional on later launches; generate a new login link whenever the browser needs a session:
+
+```bash
+curl --fail http://127.0.0.1:8082/health
+curl --fail http://127.0.0.1:8081/health
+curl --fail http://127.0.0.1:3000/api/sarvam/health
+./target/debug/loka-api login-link http://127.0.0.1:3000
+```
+
+Open the printed link within 120 seconds to establish your local session. It redirects to **http://127.0.0.1:3000/world**. Generate another link if it expires. Complete onboarding, choose your signed-in CLI and a model available to your account, and confirm the runner is connected. Then follow [Try Kalo](#try-kalo) to submit a task.
+
+### Stop, restart, and troubleshooting
+
+- Press **Ctrl+C** in each service terminal to stop the app. `docker stop kalo-postgres` stops the database; its named volume retains the data.
+- To restart, run `docker start kalo-postgres`, repeat step 5, start the runner with the saved environment in step 6, and generate a fresh login link in step 7.
+- After Rust changes, stop the API and runner and rerun `cargo build --locked -p loka-api -p loka-agent` before restarting them.
+- If startup fails, check the relevant terminal for errors. Ensure ports 3000, 8081, 8082, and 55432 are free; check `docker logs kalo-postgres` if the database fails.
+- If agents remain queued, check the runner terminal and ensure the selected coding CLI is installed and signed in. If teaching or speech fails, check the Sarvam key and restart the teaching service.
+- The frontend's initial compilation needs access to Google Fonts. Restore network access if font downloads fail.
+
+Windows users can open Ubuntu in WSL2 and follow the Linux instructions with dependencies installed inside WSL and Docker available there.
 
 ---
 
