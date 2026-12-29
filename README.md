@@ -40,7 +40,7 @@
   <tr>
     <td width="38%" align="center" valign="middle">
       <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk">
-        <img src="docs/screenshots/kalo-hero.png" width="310" alt="Kalo — Building your world (click to watch the 2:12 walkthrough on YouTube)" />
+        <img src="docs/screenshots/kalo-blue-k-walkthrough.png" width="310" alt="Kalo — Building your world (click to watch the 2:12 walkthrough on YouTube)" />
       </a>
       <br /><br />
       <a href="https://www.youtube.com/watch?v=zZN5kBWGkuk">
