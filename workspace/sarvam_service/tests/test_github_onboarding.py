@@ -23,7 +23,7 @@ def repo(name, **extra):
 
 def github(*, repos=None, overrides=None, seen=None):
     trees = {
-        "octo/api": ["Dockerfile", "requirements.txt", "tests/test_api.py", "node_modules/x/package.json"],
+        "octo/api": ["Dockerfile", ".env.example", "requirements.txt", "tests/test_api.py", "node_modules/x/package.json"],
         "octo/web": ["package.json", ".github/workflows/ci.yml"],
     }
     raw = {

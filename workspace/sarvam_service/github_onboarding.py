@@ -27,7 +27,7 @@ FILE_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("docker_containers", re.compile(r"(?:^|/)(?:Dockerfile|(?:docker-)?compose\.ya?ml)$"), "Has container configuration"),
     ("github_actions_ci", re.compile(r"^\.github/workflows/[^/]+\.ya?ml$"), "Has a GitHub Actions workflow"),
     ("unit_mocking", re.compile(r"(?:^|/)(?:test_[^/]+\.py|[^/]+_test\.(?:py|go)|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$"), "Has automated tests"),
-    ("env_configuration", re.compile(r"(?:^|/)\.env\.(?:example|sample|template)$"), "Has an environment template"),
+    ("env_configuration", re.compile(r"(?:^|/)[^/]+\.tf$"), "Has Terraform configuration"),
     ("shell_bash_automation", re.compile(r"\.(?:sh|bash)$"), "Has shell scripts"),
     ("joins_aggregations", re.compile(r"\.sql$"), "Has SQL files"),
     ("cuda_gpu_fundamentals", re.compile(r"\.(?:cu|cuh)$"), "Has CUDA source"),
