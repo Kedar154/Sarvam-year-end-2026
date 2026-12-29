@@ -26,11 +26,24 @@ def _infer_topic(text: str, raw_topic: str) -> str:
 
 
 def is_task_request(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if re.search(
+        r"^\s*(?:i\s+want\s+you\s+to\s+tell\s+me|tell\s+me|explain|what\s+(?:are|were)\s+we|are\s+we\s+on\s+the\s+same\s+page)\b",
+        stripped,
+        re.I,
+    ) and not re.search(
+        r"\b(?:please\s+|now\s+|i\s+want\s+you\s+to\s+)?(?:build|implement|create|write|add|fix|refactor)\s+(?:a|an|the|this|my)\b",
+        stripped,
+        re.I,
+    ):
+        return False
     return bool(re.search(
         r"\b(build|implement|create|add|fix|write|develop|refactor)\b|\b(?:dead\s*line|dealdine|deadlien|dedline)\s*:"
         r"|\bi\s+(?:need|want)\s+(?:(?:to|you\s+to)\s+(?:build|implement|create|make|add|fix|write|develop|refactor|train|fit|evaluate|predict|compare|analy[sz]e|design|test|debug|optimi[sz]e|prepare|generate|set\s+up)\b|(?:a|an|some|the)\s+(?!try\b|retry\b|check\b|look\b)[a-z])"
         r"|^\s*(?:(?:please|can you|could you|help me(?: to)?)\s+)*(train|fit|evaluate|predict|compare|analy[sz]e|design|test|debug|optimi[sz]e|prepare|generate|set up)\b",
-        text, re.I,
+        stripped, re.I,
     ))
 
 

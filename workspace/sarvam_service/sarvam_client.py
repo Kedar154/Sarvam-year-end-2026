@@ -233,11 +233,20 @@ class SarvamClient:
             if kind not in criteria or confidence < self.settings.prism_min_probability:
                 raise ValueError("Uncertain assessment")
             results = []
+            is_design_answer = kind in ("valid_answer", "incorrect_answer")
             for index, criterion in enumerate(decision["rubric"]):
-                item = answers[f"criterion_{index}"]
-                state = item["choice"]
-                probability = float(item["probabilities"].get(state, 0))
-                if state not in ("met", "missing", "unclear") or probability < self.settings.prism_min_probability:
+                item = answers.get(f"criterion_{index}")
+                if not isinstance(item, dict):
+                    if is_design_answer:
+                        raise ValueError("Missing criterion")
+                    continue
+                state = item.get("choice")
+                probability = float((item.get("probabilities") or {}).get(state, 0))
+                if state not in ("met", "missing", "unclear"):
+                    if is_design_answer:
+                        raise ValueError("Invalid criterion")
+                    continue
+                if is_design_answer and probability < self.settings.prism_min_probability:
                     raise ValueError("Uncertain criterion")
                 results.append({"criterion": criterion, "result": state})
             if kind == "valid_answer" and any(r["result"] != "met" for r in results):

@@ -469,8 +469,49 @@ def test_conversational_followups_do_not_hijack_into_new_task_intake():
     assert is_task_request("I have chanhed the settings , now I want you to try") is False
     assert is_task_request("I changed the Colab sharing to all, can you check again?") is False
     assert is_task_request("I want you to retry that cell") is False
+    assert is_task_request("I want you to tell me what we are implementing , I dont think we are on the same page even for what to implement ?") is False
+    assert is_task_request("What are we implementing right now?") is False
     assert is_task_request("I need a reproducible regression baseline.") is True
     assert is_task_request("I want to build a Python TTL cache") is True
+
+
+def test_prism_non_answer_does_not_503_on_split_rubric_criteria():
+    import asyncio
+    from pathlib import Path
+    from config import Settings
+    from sarvam_client import SarvamClient
+
+    class FakeResponse:
+        status_code = 200
+        def json(self):
+            return {
+                "answers": {
+                    "assessment": {"choice": "question_feedback", "probabilities": {"question_feedback": 0.88}},
+                    "criterion_0": {"choice": "unclear", "probabilities": {"unclear": 0.51, "missing": 0.49}},
+                }
+            }
+
+    class FakeClient(SarvamClient):
+        async def _post(self, path, *, timeout, retries=0, **kwargs):
+            return FakeResponse()
+
+    cfg = Settings(
+        sarvam_api_key="test-key",
+        sarvam_base_url="https://api.sarvam.ai",
+        loka_rust_api_url="http://127.0.0.1:8082",
+        port=8081,
+        enable_auto_teach_intercept=True,
+        prism_timeout_seconds=5.0,
+        saaras_timeout_seconds=12.0,
+        prism_min_probability=0.55,
+        skill_store_path=Path("/tmp/skills.json"),
+    )
+    res = asyncio.run(FakeClient(cfg).assess_teaching_response(
+        task="Test task",
+        decision={"question": "Q?", "rubric": ["Criterion 1"]},
+        answer="I don't think we are on the same page about what to implement",
+    ))
+    assert res["kind"] == "question_feedback"
 
 
 def test_weekday_and_weekend_deadline_parsing():
