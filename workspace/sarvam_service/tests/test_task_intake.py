@@ -15,9 +15,6 @@ from teaching_flow import TeachingFlowStore
 class TaskBackend(Backend):
     def __init__(self):
         super().__init__()
-        self.tasks = {}
-        self.assignments = []
-        self.fail_assignment = False
 
     def __call__(self, request):
         path = request.url.path
@@ -25,21 +22,6 @@ class TaskBackend(Backend):
             return super().__call__(request)
         if request.method == "GET" and path == "/api/world/agents/priya":
             return httpx.Response(200, json={"id": "priya"})
-        if path == "/api/tasks" and request.method == "POST":
-            task = {"id": str(uuid4()), "status": "todo", **json.loads(request.content)}
-            self.tasks[task["id"]] = task
-            if task.get("assigned_agent_id"):
-                self.assignments.append(task["id"])
-            return httpx.Response(201, json=task)
-        if path.startswith("/api/tasks/") and request.method == "PATCH":
-            task_id = path.rsplit("/", 1)[1]
-            patch = json.loads(request.content)
-            if patch.get("assigned_agent_id"):
-                if self.fail_assignment:
-                    return httpx.Response(503, json={"error": "unavailable"})
-                self.assignments.append(task_id)
-            self.tasks[task_id].update(patch)
-            return httpx.Response(200, json={"ok": True})
         return super().__call__(request)
 
 
@@ -84,7 +66,7 @@ def test_shared_evaluation_for_chat_and_panel(tmp_path):
         chat = send(client, "Build a linear regression baseline. Deadline: 1 hour. Low impact personal project.")
         assert panel["intake"]["mode"] == chat.headers["x-sarvam-teaching-mode"] == "direct_helping"
         assert panel["intake"]["topic"] == "linear_regression"
-        assert len(backend.assignments) == 1
+        assert len(backend.assignments) == 2
 
 
 @pytest.mark.parametrize("context", [{"risk_score": .9}, {"task_type": "production"}])
@@ -276,3 +258,188 @@ def test_pending_intake_accepts_its_own_question_card(tmp_path):
         response = client.post(PATH, json={"body": "48 hours, low impact", "answers": backend.rows[-1]["id"]})
         assert response.headers["x-sarvam-teaching-stage"] == "design_question"
         assert "answers" not in backend.posts[-1]
+
+
+EXPENSE_TASK = (
+    "Build a command-line tool that reads a CSV of expenses and prints totals by category and a grand total. "
+    "The columns are date,category,amount. Use Python's standard library. "
+    "Include a sample CSV, running instructions, and useful errors for invalid amounts."
+)
+
+
+class HandoffBackend(TaskBackend):
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+        self.fail_creation = False
+        self.lose_creation_response = False
+        self.lose_assignment_response = False
+        self.invalid_task_id = False
+
+    def __call__(self, request):
+        self.calls.append((request.method, request.url.path))
+        if request.method == "POST" and request.url.path == "/api/tasks":
+            if self.fail_creation:
+                return httpx.Response(503, json={"error": "unavailable"})
+            response = super().__call__(request)
+            if self.lose_creation_response:
+                self.lose_creation_response = False
+                raise httpx.ReadTimeout("response lost after commit", request=request)
+            if self.invalid_task_id:
+                return httpx.Response(201, json={"id": "not-a-task-id"})
+            return response
+        response = super().__call__(request)
+        if request.method == "PATCH" and self.lose_assignment_response:
+            self.lose_assignment_response = False
+            raise httpx.ReadTimeout("response lost after assignment", request=request)
+        return response
+
+
+@pytest.mark.parametrize("card_reply", [False, True])
+def test_expense_chat_creates_and_assigns_real_task_before_release(tmp_path, card_reply):
+    backend = HandoffBackend()
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        assert send(client, EXPENSE_TASK).headers["x-sarvam-teaching-stage"] == "intake_details"
+        assert backend.tasks == {}
+        answer = "the deadline is 1 hour, the impact is low"
+        if card_reply:
+            backend.question("What deadline and impact?")
+            backend.rows[-1]["input_label"] = "Task details"
+            response = client.post(PATH, json={"body": answer, "answers": backend.rows[-1]["id"]})
+        else:
+            response = send(client, answer)
+        assert response.status_code == 201
+        task_id, = backend.tasks
+        task = backend.tasks[task_id]
+        assert backend.assignments == [task_id]
+        assert task["assigned_agent_id"] == "priya"
+        assert EXPENSE_TASK in task["description"]
+        assert answer in task["handoff_note"]
+        assert EXPENSE_TASK in task["handoff_note"]
+        assert task_id in response.json()["body"]
+        assert "Do not create another task" in response.json()["body"]
+        assert "answers" not in backend.posts[-1]
+        assert backend.calls.index(("POST", "/api/tasks")) < backend.calls.index(("PATCH", f"/api/tasks/{task_id}")) < len(backend.calls) - 1
+        assert backend.calls[-1] == ("POST", PATH)
+        assert send(client, answer).json() == response.json()
+        assert len(backend.tasks) == len(backend.assignments) == 1
+        assert len(backend.posts) == 2
+
+
+def test_complete_direct_request_reuses_task_after_restart(tmp_path):
+    backend = HandoffBackend()
+    request = EXPENSE_TASK + " Deadline: 1 hour. Low impact personal project."
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        response = send(client, request)
+        assert response.status_code == 201
+        task_id, = backend.tasks
+        assert task_id in response.json()["body"]
+        assert backend.assignments == [task_id]
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        assert send(client, request).json() == response.json()
+        assert len(backend.tasks) == len(backend.assignments) == len(backend.posts) == 1
+
+
+@pytest.mark.parametrize("failure", ["fail_creation", "fail_assignment", "lose_creation_response", "lose_assignment_response", "fail_post"])
+def test_failed_direct_handoff_retries_same_task_after_restart(tmp_path, failure):
+    backend = HandoffBackend()
+    request = EXPENSE_TASK + " Deadline: 1 hour. Low impact personal project."
+    setattr(backend, failure, True)
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        assert send(client, request).status_code in (502, 503)
+        assert backend.posts == []
+        if failure in ("fail_creation", "lose_creation_response", "fail_assignment"):
+            assert backend.assignments == []
+    setattr(backend, failure, False)
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        assert send(client, request).status_code == 201
+        task_id, = backend.tasks
+        assert backend.assignments == [task_id]
+        assert backend.tasks[task_id]["assigned_agent_id"] == "priya"
+        assert task_id in backend.posts[0]["body"]
+        assert send(client, request).status_code == 201
+        assert len(backend.tasks) == len(backend.assignments) == len(backend.posts) == 1
+
+
+def test_creation_with_invalid_id_never_assigns_or_notifies_agent(tmp_path):
+    backend = HandoffBackend()
+    backend.invalid_task_id = True
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        response = send(client, EXPENSE_TASK + " Deadline: 1 hour. Low impact.")
+        assert response.status_code == 502
+        assert "valid task ID" in response.json()["detail"]
+        assert backend.assignments == backend.posts == []
+
+
+def test_cancelled_chat_intake_does_not_create_task(tmp_path):
+    backend = HandoffBackend()
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        send(client, EXPENSE_TASK)
+        assert send(client, "cancel").status_code == 201
+        assert backend.tasks == {}
+        assert backend.assignments == []
+
+
+def test_unauthorized_direct_chat_does_not_create_task(tmp_path):
+    backend = HandoffBackend()
+    backend.authorized = False
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        assert send(client, EXPENSE_TASK + " Deadline: 1 hour. Low impact.").status_code == 401
+        assert backend.tasks == {}
+
+
+def test_chat_teaching_skip_creates_one_assigned_task(tmp_path):
+    backend = HandoffBackend()
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        send(client, EXPENSE_TASK + " Deadline: 48 hours. Low impact personal project.")
+        assert backend.tasks == {}
+        response = send(client, "skip teaching")
+        assert response.status_code == 201
+        task_id, = backend.tasks
+        assert backend.assignments == [task_id]
+        assert "Do not create a task yourself" in response.json()["body"]
+        assert send(client, "skip teaching").status_code == 201
+        assert len(backend.tasks) == len(backend.assignments) == 1
+
+
+def test_multiturn_details_keep_deadline_in_assigned_brief(tmp_path):
+    backend = HandoffBackend()
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        send(client, EXPENSE_TASK)
+        send(client, "1 hour")
+        assert backend.tasks == {}
+        assert send(client, "low impact").status_code == 201
+        task, = backend.tasks.values()
+        assert "Delivery deadline: 1.0 hours" in task["handoff_note"]
+
+
+def test_lost_assignment_response_does_not_patch_task_twice(tmp_path):
+    backend = HandoffBackend()
+    request = EXPENSE_TASK + " Deadline: 1 hour. Low impact."
+    backend.lose_assignment_response = True
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        assert send(client, request).status_code == 502
+        task_id, = backend.tasks
+        # The task may already be running by the time its client retries.
+        backend.tasks[task_id]["status"] = "in_progress"
+        assert send(client, request).status_code == 201
+        assert backend.calls.count(("PATCH", f"/api/tasks/{task_id}")) == 1
+        assert backend.tasks[task_id]["status"] == "in_progress"
+
+
+def test_retry_repairs_preexisting_released_intake_without_task(tmp_path):
+    backend = HandoffBackend()
+    receipt = {"id": str(uuid4()), "body": "Previously forwarded intake details"}
+    store = TeachingFlowStore(tmp_path / "teaching_flows.sqlite3")
+    store.save(f"learner-one:{PATH}", {
+        "stage": "released", "task": EXPENSE_TASK, "answers": [],
+        "last_answer": "1 hour, low impact", "receipt": receipt,
+    })
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        assert send(client, "1 hour, low impact").json() == receipt
+        task_id, = backend.tasks
+        assert backend.assignments == [task_id]
+        assert backend.tasks[task_id]["assigned_agent_id"] == "priya"
+        assert send(client, "1 hour, low impact").json() == receipt
+        assert len(backend.tasks) == len(backend.assignments) == 1
+        assert backend.posts == []

@@ -20,6 +20,9 @@ class Backend:
         self.fail_post = False
         self.authorized = True
         self.owner = "learner-one"
+        self.tasks = {}
+        self.assignments = []
+        self.fail_assignment = False
 
     def __call__(self, request):
         assert request.headers["accept-encoding"] == "identity"
@@ -27,6 +30,24 @@ class Backend:
             return httpx.Response(401, json={"error": "unauthorized"})
         if request.url.path == "/api/world/me":
             return httpx.Response(200, json={"id": self.owner})
+        if request.url.path == "/api/tasks":
+            if request.method == "GET":
+                return httpx.Response(200, json=list(self.tasks.values()))
+            task = {"id": str(uuid4()), "status": "todo", **json.loads(request.content)}
+            self.tasks[task["id"]] = task
+            if task.get("assigned_agent_id"):
+                self.assignments.append(task["id"])
+            return httpx.Response(201, json=task)
+        if request.url.path.startswith("/api/tasks/") and request.method == "PATCH":
+            task_id = request.url.path.rsplit("/", 1)[1]
+            patch = json.loads(request.content)
+            if patch.get("assigned_agent_id"):
+                if self.fail_assignment:
+                    return httpx.Response(503, json={"error": "unavailable"})
+                if self.tasks[task_id].get("assigned_agent_id") != patch["assigned_agent_id"]:
+                    self.assignments.append(task_id)
+            self.tasks[task_id].update(patch)
+            return httpx.Response(200, json={"ok": True})
         if request.method == "GET":
             return httpx.Response(200, json=self.rows)
         if self.fail_post:
@@ -68,7 +89,8 @@ def test_question_feedback_wait_release_and_personal_evidence(tmp_path):
         assert final.headers["x-sarvam-teaching-stage"] == "released"
         assert "Give specific feedback on the follow-up" in final.json()["body"]
         assert "Do not commit or push" in final.json()["body"]
-        assert "real returned task id" in final.json()["body"]
+        assert "intake service will create and assign" in final.json()["body"]
+        assert len(backend.tasks) == len(backend.assignments) == 1
         profile = client.get("/api/sarvam/skills/learner-one").json()
         assert len(profile["topics"]["caching"]["history"]) == 2
         assert profile["topics"]["caching"]["history"][0]["evidence_excerpt"] == answer
@@ -129,7 +151,9 @@ def test_urgent_deadline_in_plain_task_bypasses_teaching(tmp_path):
         response = send(client, "Build a TTL cache. Deadline: 30 minutes from now. Low impact.")
         assert response.headers["x-sarvam-teaching-mode"] == "direct_helping"
         assert "TEACHING TURN" not in response.json()["body"]
-        assert TeachingFlowStore(tmp_path / "teaching_flows.sqlite3").get(f"learner-one:{PATH}") is None
+        flow = TeachingFlowStore(tmp_path / "teaching_flows.sqlite3").get(f"learner-one:{PATH}")
+        assert flow["assignment_done"]
+        assert backend.assignments == [flow["task_id"]]
 
 
 def test_explicit_skip_and_operational_answers_preserve_control(tmp_path):

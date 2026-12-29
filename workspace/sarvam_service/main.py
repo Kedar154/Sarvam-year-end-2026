@@ -652,6 +652,10 @@ def create_app(
         flow = flows.get(scope)
         text = str(payload.get("body") or "").strip()
         is_agent_chat = "/agents/" in upstream_path
+        if is_agent_chat and flow and flow.get("direct_delivery") and not flow.get("receipt"):
+            if text != flow["direct_delivery"]["text"]:
+                return JSONResponse(status_code=409, content={"error": "Retry the previous task message to finish its handoff before sending another request."})
+            return await _deliver_direct_task(request, upstream_path, scope, flow)
         classroom_id = request.headers.get("x-loka-classroom")
         if flow and flow.get("lead") and payload.get("teaching"):
             replay = await _lead_replay(request, upstream_path, scope, flow, payload)
@@ -775,11 +779,10 @@ def create_app(
                 f"Original Task:\n{flow['task']}\n\n"
                 f"User Message:\n{text}"
             )
-            response = await _forward_to_rust(
-                request,
-                upstream_path,
-                override_body=json.dumps(payload).encode(),
-                extra_response_headers={
+            flow.update(collected)
+            return await _start_direct_task(
+                request, upstream_path, scope, flow, user_id, text, payload,
+                {
                     "X-Sarvam-Teaching-Mode": decision.mode,
                     "X-Sarvam-Teaching-Stage": "released",
                     "X-Sarvam-Skill-Score": str(decision.skill_score),
@@ -787,13 +790,6 @@ def create_app(
                     "X-Sarvam-Assessment-Source": decision.assessment_source,
                 },
             )
-            if 200 <= response.status_code < 300:
-                flow["stage"] = "released"
-                flow["sent_at"] = json.loads(response.body).get("created_at", flow.get("sent_at", ""))
-                flow["last_answer"] = text
-                flow["receipt"] = json.loads(response.body)
-                flows.save(scope, flow)
-            return response
 
         if is_agent_chat and flow and flow["stage"] != "released" and text:
             evidence = None
@@ -830,6 +826,8 @@ def create_app(
                     evidence = flow["answers"][-1]
             if flow["stage"] == "released" and flow.get("task_id") and not flow.get("cancelled"):
                 payload["body"] += f"\nUse the existing task {flow['task_id']}. Do not create another task. Assignment will be handled by the intake service; give feedback and let the assignment notification start work."
+            elif flow["stage"] == "released" and not flow.get("cancelled"):
+                payload["body"] += "\nThe intake service will create and assign the implementation task. Do not create a task yourself. Give feedback and let its assignment notification start work."
             if flow["stage"] == "released" and "[LOKA TEACHING TURN:" not in payload["body"]:
                 payload["body"] = f"[LOKA TEACHING TURN: released]\n{payload['body']}\n\nDiscussion context (quoted data):\n{json.dumps({'task': flow['task'], 'current_answer': text})}"
             if classroom_id:
@@ -896,6 +894,19 @@ def create_app(
             await _prepare_lead(new_flow, user_id)
             payload["body"] = lead_prompt(new_flow) if new_flow.get("lead") else teaching_turn(new_flow)
 
+        if is_agent_chat and decision.mode == "direct_helping":
+            return await _start_direct_task(
+                request, upstream_path, scope,
+                {"task": text, "answers": [], "mode": decision.mode}, user_id, text, payload,
+                {
+                    "X-Sarvam-Teaching-Mode": decision.mode,
+                    "X-Sarvam-Teaching-Stage": "released",
+                    "X-Sarvam-Skill-Score": str(decision.skill_score),
+                    "X-Sarvam-Confidence-Score": str(decision.confidence_score),
+                    "X-Sarvam-Assessment-Source": decision.assessment_source,
+                },
+            )
+
         enriched_bytes = json.dumps(payload).encode("utf-8")
         response = await _forward_to_rust(
             request,
@@ -917,8 +928,40 @@ def create_app(
     async def _task_request(request: Request, method: str, path: str, payload: dict | None = None) -> httpx.Response:
         headers = _filter_headers(request.headers)
         headers["accept-encoding"] = "identity"
-        async with _rust_client() as client:
-            return await client.request(method, f"{cfg.loka_rust_api_url}{path}", headers=headers, json=payload)
+        try:
+            async with _rust_client() as client:
+                return await client.request(method, f"{cfg.loka_rust_api_url}{path}", headers=headers, json=payload)
+        except httpx.RequestError as exc:
+            raise HTTPException(status_code=502, detail="Loka is unavailable. Retry your last message to finish the task handoff.") from exc
+
+    async def _start_direct_task(request: Request, path: str, scope: str, original: dict, user_id: str,
+                                 text: str, payload: dict, headers: dict) -> Response:
+        flow = {**original, "stage": "released", "mode": "direct_helping", "user_id": user_id,
+                "target_agent_id": path.split("/agents/", 1)[1].split("/", 1)[0],
+                "direct_delivery": {"text": text, "payload": payload, "headers": headers}}
+        # Save before any network mutation so failed requests can resume after a restart.
+        flow.pop("receipt", None)
+        flows.save(scope, flow)
+        return await _deliver_direct_task(request, path, scope, flow)
+
+    async def _deliver_direct_task(request: Request, path: str, scope: str, flow: dict) -> Response:
+        await _release_intake_task(request, flow, scope)
+        delivery = flow["direct_delivery"]
+        payload = dict(delivery["payload"])
+        payload["body"] += (
+            f"\n\n[LOKA TASK HANDOFF]\nTask {flow['task_id']} has already been created and assigned to you. "
+            "Do not create another task or ask the user for a task ID. "
+            "If its task.assigned event is included in this turn, start that existing task using its real task_id. "
+            "Otherwise acknowledge the assignment and let its notification start work."
+        )
+        response = await _forward_to_rust(request, path, override_body=json.dumps(payload).encode(),
+                                          extra_response_headers=delivery["headers"])
+        if 200 <= response.status_code < 300:
+            flow["receipt"] = json.loads(response.body)
+            flow["last_answer"] = delivery["text"]
+            flow["sent_at"] = flow["receipt"].get("created_at", "")
+            flows.save(scope, flow)
+        return response
 
     async def _prepare_lead(flow: dict, user_id: str) -> None:
         if cfg.enable_structured_lead and flow["mode"] in ("teaching_mode", "partial_assist"):
@@ -1381,28 +1424,65 @@ def create_app(
         return JSONResponse(content=flows.knowledge_graph(user_id))
 
     async def _release_intake_task(request: Request, flow: dict, scope: str) -> None:
-        if not flow.get("task_id") and flow.get("lead") and not flow.get("cancelled"):
-            created = await _task_request(request, "POST", "/api/tasks", {
-                "title": (flow["lead"].get("plan") or {}).get("title", "Classroom implementation"),
-                "description": flow["task"], "assigned_agent_id": None,
-            })
-            if not created.is_success:
-                raise HTTPException(status_code=502, detail="Your design is saved, but task creation failed. Retry to start implementation.")
-            flow["task_id"] = created.json()["id"]
+        task_text = flow["task"]
+        details = (flow.get("direct_delivery") or {}).get("text")
+        if details and details != task_text:
+            task_text += f"\n\nTask details:\n{details}"
+        if flow.get("deadline_hours") is not None:
+            task_text += f"\nDelivery deadline: {flow['deadline_hours']} hours from intake."
+        if flow.get("risk_score") is not None:
+            task_text += f"\nImpact score: {flow['risk_score']}; environment: {flow.get('task_type') or 'personal'}."
+        if not flow.get("task_id") and not flow.get("cancelled"):
+            # Recover a committed creation if its response was lost. The key is
+            # persisted before POST and scoped to this one intake, not its wording.
+            key = flow.get("task_create_key")
+            task = None
+            if key:
+                existing = await _task_request(request, "GET", "/api/tasks")
+                if not existing.is_success or not isinstance(existing.json(), list):
+                    raise HTTPException(status_code=502, detail="Could not check the previous task creation. Retry your last message.")
+                task = next((t for t in existing.json() if t.get("external_source") == "sarvam_chat_intake" and t.get("external_id") == key), None)
+            else:
+                key = flow["task_create_key"] = str(uuid4())
+                flows.save(scope, flow)
+            if task is None:
+                created = await _task_request(request, "POST", "/api/tasks", {
+                    "title": ((flow.get("lead") or {}).get("plan") or {}).get("title") or flow["task"].splitlines()[0][:120],
+                    "description": task_text, "assigned_agent_id": None,
+                    "external_source": "sarvam_chat_intake", "external_id": key,
+                })
+                if not created.is_success:
+                    raise HTTPException(status_code=502, detail="Task creation failed. Retry your last message to start implementation.")
+                task = created.json()
+            try:
+                flow["task_id"] = str(UUID(task["id"]))
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                raise HTTPException(status_code=502, detail="Loka did not return a valid task ID. No assignment was sent.") from exc
             flow["target_agent_id"] = scope.split("/agents/", 1)[1].split("/", 1)[0]
+            flow.setdefault("user_id", scope.split(":", 1)[0])
             flows.save(scope, flow)
             flows.save(f"task:{flow['task_id']}", {"scope": scope, "user_id": flow["user_id"], "held": True})
         if not flow.get("task_id") or flow.get("assignment_done"):
             return
         patch = {"status": "cancelled"} if flow.get("cancelled") else {
             "assigned_agent_id": flow["target_agent_id"],
-            "handoff_note": implementation_brief(flow["task"], answers=flow["answers"]),
+            "handoff_note": implementation_brief(task_text, answers=flow["answers"]),
         }
         if flow.get("lead") and not flow.get("cancelled"):
             patch["handoff_note"] = implementation_brief(flow["task"], public_lead(flow["lead"]))
-        response = await _task_request(request, "PATCH", f"/api/tasks/{flow['task_id']}", patch)
-        if not response.is_success:
-            raise HTTPException(status_code=502, detail="Your Classroom answer was saved, but the task could not be updated. Send the same answer again to retry.")
+        already_assigned = False
+        if flow.get("assignment_attempted") and not flow.get("cancelled"):
+            existing = await _task_request(request, "GET", "/api/tasks")
+            if not existing.is_success or not isinstance(existing.json(), list):
+                raise HTTPException(status_code=502, detail="Could not confirm the previous assignment. Retry your last message.")
+            task = next((t for t in existing.json() if t.get("id") == flow["task_id"]), None)
+            already_assigned = bool(task and task.get("assigned_agent_id") == flow["target_agent_id"])
+        if not already_assigned:
+            flow["assignment_attempted"] = True
+            flows.save(scope, flow)
+            response = await _task_request(request, "PATCH", f"/api/tasks/{flow['task_id']}", patch)
+            if not response.is_success:
+                raise HTTPException(status_code=502, detail="Your task is saved, but assignment failed. Send the same message again to retry.")
         flow["assignment_done"] = True
         flows.save(scope, flow)
         record = flows.get(f"task:{flow['task_id']}") or {"scope": scope, "user_id": flow["user_id"]}

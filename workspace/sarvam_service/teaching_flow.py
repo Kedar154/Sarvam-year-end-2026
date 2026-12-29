@@ -479,7 +479,7 @@ def teaching_turn(flow: dict, answer: str | None = None) -> str:
         instruction = (
             f"Give specific feedback on the follow-up answer using this guidance: {rubric} "
             "Briefly correct any remaining misconception, then implement the original task using the explained design. "
-            + (f"Use the existing task {flow['task_id']}. Do not create another task. Give feedback and let the intake service assign it for implementation. " if flow.get("task_id") else "Create the task with create_task and use only the real returned task id to start it. ")
+            + (f"Use the existing task {flow['task_id']}. Do not create another task. Give feedback and let the intake service assign it for implementation. " if flow.get("task_id") else "The intake service will create and assign the implementation task. Do not create another task; give feedback and wait for its assignment notification. ")
             + "Include the original task constraints and the person's design decisions in its standalone brief. "
             "Your reply must include the feedback before announcing implementation. Do not ask another teaching question."
         )
