@@ -154,7 +154,7 @@ async fn profile_cookies(app: &AppHandle, profile: &str) -> Result<Vec<GrantCook
     let cookies = match (0..PANES).find_map(|pane| app.get_webview(&view_label(pane, profile))) {
         Some(view) => view.cookies().map_err(|e| e.to_string())?,
         None => {
-            let window = app.get_window("main").ok_or("The Loka window is not open.")?;
+            let window = app.get_window("main").ok_or("The Kalo window is not open.")?;
             if let Some(stale) = app.get_webview(EXPORT_LABEL) {
                 let _ = stale.close();
             }
@@ -509,7 +509,7 @@ static HIDDEN_SWEEPER_RUNNING: AtomicBool = AtomicBool::new(false);
 
 pub fn pane_of(pane: Option<u8>) -> Result<u8, String> {
     let pane = pane.unwrap_or(0);
-    if pane < PANES { Ok(pane) } else { Err("Loka keeps at most sixteen browser pages open. Close one to open another.".into()) }
+    if pane < PANES { Ok(pane) } else { Err("Kalo keeps at most sixteen browser pages open. Close one to open another.".into()) }
 }
 
 fn with_pool<T>(f: impl FnOnce(&mut BrowserPool) -> T) -> Option<T> {
@@ -639,7 +639,7 @@ pub fn browser_open(
     } else {
         record_url(pane, &profile, &target);
     }
-    let window = app.get_window("main").ok_or("The Loka window is not open.")?;
+    let window = app.get_window("main").ok_or("The Kalo window is not open.")?;
     let label = view_label(pane, &profile);
     let (previous, evicted) = activate_profile(pane, &profile);
     if let Some(previous) = previous.filter(|name| name != &profile) {

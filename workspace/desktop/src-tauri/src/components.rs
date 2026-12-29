@@ -272,10 +272,10 @@ pub fn verify(bytes: &[u8], signature: &str, public_key: &str, file: &str, versi
     };
     let key = minisign_verify::PublicKey::decode(&decode(public_key)?).map_err(|_| "The update key is not readable.".to_string())?;
     let signature = minisign_verify::Signature::decode(&decode(signature)?).map_err(|_| "The update signature is not readable.".to_string())?;
-    key.verify(bytes, &signature, true).map_err(|_| "The update signature does not match. Loka did not install it.".to_string())?;
+    key.verify(bytes, &signature, true).map_err(|_| "The update signature does not match. Kalo did not install it.".to_string())?;
     let field = |name: &str| signature.trusted_comment().split('\t').find_map(|pair| pair.strip_prefix(name)).map(str::to_string);
     if field("file:").as_deref() != Some(file) || field("version:").as_deref() != Some(version) {
-        return Err("The update was signed for a different file. Loka did not install it.".into());
+        return Err("The update was signed for a different file. Kalo did not install it.".into());
     }
     Ok(())
 }
@@ -367,7 +367,7 @@ impl Store {
         let entry = staging.join(part.entry());
         if !entry.is_file() || !label_matches(&staging, part, &installed) {
             let _ = std::fs::remove_dir_all(&staging);
-            return Err("The update is missing files. Loka did not install it.".into());
+            return Err("The update is missing files. Kalo did not install it.".into());
         }
         #[cfg(unix)]
         if part == Part::Api {
@@ -575,19 +575,19 @@ fn label(part: Part) -> &'static str {
 pub async fn apply(app: &AppHandle) -> Result<(), String> {
     let components = app.state::<Arc<Components>>().inner().clone();
     let stack = app.state::<Arc<Stack>>().inner().clone();
-    let pending = components.pending.lock().map_err(|_| "Loka could not read the update.".to_string())?.clone();
+    let pending = components.pending.lock().map_err(|_| "Kalo could not read the update.".to_string())?.clone();
     let Some(pending) = pending else {
         return Err("There is nothing to update right now.".into());
     };
     if !matches!(stack.phase(), crate::local::Phase::Ready) {
-        return Err("Loka is still starting. Try again in a moment.".into());
+        return Err("Kalo is still starting. Try again in a moment.".into());
     }
     if components.applying.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
     if !stack.begin() {
         components.applying.store(false, Ordering::Release);
-        return Err("Loka is busy starting up. Try again in a moment.".into());
+        return Err("Kalo is busy starting up. Try again in a moment.".into());
     }
     let names: Vec<&'static str> = pending.parts.iter().map(|(part, _)| part.name()).collect();
     let base = PartsView { version: Some(pending.version.clone()), notes: pending.notes.clone(), names, ..PartsView::default() };
@@ -622,10 +622,10 @@ pub async fn apply(app: &AppHandle) -> Result<(), String> {
 }
 
 async fn apply_part(components: &Components, stack: &Stack, part: Part, offer: &Offer, step: &impl Fn(String)) -> Result<(), String> {
-    let bundle = components.bundle.clone().ok_or("This build of Loka takes full updates only.")?;
-    let public_key = components.public_key.clone().ok_or("This build of Loka has no update key.")?;
+    let bundle = components.bundle.clone().ok_or("This build of Kalo takes full updates only.")?;
+    let public_key = components.public_key.clone().ok_or("This build of Kalo has no update key.")?;
     if !expected_file(part, offer) {
-        return Err("The update points at an unexpected file. Loka did not install it.".into());
+        return Err("The update points at an unexpected file. Kalo did not install it.".into());
     }
     let bytes = download(&offer.url).await?;
     step(format!("Checking the new {}", label(part)));
@@ -672,7 +672,7 @@ async fn apply_part(components: &Components, stack: &Stack, part: Part, offer: &
     };
     if keeps_data {
         return Err(format!(
-            "The new {} did not start: {error}. It may already have updated your data, so Loka keeps it and keeps retrying. Check the {} log.",
+            "The new {} did not start: {error}. It may already have updated your data, so Kalo keeps it and keeps retrying. Check the {} log.",
             label(part),
             part.name()
         ));
@@ -690,7 +690,7 @@ async fn apply_part(components: &Components, stack: &Stack, part: Part, offer: &
     };
     let _ = std::fs::remove_dir_all(components.store.dir(part, &installed));
     match back {
-        Ok(()) => Err(format!("The new {} did not start, so Loka went back to the one you had: {error}", label(part))),
+        Ok(()) => Err(format!("The new {} did not start, so Kalo went back to the one you had: {error}", label(part))),
         Err(again) => Err(format!("The new {} did not start ({error}) and the previous one did not come back either ({again}). Choose Reload from the View menu.", label(part))),
     }
 }

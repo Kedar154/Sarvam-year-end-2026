@@ -175,9 +175,9 @@ pub(crate) fn arrival(method: &str, target: &str, state: &str, site: &str) -> Ar
     }
 }
 
-const PAGE_DONE: &str = "Loka on your Mac is taking it from here. You can close this tab.";
-const PAGE_WRONG: &str = "This link does not match the upgrade Loka started on this Mac. Go back to Loka and try again.";
-const PAGE_UNREADABLE: &str = "Loka on your Mac could not read this link. Go back to Loka and try again, or update Loka first.";
+const PAGE_DONE: &str = "Kalo on your Mac is taking it from here. You can close this tab.";
+const PAGE_WRONG: &str = "This link does not match the upgrade Kalo started on this Mac. Go back to Kalo and try again.";
+const PAGE_UNREADABLE: &str = "Kalo on your Mac could not read this link. Go back to Kalo and try again, or update Kalo first.";
 const PAGE_MISSING: &str = "Nothing here.";
 
 pub(crate) fn http_page(status: u16, text: &str) -> Vec<u8> {
@@ -187,7 +187,7 @@ pub(crate) fn http_page(status: u16, text: &str) -> Vec<u8> {
         _ => "Not Found",
     };
     let body = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Loka</title></head><body style=\"font-family:-apple-system,system-ui,sans-serif;margin:4rem auto;max-width:32rem;line-height:1.5;padding:0 1rem\"><h1 style=\"font-size:1.25rem\">Loka</h1><p>{text}</p></body></html>"
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Kalo</title></head><body style=\"font-family:-apple-system,system-ui,sans-serif;margin:4rem auto;max-width:32rem;line-height:1.5;padding:0 1rem\"><h1 style=\"font-size:1.25rem\">Kalo</h1><p>{text}</p></body></html>"
     );
     format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n{body}",
