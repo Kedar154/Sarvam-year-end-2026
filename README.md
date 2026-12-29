@@ -488,7 +488,110 @@ Open the printed link within 120 seconds to establish your local session. It red
 - If agents remain queued, check the runner terminal and ensure the selected coding CLI is installed and signed in. If teaching or speech fails, check the Sarvam key and restart the teaching service.
 - The frontend's initial compilation needs access to Google Fonts. Restore network access if font downloads fail.
 
-Windows users can open Ubuntu in WSL2 and follow the Linux instructions with dependencies installed inside WSL and Docker available there.
+### Windows (Ubuntu on WSL2)
+
+Run the full workspace inside Ubuntu on WSL2 and open it in your Windows browser. These steps use PostgreSQL directly in Ubuntu, so Docker is not required. Install [WSL and Ubuntu](https://learn.microsoft.com/en-us/windows/wsl/install) if needed. From PowerShell, open Ubuntu:
+
+```powershell
+wsl -d Ubuntu
+```
+
+Skip that command if an Ubuntu terminal is already open. Run all remaining commands in Ubuntu, not PowerShell. Install Git, the compiler, Python, Node 22, Rust and a coding CLI as described in steps 1 and 2 above, **skipping the Docker installation and Docker database commands**. Clone and build the workspace inside WSL as in step 2; skip cloning, dependency installation and the build on later launches unless they need updating. Throughout this section, replace `/path/to/Sarvam-year-end-2026` with the path to your checkout inside Ubuntu.
+
+#### 1. Install and start PostgreSQL
+
+Install PostgreSQL and its client tools, then start the server:
+
+```bash
+sudo apt update
+sudo apt install -y postgresql postgresql-contrib
+sudo service postgresql start
+```
+
+Skip installation if PostgreSQL is already installed. The service must be running each time you launch Kalo; after restarting WSL, start it again with `sudo service postgresql start`.
+
+#### 2. Create the database and user
+
+Run this once for a new local database. Skip it if the `kalo` user and database already exist and you know their credentials.
+
+```bash
+sudo -u postgres psql
+```
+
+At the PostgreSQL prompt, enter:
+
+```sql
+CREATE USER kalo WITH PASSWORD 'kalo_local_dev';
+CREATE DATABASE kalo OWNER kalo;
+\q
+```
+
+The last command exits the PostgreSQL prompt. These credentials are for the local development database.
+
+#### 3. Verify the connection
+
+This checks that PostgreSQL accepts TCP connections and that the user can access the database. You can skip it on later launches if the database is working.
+
+```bash
+psql -h 127.0.0.1 -p 5432 -U kalo -d kalo -c "SELECT 1;"
+```
+
+Enter `kalo_local_dev` when prompted. A result containing `1` confirms the connection.
+
+#### 4. Configure and start the workspace
+
+From the workspace directory, follow step 4 above to create `.env`, generate the persistent encryption key, and configure the Sarvam teaching service. Use this database URL in `workspace/.env` **instead of the Docker URL**:
+
+```dotenv
+DATABASE_URL=postgres://kalo:kalo_local_dev@127.0.0.1:5432/kalo
+```
+
+Keep the other API settings from step 4, including `AUTH_DISABLED=true`, `API_BIND_HOST=127.0.0.1`, `PORT=8082`, `LOKA_APP_SESSION_FILE=target/local-dev/app-session.key`, and `WORLD_APP_URL=http://127.0.0.1:3000`. Configuration and key generation are one-time steps; preserve the existing key and settings on later launches.
+
+Start the API, teaching service, and frontend in **three separate Ubuntu terminals**, from `workspace/`, as in step 5 above:
+
+```bash
+cd /path/to/Sarvam-year-end-2026/workspace
+./target/debug/loka-api
+```
+
+```bash
+cd /path/to/Sarvam-year-end-2026/workspace/sarvam_service
+.venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8081
+```
+
+```bash
+cd /path/to/Sarvam-year-end-2026/workspace/frontend
+API_URL=http://127.0.0.1:8081 NEXT_TELEMETRY_DISABLED=1 \
+  npm run dev -- --webpack --hostname 127.0.0.1 --port 3000
+```
+
+Leave the three terminals running. The API applies database migrations on startup; the teaching service handles Sarvam features and proxies API requests; the frontend serves the browser app. Start them on each launch unless they are already running.
+
+In a fourth Ubuntu terminal, follow step 6 above to register a coding runner **once** and start it. On later launches, skip registration and reuse the saved credentials:
+
+```bash
+cd /path/to/Sarvam-year-end-2026/workspace
+set -a
+. ./target/local-dev/runner.env
+set +a
+./target/debug/loka-agent runner
+```
+
+The runner executes tasks using the coding CLI signed in inside WSL. Leave its terminal running.
+
+#### 5. Open the app in Windows
+
+In another Ubuntu terminal, generate a short-lived login link:
+
+```bash
+cd /path/to/Sarvam-year-end-2026/workspace
+./target/debug/loka-api login-link http://127.0.0.1:3000
+```
+
+Open the printed link in your Windows browser within 120 seconds. It creates the browser session and opens **http://127.0.0.1:3000/world**. Generate a fresh link if it expires or the browser needs a new session. Stop the four services with **Ctrl+C** in their terminals.
+
+The manual launch above uses the binaries built by `cargo build` in `target/debug/`. The existing `scripts/run-local.py` expects separate pre-existing runtime files and build paths, so it is not the fresh-install launch command in this guide. See [Microsoft's WSL database guide](https://learn.microsoft.com/en-us/windows/wsl/tutorials/wsl-database) for more on PostgreSQL in WSL.
 
 ---
 
