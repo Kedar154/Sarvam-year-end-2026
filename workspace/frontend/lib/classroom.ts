@@ -6,7 +6,12 @@ export interface LeadSubmission {
   revision: number;
   action: "answer" | "uncertainty" | "clarification" | "question_feedback" | "skip" | "cancel" | "retry";
   option_id?: string;
+  input_method?: "text" | "voice" | "option";
+  transcript_id?: string;
+  transcript_edited?: boolean;
 }
+
+export type FeedbackOutcome = "correct" | "incorrect" | "partial" | "uncertain" | "info";
 
 export interface LeadState {
   version: number;
@@ -21,6 +26,8 @@ export interface LeadState {
   total: number;
   feedback: string;
   error: string | null;
+  last_outcome?: FeedbackOutcome | null;
+  last_feedback_id?: string | null;
   constraints: string[];
   assumptions: string[];
   decisions: { id: string; component: string; skill_name: string; resolution: string | null; source: string | null }[];

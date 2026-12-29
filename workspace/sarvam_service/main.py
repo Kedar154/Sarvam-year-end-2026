@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import base64
 import asyncio
+from collections import deque
 import json
+import logging
 import re
 import copy
 import hashlib
+import time
 from uuid import UUID, uuid4
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
@@ -43,6 +46,43 @@ from lead_pipeline import (
 )
 from knowledge_graph import SYNTHESIS_VALIDATOR_VERSION
 from task_brief import implementation_brief
+from voice_pipeline import (
+    AudioValidationError,
+    ReadoutMode,
+    SpeechKind,
+    build_segment_manifest,
+    detect_standalone_option,
+    extract_question_keyterms,
+    validate_audio_bytes,
+)
+
+logger = logging.getLogger(__name__)
+
+class SpeechSynthesisRequest(BaseModel):
+    question_id: str = Field(min_length=1, max_length=100)
+    revision: int = Field(ge=1)
+    kind: SpeechKind
+    language_code: str | None = Field(default=None, max_length=20)
+    readout_mode: ReadoutMode = "concise"
+    segment_index: int = Field(default=0, ge=0, le=50)
+    content_version: str | None = Field(default=None, max_length=64)
+
+
+class _UserRateLimiter:
+    def __init__(self, max_per_minute: int) -> None:
+        self.max_per_minute = max(1, max_per_minute)
+        self._hits: dict[str, deque[float]] = {}
+
+    def allow(self, user_id: str) -> bool:
+        now = time.monotonic()
+        cutoff = now - 60.0
+        bucket = self._hits.setdefault(user_id, deque())
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= self.max_per_minute:
+            return False
+        bucket.append(now)
+        return True
 
 MAX_AUDIO_BYTES = 16 * 1024 * 1024
 HOP_BY_HOP_HEADERS = {
@@ -255,6 +295,8 @@ def create_app(
     active_ctx = ActiveInterceptContext(enabled=cfg.enable_auto_teach_intercept)
     flows = TeachingFlowStore(cfg.skill_store_path.with_name("teaching_flows.sqlite3"))
     flow_locks: dict[str, asyncio.Lock] = {}
+    speech_semaphore = asyncio.Semaphore(cfg.speech_concurrency_limit)
+    speech_limiter = _UserRateLimiter(cfg.speech_user_rate_limit_per_minute)
 
     app = FastAPI(
         title="Loka x Sarvam Python Layer (On Top of Rust)",
@@ -368,7 +410,7 @@ def create_app(
             "sarvam_api_key_configured": cfg.has_api_key,
             "loka_rust_api_url": cfg.loka_rust_api_url,
             "auto_teach_intercept_enabled": active_ctx.enabled,
-            "models": {"decision": "sarvam-prism", "stt": "saaras:v4"},
+            "models": {"decision": "sarvam-prism", "stt": cfg.stt_model, "tts": cfg.tts_model},
         }
 
     @app.get("/demo", response_class=HTMLResponse)
@@ -990,9 +1032,18 @@ def create_app(
                 updated["lead"]["lesson_id"] = lead["lesson_id"]
                 updated["lead"]["revision"] = lead["revision"] + 1
             else:
+                if submission.transcript_id:
+                    record = flows.get_transcript(submission.transcript_id)
+                    if not record or record["owner_id"] != user_id or record["lesson_id"] != lead["lesson_id"]:
+                        return JSONResponse(status_code=403, content={"error": "Transcript reference is not valid for this Classroom."})
+                    if record["question_id"] != lead["question_id"] or record["revision"] != lead["revision"]:
+                        return JSONResponse(status_code=409, content={"error": "Transcript belongs to an earlier question. Review before sending."})
                 option = submission.option_id
-                if option is None and re.fullmatch(r"[A-Da-d](?:[.)])?", text):
-                    option = text[0].upper()
+                if option is None and action == "answer":
+                    current_options = (public_lead(lead).get("question") or {}).get("options") or []
+                    matched = detect_standalone_option(text, current_options)
+                    if matched is not None:
+                        option = matched["id"]
                 await respond_to_lead(updated, sarvam, text, action, option)
         except SarvamError as exc:
             return JSONResponse(status_code=503, content={"error": str(exc), "assessment_status": "unverified"})
@@ -1011,14 +1062,306 @@ def create_app(
             return response
         return await _finish_lead(request, scope, updated, submission.event_id, fingerprint, json.loads(response.body))
 
-    @app.get("/api/sarvam/classrooms/{classroom_id}")
-    async def lead_classroom(classroom_id: str, request: Request) -> Response:
+    async def _require_lesson_owner(classroom_id: str, request: Request) -> tuple[str | None, dict | None, Response | None]:
+        owner = await _task_request(request, "GET", "/api/world/me")
+        if not owner.is_success:
+            return None, None, Response(content=owner.content, status_code=owner.status_code, media_type="application/json")
+        user_id = owner.json().get("id")
+        if not isinstance(user_id, str) or not user_id:
+            return None, None, JSONResponse(status_code=401, content={"error": "Authentication required."})
+        flow = flows.get(f"lesson:{classroom_id}")
+        if not flow or flow.get("user_id") != user_id or not flow.get("lead"):
+            return None, None, JSONResponse(status_code=404, content={"error": "Classroom not found."})
+        return user_id, flow, None
+
+    @app.get("/api/sarvam/speech/capabilities")
+    async def speech_capabilities(request: Request) -> Response:
         owner = await _task_request(request, "GET", "/api/world/me")
         if not owner.is_success:
             return Response(content=owner.content, status_code=owner.status_code, media_type="application/json")
-        flow = flows.get(f"lesson:{classroom_id}")
-        if not flow or flow.get("user_id") != owner.json().get("id") or not flow.get("lead"):
-            return JSONResponse(status_code=404, content={"error": "Classroom not found."})
+        user_id = owner.json().get("id")
+        if not isinstance(user_id, str) or not user_id:
+            return JSONResponse(status_code=401, content={"error": "Authentication required."})
+        configured = cfg.has_api_key
+        return JSONResponse(content={
+            "tts_available": configured,
+            "stt_available": configured,
+            "provider_name": "Sarvam AI",
+            "tts_model": cfg.tts_model,
+            "stt_model": cfg.stt_model,
+            "tts_speaker": cfg.tts_speaker,
+            "tts_codec": cfg.tts_codec,
+            "default_language": cfg.tts_default_language,
+            "tts_languages": list(cfg.tts_supported_languages),
+            "stt_languages": list(cfg.stt_supported_languages),
+            "stt_modes": ["transcribe", "codemix", "translate", "verbatim", "translit"],
+            "max_upload_bytes": cfg.stt_max_upload_bytes,
+            "max_duration_seconds": cfg.stt_max_duration_seconds,
+            "tts_max_chars": cfg.tts_max_chars,
+            "segment_max_chars": cfg.tts_segment_max_chars,
+            "transcript_ttl_seconds": cfg.speech_transcript_ttl_seconds,
+            "supports_streaming": False,
+        })
+
+    @app.post("/api/sarvam/classrooms/{classroom_id}/speech")
+    async def classroom_speech(classroom_id: str, body: SpeechSynthesisRequest, request: Request) -> Response:
+        req_id = str(uuid4())
+        user_id, flow, err = await _require_lesson_owner(classroom_id, request)
+        if err is not None:
+            return err
+        assert user_id is not None and flow is not None
+        lead = flow["lead"]
+        if body.revision != lead["revision"] or body.question_id != lead["question_id"]:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": "This lesson has moved to a newer turn.",
+                    "code": "stale_turn",
+                    "current_question_id": lead["question_id"],
+                    "current_revision": lead["revision"],
+                },
+            )
+        if not speech_limiter.allow(user_id):
+            return JSONResponse(status_code=429, content={"error": "Too many speech requests. Please wait a moment.", "code": "rate_limited"})
+        visible = public_lead(lead)
+        manifest = build_segment_manifest(
+            visible,
+            kind=body.kind,
+            readout_mode=body.readout_mode,
+            max_chars=cfg.tts_segment_max_chars,
+        )
+        if not manifest.segments:
+            return JSONResponse(status_code=404, content={"error": f"No {body.kind} text is available to read.", "code": "empty_manifest"})
+        if body.content_version and body.content_version != manifest.content_version:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "error": "The speech content changed. Refresh readout to continue.",
+                    "code": "content_version_mismatch",
+                    "current_content_version": manifest.content_version,
+                },
+            )
+        if body.segment_index >= len(manifest.segments):
+            return JSONResponse(
+                status_code=400,
+                content={
+                    "error": "Segment index is out of range.",
+                    "code": "segment_out_of_range",
+                    "segment_count": len(manifest.segments),
+                },
+            )
+        lang = (body.language_code or cfg.tts_default_language).strip()
+        if lang not in cfg.tts_supported_languages:
+            lang = cfg.tts_default_language
+        segment = manifest.segments[body.segment_index]
+        t0 = time.perf_counter()
+        async with speech_semaphore:
+            try:
+                result = await sarvam.synthesize_speech(
+                    text=segment.text,
+                    language_code=lang,
+                )
+            except SarvamError as exc:
+                status = 503 if exc.code in ("not_configured", "upstream_unreachable") or exc.status_code == 503 else 502
+                logger.warning(
+                    "classroom_speech_failed request_id=%s lesson_id=%s kind=%s segment=%d code=%s status=%d",
+                    req_id, lead["lesson_id"], body.kind, body.segment_index, exc.code, status,
+                )
+                return JSONResponse(
+                    status_code=status,
+                    content={"error": "AI voice is temporarily unavailable. You can keep reading and answering.", "code": exc.code, "request_id": req_id},
+                )
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        logger.info(
+            "classroom_speech_ok request_id=%s lesson_id=%s kind=%s segment=%d/%d chars=%d bytes=%d ms=%.1f",
+            req_id, lead["lesson_id"], body.kind, segment.index, len(manifest.segments),
+            len(segment.text), len(result["audio_bytes"]), elapsed_ms,
+        )
+        return JSONResponse(content={
+            "lesson_id": lead["lesson_id"],
+            "question_id": lead["question_id"],
+            "revision": lead["revision"],
+            "kind": body.kind,
+            "readout_mode": manifest.readout_mode,
+            "language_code": result["language_code"],
+            "content_version": manifest.content_version,
+            "segment_index": segment.index,
+            "segment_count": len(manifest.segments),
+            "segment_kind": segment.kind,
+            "segment_text": segment.text,
+            "full_speech_text": manifest.full_speech_text,
+            "has_dense_content": manifest.has_dense_content,
+            "audio_base64": base64.b64encode(result["audio_bytes"]).decode("ascii"),
+            "content_type": result["content_type"],
+            "codec": result["codec"],
+            "model": result["model"],
+            "speaker": result["speaker"],
+            "latency_ms": result["latency_ms"],
+            "request_id": result.get("request_id") or req_id,
+            "ai_generated": True,
+        })
+
+    @app.post("/api/sarvam/classrooms/{classroom_id}/transcripts")
+    async def classroom_transcribe(
+        classroom_id: str,
+        request: Request,
+        file: UploadFile = File(...),
+        question_id: str = Form(...),
+        revision: int = Form(...),
+        capture_id: str = Form(...),
+        language_code: str | None = Form(default=None),
+        mode: SaarasMode = Form(default="transcribe"),
+    ) -> Response:
+        req_id = str(uuid4())
+        user_id, flow, err = await _require_lesson_owner(classroom_id, request)
+        if err is not None:
+            return err
+        assert user_id is not None and flow is not None
+        if not speech_limiter.allow(user_id):
+            return JSONResponse(status_code=429, content={"error": "Too many transcription requests. Please wait a moment.", "code": "rate_limited"})
+        raw_bytes = await file.read(cfg.stt_max_upload_bytes + 1)
+        try:
+            validated = validate_audio_bytes(
+                raw_bytes,
+                file.content_type,
+                max_bytes=cfg.stt_max_upload_bytes,
+                max_duration_seconds=cfg.stt_max_duration_seconds,
+            )
+        except AudioValidationError as exc:
+            logger.warning(
+                "classroom_transcribe_rejected request_id=%s bytes=%d code=%s",
+                req_id, len(raw_bytes), exc.code,
+            )
+            return JSONResponse(status_code=exc.status_code, content={"error": str(exc), "code": exc.code, "request_id": req_id})
+
+        lead = flow["lead"]
+        visible = public_lead(lead)
+        stale = (question_id != lead["question_id"] or revision != lead["revision"])
+        selected_lang = (language_code or "").strip() or None
+        if selected_lang and selected_lang not in cfg.stt_supported_languages:
+            selected_lang = None
+        keyterms = extract_question_keyterms(visible) if not stale else None
+        t0 = time.perf_counter()
+        async with speech_semaphore:
+            try:
+                result = await sarvam.transcribe_audio(
+                    audio_bytes=validated.data,
+                    filename=f"capture.{validated.container}",
+                    content_type=validated.content_type,
+                    mode=mode,
+                    language=selected_lang,
+                    keyterms=keyterms,
+                )
+            except SarvamError as exc:
+                status = 503 if exc.code in ("not_configured", "upstream_unreachable") or exc.status_code == 503 else 502
+                logger.warning(
+                    "classroom_transcribe_failed request_id=%s lesson_id=%s bytes=%d code=%s status=%d",
+                    req_id, lead["lesson_id"], len(validated.data), exc.code, status,
+                )
+                return JSONResponse(
+                    status_code=status,
+                    content={"error": "Could not transcribe right now. Retry or type your answer.", "code": exc.code, "request_id": req_id},
+                )
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        transcript_text = str(result.get("text") or "").strip()
+        if not transcript_text:
+            logger.info(
+                "classroom_transcribe_empty request_id=%s lesson_id=%s bytes=%d ms=%.1f",
+                req_id, lead["lesson_id"], len(validated.data), elapsed_ms,
+            )
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "ok": False,
+                    "error": "No speech was detected. Record again or type your answer.",
+                    "code": "no_speech",
+                    "capture_id": capture_id,
+                    "lesson_id": lead["lesson_id"],
+                    "question_id": question_id,
+                    "revision": revision,
+                    "current_question_id": lead["question_id"],
+                    "current_revision": lead["revision"],
+                    "stale": stale,
+                    "partial": False,
+                    "text": "",
+                    "request_id": result.get("request_id") or req_id,
+                },
+            )
+        partial = bool(result.get("partial", False))
+        transcript_id = str(uuid4())
+        saved = flows.save_transcript(
+            transcript_id=transcript_id,
+            owner_id=user_id,
+            lesson_id=lead["lesson_id"],
+            question_id=question_id,
+            revision=revision,
+            capture_id=capture_id,
+            text=transcript_text,
+            language_code=result.get("language_code"),
+            mode=result.get("mode") or mode,
+            partial=partial,
+            ttl_seconds=cfg.speech_transcript_ttl_seconds,
+        )
+        suggested = None
+        if not stale and not partial:
+            current_options = (visible.get("question") or {}).get("options") or []
+            suggested = detect_standalone_option(transcript_text, current_options)
+        logger.info(
+            "classroom_transcribe_ok request_id=%s lesson_id=%s bytes=%d duration=%s stale=%s ms=%.1f",
+            req_id, lead["lesson_id"], len(validated.data),
+            f"{validated.duration_seconds:.2f}" if validated.duration_seconds is not None else "n/a",
+            stale, elapsed_ms,
+        )
+        return JSONResponse(content={
+            "ok": True,
+            "transcript_id": saved["transcript_id"],
+            "text": saved["text"],
+            "language_code": saved["language_code"],
+            "mode": saved["mode"],
+            "model": result.get("model") or cfg.stt_model,
+            "capture_id": capture_id,
+            "lesson_id": lead["lesson_id"],
+            "question_id": question_id,
+            "revision": revision,
+            "current_question_id": lead["question_id"],
+            "current_revision": lead["revision"],
+            "stale": stale,
+            "partial": partial,
+            "suggested_option_id": suggested["id"] if suggested else None,
+            "suggested_option_text": suggested["text"] if suggested else None,
+            "expires_at": saved["expires_at"],
+            "latency_ms": result.get("latency_ms"),
+            "request_id": result.get("request_id") or req_id,
+        })
+
+    @app.get("/api/sarvam/classrooms/{classroom_id}/transcripts/{transcript_id}")
+    async def get_classroom_transcript(classroom_id: str, transcript_id: str, request: Request) -> Response:
+        user_id, flow, err = await _require_lesson_owner(classroom_id, request)
+        if err is not None:
+            return err
+        assert user_id is not None and flow is not None
+        record = flows.get_transcript(transcript_id)
+        if not record or record["owner_id"] != user_id or record["lesson_id"] != flow["lead"]["lesson_id"]:
+            return JSONResponse(status_code=404, content={"error": "Transcript not found."})
+        return JSONResponse(content={
+            "transcript_id": record["transcript_id"],
+            "lesson_id": record["lesson_id"],
+            "question_id": record["question_id"],
+            "revision": record["revision"],
+            "capture_id": record["capture_id"],
+            "text": record["text"],
+            "language_code": record["language_code"],
+            "mode": record["mode"],
+            "partial": record["partial"],
+            "expires_at": record["expires_at"],
+        })
+
+    @app.get("/api/sarvam/classrooms/{classroom_id}")
+    async def lead_classroom(classroom_id: str, request: Request) -> Response:
+        _user_id, flow, err = await _require_lesson_owner(classroom_id, request)
+        if err is not None:
+            return err
+        assert flow is not None
         return JSONResponse(content=public_lead(flow["lead"]))
 
     @app.get("/api/sarvam/learning/history")

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import time
 from typing import Any
@@ -15,7 +17,6 @@ SKILL_LEVEL_WEIGHTS = {
     "intermediate": 55.0,
     "proficient": 76.0,
     "expert": 93.0,
-    # Live Sarvam Prism `score` responses key probabilities by string indices "0".."4"
     "0": 12.0,
     "1": 30.0,
     "2": 55.0,
@@ -47,14 +48,33 @@ LANG_MAP = {
     "ml": "ml-IN",
     "mr": "mr-IN",
     "od": "od-IN",
+    "or": "od-IN",
     "pa": "pa-IN",
     "ta": "ta-IN",
     "te": "te-IN",
+    "as": "as-IN",
+    "ur": "ur-IN",
+    "ne": "ne-IN",
 }
+
+CODEC_MIME_TYPES = {
+    "mp3": "audio/mpeg",
+    "wav": "audio/wav",
+    "ogg": "audio/ogg",
+    "opus": "audio/ogg",
+    "flac": "audio/flac",
+    "aac": "audio/aac",
+}
+
+MAX_KEYTERMS = 50
+MAX_KEYTERM_LEN = 64
 
 
 class SarvamError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, code: str = "provider_error", status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
 
 
 def _extract_content(data: dict[str, Any]) -> str | None:
@@ -74,27 +94,83 @@ def _extract_content(data: dict[str, Any]) -> str | None:
     return None
 
 
-class SarvamClient:
-    """Async client for Sarvam Prism (Decisions API) and Saaras v4 (Speech-to-Text)."""
+def _clean_keyterms(keyterms: list[str] | None) -> list[str]:
+    if not keyterms:
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in keyterms:
+        term = str(raw).strip()[:MAX_KEYTERM_LEN]
+        if term and term.lower() not in seen:
+            seen.add(term.lower())
+            cleaned.append(term)
+        if len(cleaned) >= MAX_KEYTERMS:
+            break
+    return cleaned
 
+
+def _normalize_language_code(language: str | None) -> str | None:
+    if not language:
+        return None
+    cleaned = language.strip()
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    if low == "unknown":
+        return "unknown"
+    if len(low) in (2, 3) and low in LANG_MAP:
+        return LANG_MAP[low]
+    if "-" in cleaned:
+        parts = cleaned.split("-", 1)
+        if len(parts[0]) in (2, 3) and len(parts[1]) == 2:
+            return f"{parts[0].lower()}-{parts[1].upper()}"
+    return None
+
+
+def _decode_first_audio(data: dict[str, Any]) -> tuple[bytes | None, str | None]:
+    audios = data.get("audios")
+    if not isinstance(audios, list) or not audios:
+        return None, "missing_audio"
+    first = audios[0]
+    if not isinstance(first, str) or not first.strip():
+        return None, "invalid_audio_entry"
+    try:
+        audio_bytes = base64.b64decode(first, validate=True)
+    except (binascii.Error, ValueError):
+        return None, "invalid_audio_base64"
+    if not audio_bytes:
+        return None, "empty_audio_output"
+    return audio_bytes, None
+
+
+class SarvamClient:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
     def _headers(self) -> dict[str, str]:
         if not self.settings.has_api_key:
-            raise SarvamError("SARVAM_API_KEY is not configured")
+            raise SarvamError("SARVAM_API_KEY is not configured", code="not_configured", status_code=503)
         return {"api-subscription-key": self.settings.sarvam_api_key}
 
-    async def _post(self, path: str, *, timeout: float, **kwargs: Any) -> httpx.Response:
-        try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                return await client.post(
-                    f"{self.settings.sarvam_base_url}{path}",
-                    headers=self._headers(),
-                    **kwargs,
-                )
-        except httpx.RequestError as exc:
-            raise SarvamError(f"Sarvam request failed: {type(exc).__name__}") from exc
+    async def _post(self, path: str, *, timeout: float, retries: int = 0, **kwargs: Any) -> httpx.Response:
+        last_exc: Exception | None = None
+        for attempt in range(retries + 1):
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    response = await client.post(
+                        f"{self.settings.sarvam_base_url}{path}",
+                        headers=self._headers(),
+                        **kwargs,
+                    )
+                if response.status_code >= 500 and attempt < retries:
+                    continue
+                return response
+            except httpx.RequestError as exc:
+                last_exc = exc
+                if attempt < retries:
+                    continue
+                raise SarvamError(f"Sarvam request failed: {type(exc).__name__}", code="upstream_unreachable") from exc
+        raise SarvamError(f"Sarvam request failed: {type(last_exc).__name__ if last_exc else 'unknown'}", code="upstream_unreachable")
 
     async def teaching_json(self, contract, instructions: str, data: dict) -> dict:
         payload = {
@@ -115,7 +191,7 @@ class SarvamClient:
         }
         response = await self._post("/v2/chat/completions", timeout=self.settings.teaching_timeout_seconds, json=payload)
         if response.status_code >= 400:
-            raise SarvamError(f"Teaching generation unavailable (HTTP {response.status_code}).")
+            raise SarvamError(f"Teaching generation unavailable (HTTP {response.status_code}).", status_code=response.status_code)
         try:
             choice = response.json()["choices"][0]
             if choice.get("finish_reason") not in (None, "stop"):
@@ -147,7 +223,7 @@ class SarvamClient:
             "model": "sarvam-prism", "state": {"task": task, "decision": decision, "learner_answer": answer}, "questions": questions,
         })
         if response.status_code >= 400:
-            raise SarvamError(f"Prism assessment unavailable (HTTP {response.status_code}). Your question remains open.")
+            raise SarvamError(f"Prism assessment unavailable (HTTP {response.status_code}). Your question remains open.", status_code=response.status_code)
         try:
             answers = response.json()["answers"]
             result = answers["assessment"]
@@ -171,7 +247,6 @@ class SarvamClient:
             raise SarvamError("Prism could not reliably assess this response. Retry or ask for an explanation; no credit was awarded.") from exc
 
     async def decide_teaching_mode(self, state: dict[str, Any]) -> dict[str, Any]:
-        """Call Sarvam Prism (/v2/systemone) with a typed choice question for the 3 teaching modes."""
         payload = {
             "model": "sarvam-prism",
             "state": state,
@@ -193,7 +268,7 @@ class SarvamClient:
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if resp.status_code >= 400:
-            raise SarvamError(f"Prism HTTP {resp.status_code}: {resp.text[:300]}")
+            raise SarvamError(f"Prism HTTP {resp.status_code}: {resp.text[:300]}", status_code=resp.status_code)
 
         data = resp.json()
         answer = (data.get("answers") or {}).get("mode")
@@ -218,7 +293,6 @@ class SarvamClient:
         evidence_text: str,
         evidence_kind: str = "user_explanation",
     ) -> dict[str, Any]:
-        """Call Sarvam Prism (/v2/systemone) with a typed score question to estimate skill score Y (0-100)."""
         payload = {
             "model": "sarvam-prism",
             "state": {
@@ -244,7 +318,7 @@ class SarvamClient:
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if resp.status_code >= 400:
-            raise SarvamError(f"Prism skill score HTTP {resp.status_code}: {resp.text[:300]}")
+            raise SarvamError(f"Prism skill score HTTP {resp.status_code}: {resp.text[:300]}", status_code=resp.status_code)
 
         data = resp.json()
         answer = (data.get("answers") or {}).get("skill_eval")
@@ -270,7 +344,6 @@ class SarvamClient:
             if isinstance(raw_score, str) and raw_score in SKILL_LEVEL_WEIGHTS:
                 expected_score = SKILL_LEVEL_WEIGHTS[raw_score]
             elif isinstance(raw_score, (int, float)):
-                # Normalize 0..1 or 0..4 index to 0..100
                 expected_score = float(raw_score) * 100.0 if raw_score <= 1.0 else min(100.0, float(raw_score) * 20.0)
             else:
                 expected_score = 50.0
@@ -289,37 +362,130 @@ class SarvamClient:
         content_type: str = "audio/wav",
         mode: str = "transcribe",
         language: str | None = None,
+        keyterms: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Call Sarvam Saaras v4 (/speech-to-text) on audio clips <= 30s."""
         if not audio_bytes:
-            raise SarvamError("Audio file is empty")
+            raise SarvamError("Audio file is empty", code="empty_audio", status_code=400)
 
+        model = self.settings.stt_model
         form_data: dict[str, str] = {
-            "model": "saaras:v4",
+            "model": model,
             "mode": mode,
         }
-        if language:
-            cleaned = language.strip()
-            if len(cleaned) == 2 and cleaned.lower() in LANG_MAP:
-                form_data["language_code"] = LANG_MAP[cleaned.lower()]
-            elif "-" in cleaned or cleaned == "unknown":
-                form_data["language_code"] = cleaned
+        normalized_lang = _normalize_language_code(language)
+        if normalized_lang:
+            form_data["language_code"] = normalized_lang
+        cleaned_terms = _clean_keyterms(keyterms)
+        if cleaned_terms:
+            form_data["keyterms"] = json.dumps(cleaned_terms)
 
-        files = {"file": (filename, audio_bytes, content_type)}
+        files = {"file": (filename or "recording.wav", audio_bytes, content_type or "audio/wav")}
         t0 = time.perf_counter()
         resp = await self._post(
-            "/speech-to-text", timeout=self.settings.saaras_timeout_seconds,
-            data=form_data, files=files,
+            "/speech-to-text",
+            timeout=self.settings.saaras_timeout_seconds,
+            retries=1,
+            data=form_data,
+            files=files,
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if resp.status_code >= 400:
-            raise SarvamError(f"Saaras HTTP {resp.status_code}: {resp.text[:300]}")
+            raise SarvamError(
+                f"Saaras HTTP {resp.status_code}",
+                code="stt_upstream_error",
+                status_code=resp.status_code,
+            )
 
-        data = resp.json()
-        transcript = str(data.get("transcript", "")).strip()
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise SarvamError("Saaras returned invalid JSON", code="stt_invalid_response") from exc
+
+        raw_transcript = data.get("transcript")
+        if not isinstance(raw_transcript, str):
+            raw_transcript = data.get("text")
+        if not isinstance(raw_transcript, str):
+            raise SarvamError("Saaras response did not include a transcript", code="stt_missing_transcript")
+
         return {
-            "text": transcript,
-            "language_code": data.get("language_code"),
+            "text": raw_transcript.strip(),
+            "language_code": data.get("language_code") if isinstance(data.get("language_code"), str) else None,
             "mode": mode,
+            "model": model,
+            "request_id": data.get("request_id") if isinstance(data.get("request_id"), str) else None,
+            "latency_ms": latency_ms,
+        }
+
+    async def synthesize_speech(
+        self,
+        *,
+        text: str,
+        language_code: str | None = None,
+        speaker: str | None = None,
+        codec: str | None = None,
+        sample_rate: int | None = None,
+    ) -> dict[str, Any]:
+        capped_text = (text or "").strip()
+        if not capped_text:
+            raise SarvamError("Speech text cannot be empty", code="empty_text", status_code=400)
+        if len(capped_text) > self.settings.tts_max_chars:
+            capped_text = capped_text[: self.settings.tts_max_chars]
+
+        resolved_lang = _normalize_language_code(language_code) or self.settings.tts_default_language
+        resolved_model = self.settings.tts_model
+        resolved_speaker = (speaker or self.settings.tts_speaker).strip()
+        resolved_codec = (codec or self.settings.tts_codec).strip().lower()
+        resolved_rate = int(sample_rate or self.settings.tts_sample_rate)
+
+        payload: dict[str, Any] = {
+            "model": resolved_model,
+            "speaker": resolved_speaker,
+            "language_code": resolved_lang,
+            "output_audio_codec": resolved_codec,
+            "speech_sample_rate": resolved_rate,
+            "text": capped_text,
+        }
+        t0 = time.perf_counter()
+        resp = await self._post(
+            "/text-to-speech",
+            timeout=self.settings.tts_timeout_seconds,
+            retries=1,
+            json=payload,
+        )
+        if resp.status_code in (400, 422) and "language_code" in (resp.text or "").lower():
+            fallback_payload = dict(payload)
+            fallback_payload.pop("language_code", None)
+            fallback_payload["target_language_code"] = resolved_lang
+            resp = await self._post(
+                "/text-to-speech",
+                timeout=self.settings.tts_timeout_seconds,
+                retries=1,
+                json=fallback_payload,
+            )
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if resp.status_code >= 400:
+            raise SarvamError(
+                f"Bulbul HTTP {resp.status_code}",
+                code="tts_upstream_error",
+                status_code=resp.status_code,
+            )
+
+        try:
+            data = resp.json()
+        except ValueError as exc:
+            raise SarvamError("Bulbul returned invalid JSON", code="tts_invalid_response") from exc
+
+        audio_bytes, decode_err = _decode_first_audio(data)
+        if audio_bytes is None:
+            raise SarvamError(f"Bulbul returned unusable audio ({decode_err})", code=decode_err or "tts_invalid_audio")
+
+        return {
+            "audio_bytes": audio_bytes,
+            "content_type": CODEC_MIME_TYPES.get(resolved_codec, "audio/mpeg"),
+            "codec": resolved_codec,
+            "model": resolved_model,
+            "speaker": resolved_speaker,
+            "language_code": resolved_lang,
+            "request_id": data.get("request_id") if isinstance(data.get("request_id"), str) else None,
             "latency_ms": latency_ms,
         }

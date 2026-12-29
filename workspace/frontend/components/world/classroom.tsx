@@ -1,18 +1,30 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, Chalkboard, Microphone, PaperPlaneRight } from "@phosphor-icons/react";
+import {
+  ArrowCounterClockwise,
+  ArrowRight,
+  Chalkboard,
+  Microphone,
+  PaperPlaneRight,
+  Play,
+  SpeakerHigh,
+  SpeakerSlash,
+  Stop,
+  WarningCircle,
+} from "@phosphor-icons/react";
 import type { ClassroomLesson, LeadState, LeadSubmission } from "@/lib/classroom";
+import { canStartRecordingNow, canSubmitOptionNow, canTypeNow, detectStandaloneOption } from "@/lib/voice-controller";
 import type { WorldAgent } from "@/lib/world";
 import { cn } from "@/lib/utils";
 import { AgentFace } from "./channel-ui";
 import { MessageStamp, RichText } from "./chat-kit";
-import { TextArea } from "./controls";
+import { useClassroomVoice } from "./classroom-voice";
+import { TextArea, WSelect } from "./controls";
 import { useDraft } from "./drafts";
 import { CloseButton } from "./settings-shell";
 import { Shimmer } from "./shimmer";
-import { useDictation } from "./voice-ui";
-import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, PILL_INFO, PILL_NEUTRAL } from "./styles";
+import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, PILL_INFO, PILL_NEUTRAL, PILL_WARN } from "./styles";
 
 export function BlackboardCard({ lesson, onOpen }: { lesson: ClassroomLesson; onOpen: () => void }) {
   return (
@@ -24,6 +36,20 @@ export function BlackboardCard({ lesson, onOpen }: { lesson: ClassroomLesson; on
     </button>
   );
 }
+
+const LANGUAGE_LABELS: Record<string, string> = {
+  "en-IN": "English (IN)",
+  "hi-IN": "Hindi",
+  "bn-IN": "Bengali",
+  "ta-IN": "Tamil",
+  "te-IN": "Telugu",
+  "kn-IN": "Kannada",
+  "ml-IN": "Malayalam",
+  "mr-IN": "Marathi",
+  "gu-IN": "Gujarati",
+  "pa-IN": "Punjabi",
+  "od-IN": "Odia",
+};
 
 export function Classroom({ lesson, agent, handles, canSend, busy, onSend, onClose, onOpenAgent }: {
   lesson: ClassroomLesson;
@@ -42,63 +68,291 @@ export function Classroom({ lesson, agent, handles, canSend, busy, onSend, onClo
   const [lead, setLead] = useState<LeadState | undefined>(lesson.lead);
   const retry = useRef<{ key: string; submission: LeadSubmission } | null>(null);
   const custom = useRef<HTMLTextAreaElement>(null);
-  const beforeSpeech = useRef("");
-  const dictation = useDictation({
-    onText: () => {},
-    onDone: (text) => { if (text.trim()) setDraft([beforeSpeech.current.trim(), text.trim()].filter(Boolean).join(" ")); },
-    onCancel: () => {},
-  }, "wispr");
-  const refreshLead = async () => {
+  const scroll = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+
+  const voice = useClassroomVoice({
+    classroomId: lesson.rootMessageId,
+    lead,
+    active: lesson.active,
+    onDraftFromTranscript: (text) => setDraft(text),
+  });
+
+  const refreshLead = async (): Promise<LeadState | undefined> => {
     const response = await fetch(`/api/sarvam/classrooms/${lesson.rootMessageId}`, { cache: "no-store" });
-    if (response.ok) setLead(await response.json());
+    if (response.ok) {
+      const next = (await response.json()) as LeadState;
+      setLead(next);
+      return next;
+    }
+    return undefined;
   };
+
   useEffect(() => {
     setLead(lesson.lead);
     if (lesson.lead) void refreshLead().catch(() => {});
   }, [lesson.rootMessageId, lesson.lead?.revision]);
-  const scroll = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
-  const locked = sending || busy || lesson.pendingReply || dictation.state !== "idle";
+
   useEffect(() => {
     if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [lesson.messages.length, lesson.pendingReply, pendingText]);
-  const send = async (text: string, clear = true, action: LeadSubmission["action"] = "answer", optionId?: string) => {
-    if (!text.trim() || locked || !canSend) return;
+
+  const speechState = voice.state.speechState;
+  const awaitingContinuation = voice.state.awaitingContinuation;
+  const isPlaying = speechState === "PLAYING_QUESTION" || speechState === "PLAYING_FEEDBACK";
+  const isRecording = speechState === "RECORDING";
+  const isTranscribing = speechState === "TRANSCRIBING";
+  const isReviewing = speechState === "REVIEWING_DRAFT";
+
+  const submissionLocked =
+    sending ||
+    busy ||
+    lesson.pendingReply ||
+    voice.state.submissionPending ||
+    voice.state.assessmentPending;
+
+  const optionAllowed = canSend && !submissionLocked && canSubmitOptionNow(voice.state);
+  const recordAllowed = canSend && !submissionLocked && canStartRecordingNow(voice.state);
+  const typingAllowed = canSend && !submissionLocked && canTypeNow(voice.state);
+
+  const send = async (
+    text: string,
+    clear = true,
+    action: LeadSubmission["action"] = "answer",
+    optionId?: string,
+    inputMethod?: "text" | "voice" | "option",
+  ) => {
+    const trimmed = text.trim();
+    if (!trimmed || !canSend || submissionLocked) return;
+    if (action !== "skip" && action !== "cancel" && action !== "retry" && awaitingContinuation) return;
+    if (isRecording || isTranscribing || voice.state.micRequestPending) {
+      if (optionId) return;
+    }
+
+    const effectiveMethod: "text" | "voice" | "option" =
+      inputMethod ?? (optionId ? "option" : voice.state.activeTranscript ? "voice" : "text");
+
+    voice.notifySubmitStart(effectiveMethod);
     setSending(true);
-    setPendingText(text);
+    setPendingText(trimmed);
     setError(null);
     follow.current = true;
     try {
       let submission: LeadSubmission | undefined;
       if (lead && lesson.active) {
-        const key = JSON.stringify([text.trim(), action, optionId, lead.revision]);
-        if (retry.current?.key !== key) retry.current = { key, submission: { event_id: crypto.randomUUID(), question_id: lead.question_id, revision: lead.revision, action, option_id: optionId } };
-        submission = retry.current.submission;
+        const key = JSON.stringify([trimmed, action, optionId, lead.revision, effectiveMethod]);
+        if (retry.current?.key !== key) {
+          submission = {
+            event_id: crypto.randomUUID(),
+            question_id: lead.question_id,
+            revision: lead.revision,
+            action,
+            option_id: optionId,
+            input_method: effectiveMethod,
+            transcript_id: effectiveMethod === "voice" ? voice.state.activeTranscript?.transcriptId : undefined,
+            transcript_edited: effectiveMethod === "voice" ? voice.state.activeTranscript?.edited : undefined,
+          };
+          retry.current = { key, submission };
+        } else {
+          submission = retry.current.submission;
+        }
       }
-      await onSend(text.trim(), submission);
+      await onSend(trimmed, submission);
       retry.current = null;
-      await refreshLead().catch(() => {});
+      const nextLead = await refreshLead().catch(() => undefined);
+      voice.notifySubmitSuccess(nextLead);
       if (clear) setDraft("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Your message could not be sent. Please try again.");
+      const msg = err instanceof Error ? err.message : "Your message could not be sent. Please try again.";
+      setError(msg);
+      voice.notifySubmitError(msg);
       void refreshLead().catch(() => {});
     } finally {
       setSending(false);
       setPendingText(null);
     }
   };
+
+  const suggestedOption =
+    voice.state.activeTranscript?.suggestedOption ??
+    (isReviewing && lead?.question ? detectStandaloneOption(draft, lead.question.options) : null);
+
+  const showQuestionAudio = Boolean(lead?.question && lesson.active);
+  const showFeedbackAudio = Boolean(lead?.feedback);
+  const ttsAvailable = voice.capabilities?.tts_available ?? false;
+  const sttAvailable = voice.capabilities?.stt_available ?? true;
+  const providerLabel = voice.capabilities?.provider_name
+    ? `${voice.capabilities.provider_name} voice`
+    : "AI voice";
+
+  const statusText = isRecording
+    ? "Recording your answer"
+    : isTranscribing
+      ? "Transcribing audio"
+      : voice.state.preparingAudio
+        ? "Preparing AI voice"
+        : speechState === "PLAYING_QUESTION"
+          ? "AI voice reading question"
+          : speechState === "PLAYING_FEEDBACK"
+            ? "AI voice reading feedback"
+            : isReviewing
+              ? "Review transcript before sending"
+              : null;
+
+  const isCorrectFeedback = lead?.last_outcome === "correct";
+  const showContinueGate = awaitingContinuation && Boolean(lead?.question || lead?.feedback);
+
   return (
-    <section aria-label="Classroom" data-classroom="" onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } }} className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-w-paper @container">
-      <header className="flex h-12 shrink-0 items-center gap-2.5 border-b border-w-line bg-w-aqua/20 px-4">
+    <section
+      aria-label="Classroom"
+      data-classroom=""
+      data-speech-state={speechState}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          voice.cleanupAll();
+          onClose();
+        }
+      }}
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-w-paper @container"
+    >
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b border-w-line bg-w-aqua/20 px-4">
         <Chalkboard size={19} weight="duotone" className="shrink-0 text-w-link" />
-        <h2 className="min-w-0 flex-1 text-w-sm font-semibold text-w-strong">Classroom</h2>
-        <span className={cn(PILL_NEUTRAL, "hidden @lg:inline-flex")}>{lesson.active ? "Learning together" : "Discussion"}</span>
-        <CloseButton label="Close Classroom" onClose={onClose} className="h-7 w-7" />
+        <h2 className="min-w-0 flex-1 truncate text-w-sm font-semibold text-w-strong">Classroom</h2>
+        {lead && lesson.active && !voice.state.voiceEnabled && (
+          <button
+            type="button"
+            aria-label="Enable voice"
+            onClick={voice.enableVoice}
+            className={BTN_SECONDARY_SM}
+          >
+            <SpeakerHigh size={14} weight="duotone" />
+            <span>Start voice lesson</span>
+          </button>
+        )}
+        {voice.state.voiceEnabled && (
+          <span className={PILL_INFO}>AI voice</span>
+        )}
+        {voice.state.voiceEnabled && (
+          <button
+            type="button"
+            aria-label="Turn voice off"
+            onClick={voice.disableVoice}
+            className={BTN_SECONDARY_SM}
+          >
+            <SpeakerSlash size={14} />
+            <span className="hidden @lg:inline">Turn voice off</span>
+          </button>
+        )}
+        <span className={cn(PILL_NEUTRAL, "hidden @xl:inline-flex")}>
+          {lesson.active ? "Learning together" : "Discussion"}
+        </span>
+        <CloseButton label="Close Classroom" onClose={() => { voice.cleanupAll(); onClose(); }} className="h-7 w-7" />
       </header>
+
+      {lead && (voice.state.voiceEnabled || showQuestionAudio || showFeedbackAudio || statusText) && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-w-line/70 bg-w-card/50 px-4 py-2 text-w-xs">
+          {showQuestionAudio && (
+            <button
+              type="button"
+              disabled={(voice.capabilities !== null && !ttsAvailable) || isRecording || isTranscribing || voice.state.micRequestPending}
+              onClick={() => voice.replayQuestion("concise")}
+              className={BTN_SECONDARY_SM}
+            >
+              <Play size={13} weight="fill" />
+              <span>Replay question</span>
+            </button>
+          )}
+          {showQuestionAudio && (
+            <button
+              type="button"
+              disabled={(voice.capabilities !== null && !ttsAvailable) || isRecording || isTranscribing || voice.state.micRequestPending}
+              onClick={() => voice.replayQuestion("options_only")}
+              className={BTN_SECONDARY_SM}
+            >
+              <span>Read all options</span>
+            </button>
+          )}
+          {showQuestionAudio && (voice.state.hasDenseContent || lead.question?.explanation) && (
+            <button
+              type="button"
+              disabled={(voice.capabilities !== null && !ttsAvailable) || isRecording || isTranscribing || voice.state.micRequestPending}
+              onClick={() => voice.replayQuestion("full")}
+              className={BTN_SECONDARY_SM}
+            >
+              <span>Full explanation</span>
+            </button>
+          )}
+          {showFeedbackAudio && (
+            <button
+              type="button"
+              disabled={(voice.capabilities !== null && !ttsAvailable) || isRecording || isTranscribing || voice.state.micRequestPending}
+              onClick={voice.replayFeedback}
+              className={BTN_SECONDARY_SM}
+            >
+              <ArrowCounterClockwise size={13} />
+              <span>Replay feedback</span>
+            </button>
+          )}
+          {(isPlaying || voice.state.preparingAudio) && (
+            <button type="button" onClick={voice.stopAudio} className={BTN_SECONDARY_SM}>
+              <Stop size={13} weight="fill" />
+              <span>Stop audio</span>
+            </button>
+          )}
+          {voice.capabilities && voice.capabilities.tts_languages.length > 1 && (
+            <WSelect
+              size="sm"
+              ariaLabel="Lesson voice language"
+              value={voice.language}
+              onChange={voice.setLanguage}
+              options={voice.capabilities.tts_languages.map((code) => ({
+                value: code,
+                label: LANGUAGE_LABELS[code] ?? code,
+              }))}
+              className="w-36"
+            />
+          )}
+          <span className="ml-auto flex items-center gap-2 text-w-muted">
+            {statusText ? (
+              <Shimmer className="text-w-xs font-medium">{statusText}</Shimmer>
+            ) : (
+              <span className="hidden @xl:inline">{providerLabel}</span>
+            )}
+          </span>
+        </div>
+      )}
+
+      {voice.state.blockedPlayback && (
+        <div role="alert" className="flex shrink-0 items-center justify-between gap-2 border-b border-w-warn/40 bg-w-lemon px-4 py-2 text-w-xs text-w-warn">
+          <span>Browser paused automatic playback. Start audio directly below.</span>
+          <button type="button" onClick={voice.playBlocked} className={BTN_SECONDARY_SM}>
+            <Play size={13} weight="fill" />
+            <span>{voice.state.blockedPlayback.kind === "feedback" ? "Play feedback" : "Play question"}</span>
+          </button>
+        </div>
+      )}
+
+      {voice.state.transitionTimerActive && (
+        <div role="status" className="flex shrink-0 items-center justify-between gap-2 border-b border-w-teal/30 bg-w-aqua/30 px-4 py-2 text-w-xs text-w-text">
+          <Shimmer>Moving to the next question readout shortly...</Shimmer>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={voice.replayFeedback} className={BTN_SECONDARY_SM}>
+              Replay feedback
+            </button>
+            <button type="button" onClick={voice.stopAudio} className={BTN_SECONDARY_SM}>
+              Stop
+            </button>
+          </div>
+        </div>
+      )}
+
       <details className="shrink-0 border-b border-w-line/70 px-4 py-3 text-w-sm">
         <summary className="cursor-pointer list-none truncate font-medium text-w-text">{lesson.title}<span className="ml-2 text-w-xs font-normal text-w-muted">Task context</span></summary>
         <p className="mt-3 max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-w-xs leading-relaxed text-w-muted">{lesson.task}</p>
       </details>
+
       <div ref={scroll} role="log" aria-label="Classroom conversation" aria-live="polite" onScroll={() => { const el = scroll.current; if (el) follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96; }} className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 @lg:px-5">
         {lead && <details className="rounded-xl border border-w-line2 bg-w-card p-3 text-w-sm" open><summary className="cursor-pointer font-medium text-w-strong">Design plan: {lead.completed} of {lead.total} decisions resolved</summary><ol className="mt-3 space-y-2">{lead.decisions.map((decision) => <li key={decision.id}><span className="font-medium">{decision.component}</span><span className="ml-2 text-w-xs text-w-muted">{decision.resolution ? decision.source === "ai" ? "AI decision" : "Discussed" : "To discuss"}</span>{decision.resolution && <p className="mt-1 text-w-xs text-w-muted">{decision.resolution}</p>}</li>)}</ol></details>}
         {!!lead?.proposed_plan?.length && <details className="rounded-xl border border-w-line2 bg-w-card p-3 text-w-sm" open><summary className="cursor-pointer font-medium text-w-strong">Proposed plan to review together</summary><ol className="mt-3 space-y-2">{lead.proposed_plan.map((item) => <li key={item.component}><span className="font-medium text-w-text">{item.component}</span><p className="mt-1 text-w-xs text-w-muted">{item.proposal}</p></li>)}</ol></details>}
@@ -110,24 +364,244 @@ export function Classroom({ lesson, agent, handles, canSend, busy, onSend, onClo
             <div className={cn("min-w-0", teacher ? "flex-1" : "max-w-[90%]")}>
               <div className={cn("mb-1.5 flex items-center gap-2 text-w-xs text-w-muted", !teacher && "justify-end")}><span className="font-medium">{teacher ? agent.name : "You"}</span><MessageStamp createdAt={message.created_at} /></div>
               <div className={cn("break-words text-w-sm leading-relaxed", !teacher && "rounded-xl rounded-tr-sm border border-w-teal/20 bg-w-aqua/40 px-3.5 py-2.5")}><RichText text={message.body} handles={handles} onOpenAgent={onOpenAgent} className="select-text text-w-text" /></div>
-              {teacher && message.meta?.kind === "ask" && message.meta.choices?.length && <div className="mt-3 grid gap-2">{message.meta.choices.map((choice) => <button key={choice} type="button" disabled={locked || !canSend || !!message.input_resolved_at} onClick={() => void send(choice, false)} className={cn(BTN_SECONDARY_SM, "h-auto justify-start whitespace-normal py-2 text-left")}>{choice}</button>)}</div>}
+              {teacher && message.meta?.kind === "ask" && message.meta.choices?.length && <div className="mt-3 grid gap-2">{message.meta.choices.map((choice) => <button key={choice} type="button" disabled={submissionLocked || !canSend || !!message.input_resolved_at} onClick={() => void send(choice, false, "answer", undefined, "option")} className={cn(BTN_SECONDARY_SM, "h-auto justify-start whitespace-normal py-2 text-left")}>{choice}</button>)}</div>}
             </div>
           </article>;
         })}
-        {lead?.feedback && <p role="status" className="rounded-xl border border-w-teal/20 bg-w-aqua/25 p-3 text-w-sm text-w-text">{lead.feedback}</p>}
-        {lead?.error && <div role="alert" className="rounded-xl border border-w-line2 p-3 text-w-sm text-w-text"><p>{lead.error}</p><button type="button" disabled={locked || !canSend} onClick={() => void send("retry teaching", false, "retry")} className={cn(BTN_SECONDARY_SM, "mt-3")}>Retry teaching</button></div>}
-        {lead?.question && lesson.active && <section aria-label="Current design decision" className="space-y-3 rounded-xl border border-w-teal/30 bg-w-card p-4 text-w-sm"><h3 className="font-semibold text-w-strong">{lead.question.skill_name}</h3>{lead.question.explanation && <p className="text-w-text">{lead.question.explanation}</p>}{lead.question.example && <p className="text-w-muted">{lead.question.example}</p>}<p className="text-w-text">{lead.question.context}</p><p className="font-medium text-w-strong">{lead.question.question}</p><div className="grid gap-2">{lead.question.options.map((option) => <button key={option.id} type="button" disabled={locked || !canSend} onClick={() => void send(`${option.id}. ${option.text}`, false, "answer", option.id)} className={cn(BTN_SECONDARY_SM, "h-auto justify-start whitespace-normal py-2 text-left")}>{option.id}. {option.text}</button>)}<button type="button" disabled={locked || !canSend} onClick={() => custom.current?.focus()} className={cn(BTN_SECONDARY_SM, "justify-start")}>E. Write my own answer</button></div><div className="flex flex-wrap gap-2"><button type="button" disabled={locked || !canSend} onClick={() => void send("I don't know yet. Please explain with a smaller example.", false, "uncertainty")} className={BTN_SECONDARY_SM}>I’m not sure</button><button type="button" disabled={locked || !canSend} onClick={() => void send("Please clarify this question and its context.", false, "clarification")} className={BTN_SECONDARY_SM}>Explain the question</button></div></section>}
+
+        {lead?.feedback && (
+          <div role="status" className="space-y-2 rounded-xl border border-w-teal/20 bg-w-aqua/25 p-3 text-w-sm text-w-text">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-w-xs font-semibold text-w-strong">
+                {lead.last_outcome === "correct"
+                  ? "Feedback (decision resolved)"
+                  : lead.last_outcome === "incorrect"
+                    ? "Feedback (needs another look)"
+                    : lead.last_outcome === "partial"
+                      ? "Feedback (partially addressed)"
+                      : lead.last_outcome === "uncertain"
+                        ? "Explanation and guidance"
+                        : "Feedback"}
+              </span>
+              <button type="button" onClick={voice.replayFeedback} className={BTN_SECONDARY_SM}>
+                Replay feedback
+              </button>
+            </div>
+            <p>{lead.feedback}</p>
+            {showContinueGate && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button type="button" onClick={voice.continueAfterFeedback} className={BTN_PRIMARY_SM}>
+                  {isCorrectFeedback ? "Continue" : "Try again"}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {lead?.error && <div role="alert" className="rounded-xl border border-w-line2 p-3 text-w-sm text-w-text"><p>{lead.error}</p><button type="button" disabled={submissionLocked || !canSend} onClick={() => void send("retry teaching", false, "retry")} className={cn(BTN_SECONDARY_SM, "mt-3")}>Retry teaching</button></div>}
+
+        {lead?.question && lesson.active && (
+          <section aria-label="Current design decision" className="space-y-3 rounded-xl border border-w-teal/30 bg-w-card p-4 text-w-sm">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold text-w-strong">{lead.question.skill_name}</h3>
+              <span className="text-w-2xs text-w-muted">AI voice reads public content only</span>
+            </div>
+            {lead.question.explanation && <p className="text-w-text">{lead.question.explanation}</p>}
+            {lead.question.example && <p className="text-w-muted">{lead.question.example}</p>}
+            <p className="text-w-text">{lead.question.context}</p>
+            <p className="font-medium text-w-strong">{lead.question.question}</p>
+            {voice.state.speechSummaryText && (
+              <details className="rounded-lg border border-w-line bg-w-field/60 px-3 py-2 text-w-xs text-w-muted">
+                <summary className="cursor-pointer font-medium text-w-text2">AI voice readout text</summary>
+                <p className="mt-1.5 whitespace-pre-wrap leading-relaxed">{voice.state.speechSummaryText}</p>
+              </details>
+            )}
+            <div className="grid gap-2">
+              {lead.question.options.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  disabled={!optionAllowed}
+                  onClick={() => void send(`${option.id}. ${option.text}`, false, "answer", option.id, "option")}
+                  className={cn(BTN_SECONDARY_SM, "h-auto justify-start whitespace-normal py-2 text-left")}
+                >
+                  {option.id}. {option.text}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={submissionLocked || !canSend || awaitingContinuation}
+                onClick={() => custom.current?.focus()}
+                className={cn(BTN_SECONDARY_SM, "justify-start")}
+              >
+                Write my own answer
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={submissionLocked || !canSend || awaitingContinuation} onClick={() => void send("I don't know yet. Please explain with a smaller example.", false, "uncertainty")} className={BTN_SECONDARY_SM}>I am not sure</button>
+              <button type="button" disabled={submissionLocked || !canSend || awaitingContinuation} onClick={() => void send("Please clarify this question and its context.", false, "clarification")} className={BTN_SECONDARY_SM}>Explain the question</button>
+            </div>
+          </section>
+        )}
+
         {pendingText && <p className="ml-auto max-w-[90%] rounded-xl border border-w-teal/20 bg-w-aqua/40 px-3.5 py-2.5 text-w-sm text-w-muted">{pendingText}</p>}
         {(lesson.pendingReply || busy) && <div role="status" className="flex items-center gap-2 text-w-sm text-w-muted"><AgentFace agent={agent} size={22} soft /><Shimmer>{agent.name} is writing</Shimmer></div>}
       </div>
+
       <div className="shrink-0 border-t border-w-line bg-w-card/40 p-3 @lg:p-4">
-        {lesson.active && <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><span className="text-w-xs text-w-muted">Work through it at your pace.</span><button type="button" disabled={locked || !canSend} onClick={() => void send("skip teaching", false, "skip")} className={cn("rounded-md px-1 py-0.5 text-w-xs font-medium text-w-muted underline decoration-w-line2 underline-offset-4 hover:text-w-text disabled:opacity-40", FOCUS)}>End learning and let AI continue</button></div>}
-        {error && <p role="alert" className="mb-2 text-w-xs text-w-danger">{error}</p>}
-        {dictation.error && <p role="alert" className="mb-2 text-w-xs text-w-danger">{dictation.error} You can type your answer instead.</p>}
+        {lesson.active && (
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-w-xs text-w-muted">Work through it at your pace.</span>
+            <button
+              type="button"
+              disabled={submissionLocked || !canSend}
+              onClick={() => void send("skip teaching", false, "skip")}
+              className={cn("rounded-md px-1 py-0.5 text-w-xs font-medium text-w-muted underline decoration-w-line2 underline-offset-4 hover:text-w-text disabled:opacity-40", FOCUS)}
+            >
+              End learning and let AI continue
+            </button>
+          </div>
+        )}
+
+        {error && (
+          <div role="alert" className="mb-2 flex items-start gap-2 rounded-lg border border-w-danger/40 bg-w-rose/60 px-3 py-2 text-w-xs text-w-danger">
+            <WarningCircle size={14} className="mt-0.5 shrink-0" />
+            <span className="flex-1">{error}</span>
+          </div>
+        )}
+
+        {voice.state.lastError && (
+          <div role="alert" className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-w-warn/40 bg-w-lemon px-3 py-2 text-w-xs text-w-warn">
+            <span>{voice.state.lastError} You can type your answer or pick an option instead.</span>
+            <div className="flex items-center gap-2">
+              {voice.hasRetryAudio && (
+                <button type="button" onClick={voice.retryTranscription} className={BTN_SECONDARY_SM}>
+                  Retry transcription
+                </button>
+              )}
+              <button type="button" onClick={voice.clearError} className={BTN_SECONDARY_SM}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {voice.state.pendingTranscript && (
+          <div role="status" className="mb-2 space-y-2 rounded-lg border border-w-teal/40 bg-w-aqua/25 px-3 py-2 text-w-xs text-w-text">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-w-strong">
+                {voice.state.pendingTranscript.stale
+                  ? "Unsent transcript from an earlier question"
+                  : "New transcript ready (you edited your draft)"}
+              </span>
+              {voice.state.pendingTranscript.partial && <span className={PILL_WARN}>Incomplete</span>}
+            </div>
+            <p className="whitespace-pre-wrap text-w-text2">{voice.state.pendingTranscript.text}</p>
+            <div className="flex flex-wrap gap-2">
+              {!voice.state.pendingTranscript.stale && (
+                <button type="button" onClick={voice.insertPendingTranscript} className={BTN_PRIMARY_SM}>
+                  Insert transcript
+                </button>
+              )}
+              <button type="button" onClick={voice.dismissPendingTranscript} className={BTN_SECONDARY_SM}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
+        {voice.state.activeTranscript?.partial && (
+          <div className="mb-2">
+            <span className={PILL_WARN}>Incomplete transcript. Please review carefully before sending.</span>
+          </div>
+        )}
+
+        {suggestedOption && isReviewing && lead?.question && !awaitingContinuation && (
+          <div role="status" className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-w-teal/30 bg-w-aqua/20 px-3 py-2 text-w-xs text-w-text">
+            <span>Detected standalone option reference: <strong>{suggestedOption.id}</strong> ({suggestedOption.text})</span>
+            <button
+              type="button"
+              disabled={!optionAllowed}
+              onClick={() => void send(`${suggestedOption.id}. ${suggestedOption.text}`, true, "answer", suggestedOption.id, "voice")}
+              className={BTN_PRIMARY_SM}
+            >
+              Confirm option {suggestedOption.id}
+            </button>
+          </div>
+        )}
+
         <form onSubmit={(event) => { event.preventDefault(); void send(draft); }} className="rounded-xl border border-w-line2 bg-w-field p-2 focus-within:border-w-teal">
-          <TextArea ref={custom} aria-label="Message Classroom" placeholder="Ask a question or share your answer…" value={draft} onChange={(event) => setDraft(event.target.value)} disabled={!canSend || dictation.state !== "idle"} minRows={2} maxRows={7} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(draft); } }} className="w-full resize-none border-0 bg-transparent px-1.5 py-1 text-w-sm text-w-text outline-none placeholder:text-w-faint" />
-          <div className="flex items-center gap-2 px-1.5 py-1"><button type="button" aria-label={dictation.state === "idle" ? "Speak answer" : "Finish speaking"} disabled={!canSend || sending || busy || lesson.pendingReply || dictation.state === "transcribing"} onClick={() => { if (dictation.state === "idle") { beforeSpeech.current = draft; dictation.start(); } else dictation.stop(); }} className={BTN_SECONDARY_SM}><Microphone size={14} />{dictation.state === "idle" ? "Speak answer" : dictation.state === "transcribing" ? "Transcribing" : "Finish speaking"}</button><span className="text-w-2xs text-w-muted">Review the transcript before sending.</span></div>
-          <div className="mt-1 flex items-center justify-between gap-2 pl-1.5"><span className="text-w-2xs text-w-faint">Enter to send · Shift Enter for a new line</span><button type="submit" disabled={locked || !canSend || !draft.trim()} className={BTN_PRIMARY_SM} aria-label="Send to Classroom"><PaperPlaneRight size={14} weight="bold" /><span>Send</span></button></div>
+          <TextArea
+            ref={custom}
+            aria-label="Message Classroom"
+            placeholder="Ask a question or share your answer..."
+            value={draft}
+            onChange={(event) => {
+              voice.markDraftEdited();
+              setDraft(event.target.value);
+            }}
+            disabled={!typingAllowed}
+            minRows={2}
+            maxRows={7}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                void send(draft);
+              }
+            }}
+            className="w-full resize-none border-0 bg-transparent px-1.5 py-1 text-w-sm text-w-text outline-none placeholder:text-w-faint"
+          />
+          <div className="flex flex-wrap items-center gap-2 px-1.5 py-1">
+            {isRecording ? (
+              <>
+                <button type="button" onClick={() => void voice.stopRecording()} className={BTN_PRIMARY_SM}>
+                  <Stop size={14} weight="fill" />
+                  <span>Finish speaking</span>
+                </button>
+                <button type="button" onClick={voice.cancelRecording} className={BTN_SECONDARY_SM}>
+                  Cancel
+                </button>
+                <Shimmer className="text-w-xs font-medium">Recording</Shimmer>
+              </>
+            ) : isTranscribing ? (
+              <>
+                <Shimmer className="text-w-xs font-medium">Transcribing your answer</Shimmer>
+                <button type="button" onClick={voice.cancelRecording} className={BTN_SECONDARY_SM}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  aria-label={isReviewing ? "Re-record" : "Speak answer"}
+                  disabled={!recordAllowed || !sttAvailable}
+                  onClick={voice.startRecording}
+                  className={BTN_SECONDARY_SM}
+                >
+                  <Microphone size={14} />
+                  <span>{isReviewing ? "Re-record" : voice.state.micRequestPending ? "Starting mic" : "Speak answer"}</span>
+                </button>
+                <span className="text-w-2xs text-w-muted">
+                  {isReviewing
+                    ? "Edit the transcript if needed, then send."
+                    : "Review the transcript before sending."}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-2 pl-1.5">
+            <span className="text-w-2xs text-w-faint">Enter to send · Shift Enter for a new line</span>
+            <button
+              type="submit"
+              disabled={submissionLocked || !canSend || !draft.trim() || awaitingContinuation || isRecording}
+              className={BTN_PRIMARY_SM}
+              aria-label="Send answer"
+            >
+              <PaperPlaneRight size={14} weight="bold" />
+              <span>Send answer</span>
+            </button>
+          </div>
         </form>
       </div>
     </section>

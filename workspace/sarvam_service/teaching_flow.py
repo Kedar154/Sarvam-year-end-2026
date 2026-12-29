@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from knowledge_graph import (
@@ -25,6 +25,21 @@ class TeachingFlowStore:
             db.execute("CREATE TABLE IF NOT EXISTS lead_contributions (user_id TEXT NOT NULL, lesson_id TEXT NOT NULL, skill_id TEXT NOT NULL, data TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY(user_id, lesson_id, skill_id))")
             db.execute("CREATE TABLE IF NOT EXISTS lead_catalogue (skill_id TEXT PRIMARY KEY, name TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS lead_outbox (scope TEXT NOT NULL, event_id TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(scope, event_id))")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS voice_transcripts ("
+                "transcript_id TEXT PRIMARY KEY, "
+                "owner_id TEXT NOT NULL, "
+                "lesson_id TEXT NOT NULL, "
+                "question_id TEXT NOT NULL, "
+                "revision INTEGER NOT NULL, "
+                "capture_id TEXT NOT NULL, "
+                "text TEXT NOT NULL, "
+                "language_code TEXT, "
+                "mode TEXT NOT NULL, "
+                "partial INTEGER NOT NULL DEFAULT 0, "
+                "created_at TEXT NOT NULL, "
+                "expires_at TEXT NOT NULL)"
+            )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS concept_nodes ("
                 "user_id TEXT NOT NULL, concept_id TEXT NOT NULL, name TEXT NOT NULL, "
@@ -177,6 +192,84 @@ class TeachingFlowStore:
             }.get(outcome, "needs_practice")
             item[key] += 1
         return summary
+
+    def save_transcript(
+        self,
+        *,
+        transcript_id: str,
+        owner_id: str,
+        lesson_id: str,
+        question_id: str,
+        revision: int,
+        capture_id: str,
+        text: str,
+        language_code: str | None,
+        mode: str,
+        partial: bool,
+        ttl_seconds: int,
+    ) -> dict:
+        now = datetime.now(timezone.utc)
+        created_at = now.isoformat()
+        expires_at = (now + timedelta(seconds=ttl_seconds)).isoformat()
+        with self.connect() as db:
+            db.execute("DELETE FROM voice_transcripts WHERE expires_at <= ?", (created_at,))
+            db.execute(
+                "INSERT INTO voice_transcripts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    transcript_id,
+                    owner_id,
+                    lesson_id,
+                    question_id,
+                    revision,
+                    capture_id,
+                    text,
+                    language_code,
+                    mode,
+                    1 if partial else 0,
+                    created_at,
+                    expires_at,
+                ),
+            )
+        return {
+            "transcript_id": transcript_id,
+            "owner_id": owner_id,
+            "lesson_id": lesson_id,
+            "question_id": question_id,
+            "revision": revision,
+            "capture_id": capture_id,
+            "text": text,
+            "language_code": language_code,
+            "mode": mode,
+            "partial": partial,
+            "created_at": created_at,
+            "expires_at": expires_at,
+        }
+
+    def get_transcript(self, transcript_id: str) -> dict | None:
+        now = datetime.now(timezone.utc).isoformat()
+        with self.connect() as db:
+            db.execute("DELETE FROM voice_transcripts WHERE expires_at <= ?", (now,))
+            row = db.execute(
+                "SELECT transcript_id, owner_id, lesson_id, question_id, revision, capture_id, text, language_code, mode, partial, created_at, expires_at "
+                "FROM voice_transcripts WHERE transcript_id = ?",
+                (transcript_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "transcript_id": row[0],
+            "owner_id": row[1],
+            "lesson_id": row[2],
+            "question_id": row[3],
+            "revision": row[4],
+            "capture_id": row[5],
+            "text": row[6],
+            "language_code": row[7],
+            "mode": row[8],
+            "partial": bool(row[9]),
+            "created_at": row[10],
+            "expires_at": row[11],
+        }
 
     def get_concept_logs(self, user_id: str, concept_id: str | None = None) -> dict[str, list[dict]]:
         with self.connect() as db:

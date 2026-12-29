@@ -34,7 +34,10 @@ class Submission(Contract):
     question_id: str
     revision: int = Field(ge=1)
     action: Literal["answer", "uncertainty", "clarification", "question_feedback", "skip", "cancel", "retry"] = "answer"
-    option_id: Literal["A", "B", "C", "D"] | None = None
+    option_id: str | None = Field(default=None, min_length=1, max_length=16)
+    input_method: Literal["text", "voice", "option"] | None = None
+    transcript_id: str | None = Field(default=None, max_length=100)
+    transcript_edited: bool | None = None
 
 
 class Option(Contract):
@@ -405,6 +408,7 @@ def public_lead(lead: dict) -> dict:
                        "source": lead["resolved"].get(item["id"], {}).get("source")}
                       for item in plan["decisions"]] if plan else [],
         "question": current, "feedback": lead.get("feedback", ""), "error": lead.get("error"),
+        "last_outcome": lead.get("last_outcome"), "last_feedback_id": lead.get("last_feedback_id"),
         "constraints": plan["constraints"] if plan else [], "assumptions": plan["assumptions"] if plan else [],
         "proposed_plan": [{"component": item["component"], "proposal": item["default_resolution"]} for item in plan["decisions"]] if plan and lead.get("mode") == "partial_assist" else [],
     }
@@ -439,6 +443,7 @@ async def initialize_lead(flow: dict, provider, profile: dict, catalogue: list) 
         "status": "awaiting_response", "plan": None, "resolved": {}, "assisted": {}, "attempts": {},
         "ai_explained": {}, "contributions": {}, "concept_events": [],
         "known_skills": {}, "feedback": "", "error": None,
+        "last_outcome": None, "last_feedback_id": None,
         "mode": "partial_assist" if flow["mode"] == "partial_assist" else "lead",
     }
     flow["lead"] = lead
@@ -477,6 +482,8 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
     lead = flow["lead"]
     lead["error"] = None
     lead["feedback"] = ""
+    lead["last_outcome"] = None
+    lead["last_feedback_id"] = None
     d = current_decision(lead)
     if action in ("skip", "cancel"):
         if action == "skip" and lead.get("plan"):
@@ -507,6 +514,8 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
         flow["stage"] = "released"
         flow["cancelled"] = action == "cancel"
         lead["feedback"] = "Learning ended. Only the concepts you discussed count as practice." if action == "skip" else "Task cancelled."
+        lead["last_outcome"] = "info"
+        lead["last_feedback_id"] = str(uuid4())
         lead["revision"] += 1
         return
     if d is None:
@@ -572,6 +581,7 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
                 if item["id"] == d.id:
                     lead["plan"]["decisions"][index] = updated.model_dump()
         lead["feedback"] = lead["feedback"] or "Let's work through a smaller example before deciding."
+        lead["last_outcome"] = "uncertain"
     elif kind in ("valid_answer", "incorrect_answer"):
         attempts_map = lead.setdefault("attempts", {})
         attempt_num = int(attempts_map.get(d.id) or 0) + 1
@@ -649,15 +659,19 @@ async def respond(flow: dict, provider, text: str, action: str = "answer", optio
         })
         if accepted:
             lead["resolved"][d.id] = {"resolution": resolution, "source": "ai" if attribution == ATTRIBUTION_AI else "learner"}
+            lead["last_outcome"] = "correct"
         elif attempt_num >= 2:
             lead["resolved"][d.id] = {"resolution": d.default_resolution, "source": "ai"}
             lead["feedback"] = (
                 f"{lead['feedback']} AI resolved this step after two attempts: {d.default_resolution}".strip()
             )
+            lead["last_outcome"] = "incorrect"
         else:
             lead["assisted"][d.id] = True
+            lead["last_outcome"] = "incorrect"
     else:
         raise SarvamError("Assessment was uncertain. The question remains open; retry or ask for an explanation.")
+    lead["last_feedback_id"] = str(uuid4())
     lead["revision"] += 1
     lead["question_id"] = str(uuid4())
     if current_decision(lead) is None:

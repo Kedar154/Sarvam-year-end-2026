@@ -8,7 +8,7 @@ export const CHANGELOG: ChangelogEntry[] = [
   {
     date: "2026-12-28",
     title: "Readable task implementation briefs",
-    items: ["Tasks show the agreed implementation decisions and constraints instead of raw Classroom JSON, including tasks created earlier."],
+    items: ["Voice-assisted Classroom lessons: hear questions and feedback, record and review spoken answers, and replay or stop audio.", "Tasks show the agreed implementation decisions and constraints instead of raw Classroom JSON, including tasks created earlier."],
   },
   {
     date: "2026-12-27",
