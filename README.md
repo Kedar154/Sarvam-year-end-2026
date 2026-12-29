@@ -521,7 +521,7 @@ values = {'WORLD_RUNNER_URL': 'http://127.0.0.1:8082',
           'WORLD_RUNNER_ID': str(registration['runner']['id']),
           'WORLD_RUNNER_TOKEN': registration['token'],
           'WORLD_RUNNER_ROOT': str(runtime / 'runner')}
-with file.open('x', opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
+with open(file, 'x', opener=lambda path, flags: os.open(path, flags, 0o600)) as output:
     output.write(''.join(f'{name}={shlex.quote(value)}\n' for name, value in values.items()))
 print(f'Runner registered ({runner_platform}); credentials saved in target/local-dev/runner.env')
 PY

@@ -1,5 +1,6 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, type ReactElement } from "react";
 import { SettingsCard } from "./settings-shell";
 import { BTN_SECONDARY_SM, FOCUS, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
@@ -83,8 +84,8 @@ function attributionColor(attr: string) {
 function attributionLabel(attr: string) {
   if (attr === "solo") return "Solo";
   if (attr === "assisted") return "Assisted";
-  if (attr === "exposure") return "Exposure";
-  if (attr === "ai") return "AI";
+  if (attr === "exposure") return "Introduced";
+  if (attr === "ai") return "Needs practice";
   return "Untested";
 }
 
@@ -100,7 +101,7 @@ function assistanceLabel(level?: string) {
   if (level === "none") return "No help";
   if (level === "hint") return "Hint";
   if (level === "explanation") return "Explanation shown";
-  if (level === "ai_resolved") return "AI resolved";
+  if (level === "ai_resolved") return "Needs practice";
   return "";
 }
 
@@ -122,7 +123,7 @@ function truncateText(text: string, maxLen: number) {
   return `${text.slice(0, maxLen - 1).trim()}...`;
 }
 
-export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload }) {
+export function SkillKnowledgeGraph({ graph, userId }: { graph: KnowledgeGraphPayload; userId: string }) {
   const [domainFilter, setDomainFilter] = useState<string>("all");
   const nodeById = useMemo(() => {
     const map: Record<string, GraphNode> = {};
@@ -138,6 +139,17 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
   const [selectedId, setSelectedId] = useState<string>("");
   const activeId = selectedId && nodeById[selectedId] ? selectedId : defaultSelectedId;
   const selectedNode = activeId ? nodeById[activeId] : null;
+  const [historyPosition, setHistoryPosition] = useState({ id: "", page: 0 });
+  const historyPage = historyPosition.id === activeId ? historyPosition.page : 0;
+  const history = useQuery({
+    queryKey: ["world", "experience", "graph-history", userId, activeId, historyPage, graph],
+    enabled: Boolean(activeId),
+    queryFn: async ({ signal }): Promise<{ entries: GraphLogEntry[]; total: number }> => {
+      const response = await fetch(`/api/sarvam/learning/graph/history?concept_id=${encodeURIComponent(activeId)}&limit=8&offset=${historyPage * 8}`, { signal, cache: "no-store" });
+      if (!response.ok) throw new Error("Could not load practice history");
+      return response.json();
+    },
+  });
   const domainIds = graph.domains;
   const summary = graph.summary;
 
@@ -176,7 +188,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
               <text x={labelX} y={y - (lines.length > 1 ? 11 : 5)} fontSize={12} fontWeight={600} fill="rgb(var(--w-strong))">
                 {lines.map((line, index) => <tspan key={index} x={labelX} dy={index === 0 ? 0 : 15}>{line}</tspan>)}
               </text>
-              <text x={labelX} y={y + 21} fontSize={10} fill="rgb(var(--w-muted))">{node.total_interactions > 0 ? `Elo ${node.elo} · ${Math.round(node.confidence * 100)}% confidence` : `${node.children.length} subtopics · Not assessed yet`}</text>
+              <text x={labelX} y={y + 21} fontSize={10} fill="rgb(var(--w-muted))">{node.total_interactions > 0 ? `Rating ${node.elo} · ${Math.round(node.confidence * 100)}% confidence` : `${node.children.length} subtopics · Not assessed yet`}</text>
               <title>{node.name}. Select to explore subtopics and concepts.</title>
             </g>
           );
@@ -212,7 +224,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
           key={node.id}
           role="button"
           tabIndex={0}
-          aria-label={`${node.name}, Elo ${node.elo}, confidence ${Math.round(node.confidence * 100)}%`}
+          aria-label={`${node.name}, skill rating ${node.elo}, confidence ${Math.round(node.confidence * 100)}%`}
           className="group cursor-pointer outline-hidden focus-visible:[&>circle]:stroke-w-link"
           onClick={() => setSelectedId(node.id)}
           onKeyDown={(ev) => {
@@ -238,7 +250,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
             {truncateText(node.name, node.level === 2 ? 28 : 22)}
           </text>
           <text x={x + lDx} y={y + lDy + 12} textAnchor={anchor} fontSize={9.5} fontWeight={600} fill="rgb(var(--w-muted))">
-            {node.total_interactions > 0 ? `Elo ${node.elo} · ${Math.round(node.confidence * 100)}%` : "Untested"}
+            {node.total_interactions > 0 ? `Rating ${node.elo} · ${Math.round(node.confidence * 100)}%` : "Untested"}
           </text>
         </g>
       );
@@ -292,7 +304,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
     return (
       <svg
         viewBox={`0 0 ${svgW} ${svgH}`}
-        role="img"
+        role="group"
         aria-label={`${domNode.name} 3-level skill hierarchy`}
         className="block h-auto w-full min-w-[52.5rem]"
       >
@@ -307,13 +319,13 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <span className={PILL_NEUTRAL}>{summary.domain_count} Domains · {summary.total_nodes} Nodes · Depth {graph.max_depth}</span>
+        <span className={PILL_NEUTRAL}>{summary.domain_count} Domains · {summary.total_nodes} topics and concepts</span>
         <span className={PILL_INFO}>Active concepts: {summary.active_concepts}</span>
-        <span className={PILL_NEUTRAL}>Avg Elo: {summary.average_elo}</span>
+        <span className={PILL_NEUTRAL}>Average skill rating: {summary.average_elo}</span>
         <span className={PILL_OK}>Solo: {summary.solo_count}</span>
         <span className={PILL_WARN}>Assisted: {summary.assisted_count}</span>
-        <span className={PILL_INFO}>Exposure: {summary.exposure_count ?? 0}</span>
-        <span className={PILL_DANGER}>AI: {summary.ai_count}</span>
+        <span className={PILL_INFO}>Introduced: {summary.exposure_count ?? 0}</span>
+        <span className={PILL_DANGER}>Needs practice: {summary.ai_count}</span>
       </div>
 
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter knowledge graph by domain">
@@ -349,10 +361,10 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-w-line bg-w-field px-3 py-2 text-w-xs text-w-text">
         <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-link" />Solo (independent 1st try)</span>
         <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-warn" />Assisted (hint only)</span>
-        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-violet" />Exposure (after explanation, no Elo gain)</span>
-        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-danger" />AI (mistake / explained)</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-violet" />Introduced (explanation shown)</span>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-danger" />Needs more practice</span>
         <span className="inline-flex items-center gap-1.5 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full border border-w-line2 bg-w-muted opacity-45" />Untested</span>
-        <span className="text-w-muted">Size = Elo · Opacity = Confidence</span>
+        <span className="text-w-muted">Size shows skill rating; colour strength shows confidence</span>
       </div>
 
       <div className="overflow-x-auto rounded-xl border border-w-line bg-w-paper p-3">
@@ -364,7 +376,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-w-xs font-semibold text-w-muted">
-                {selectedNode.path.map((step) => step.name).join(" -> ")}
+                {selectedNode.path.map((step) => step.name).join(" › ")}
               </p>
               <h4 className="mt-0.5 text-base font-semibold text-w-strong">{selectedNode.name}</h4>
               {selectedNode.description && <p className="mt-1 text-w-xs text-w-muted">{selectedNode.description}</p>}
@@ -388,16 +400,16 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
           </div>
 
           <div className="mt-3 flex flex-wrap gap-2">
-            <span className={PILL_NEUTRAL}>Level {selectedNode.level}</span>
-            <span className={PILL_INFO}>Elo {selectedNode.elo}</span>
+            <span className={PILL_NEUTRAL}>{["Domain", "Topic", "Concept"][selectedNode.level] ?? "Concept"}</span>
+            <span className={PILL_INFO}>Skill rating {selectedNode.elo}</span>
             <span className={PILL_NEUTRAL}>
               Confidence {Math.round(selectedNode.confidence * 100)}%
               {typeof selectedNode.distinct_tasks === "number" ? ` (${selectedNode.distinct_tasks} task${selectedNode.distinct_tasks === 1 ? "" : "s"})` : ""}
             </span>
             <span className={PILL_OK}>Solo: {selectedNode.solo_count}</span>
             <span className={PILL_WARN}>Assisted: {selectedNode.assisted_count}</span>
-            <span className={PILL_INFO}>Exposure: {selectedNode.exposure_count ?? 0}</span>
-            <span className={PILL_DANGER}>AI: {selectedNode.ai_count}</span>
+            <span className={PILL_INFO}>Introduced: {selectedNode.exposure_count ?? 0}</span>
+            <span className={PILL_DANGER}>Needs practice: {selectedNode.ai_count}</span>
             {selectedNode.needs_fresh_question && (
               <span className={PILL_WARN}>Fresh unaided question needed for mastery</span>
             )}
@@ -416,20 +428,20 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
 
           <div className="mt-4">
             <p className="text-w-xs font-semibold text-w-strong">
-              Concept interaction log ({selectedNode.recent_logs.length})
+              Related task history ({history.data?.total ?? "…"})
             </p>
-            {selectedNode.recent_logs.length === 0 ? (
+            {history.isPending ? <p className="mt-2 text-w-xs text-w-muted">Loading practice history…</p> : history.isError ? <button type="button" className={BTN_SECONDARY_SM} onClick={() => history.refetch()}>Retry loading history</button> : !history.data?.entries.length ? (
               <p className="mt-1 text-w-xs text-w-muted">
-                No interactions recorded for this concept yet. Complete a task in Classroom to track concept history.
+                No practice recorded here yet. Classroom tasks for this topic and its concepts will appear here.
               </p>
             ) : (
               <div className="mt-2 space-y-2">
-                {selectedNode.recent_logs.slice(0, 8).map((entry, index) => (
+                {history.data.entries.map((entry, index) => (
                   <div key={`${entry.id ?? index}-${entry.created_at ?? index}`} className="rounded-lg border border-w-line bg-w-paper p-2.5 text-w-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className={attributionPillClass(entry.attribution ?? "ai")}>
-                          {attributionLabel(entry.attribution ?? "ai")}
+                        <span className={attributionPillClass(entry.attribution ?? "")}>
+                          {attributionLabel(entry.attribution ?? "")}
                         </span>
                         <span className={PILL_NEUTRAL}>
                           {entry.mode === "assist" || entry.mode === "partial_assist" ? "Assist" : "You Lead"} · Try {entry.attempt ?? 1}
@@ -441,7 +453,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
                           {entry.pending_retry ? "Incorrect (retry pending)" : entry.accepted ? "Correct" : "Incorrect / explained"}
                         </span>
                       </div>
-                      {entry.task_title && <span className="text-w-muted">{truncateText(entry.task_title, 48)}</span>}
+                      {entry.task_title && <span className="text-w-muted">{entry.task_title}</span>}
                     </div>
                     {entry.objective && <p className="mt-1.5 text-w-text">Focus: {entry.objective}</p>}
                     {entry.user_answer && <p className="mt-1 break-words text-w-muted">Answer: {truncateText(entry.user_answer, 180)}</p>}
@@ -450,6 +462,7 @@ export function SkillKnowledgeGraph({ graph }: { graph: KnowledgeGraphPayload })
                 ))}
               </div>
             )}
+            {history.data && history.data.total > 8 && <nav aria-label="Practice history pages" className="mt-3 flex items-center gap-3"><button type="button" className={BTN_SECONDARY_SM} disabled={historyPage === 0} onClick={() => setHistoryPosition({ id: activeId, page: historyPage - 1 })}>Previous</button><span className="text-w-xs text-w-muted" aria-live="polite">Page {historyPage + 1} of {Math.ceil(history.data.total / 8)}</span><button type="button" className={BTN_SECONDARY_SM} disabled={(historyPage + 1) * 8 >= history.data.total} onClick={() => setHistoryPosition({ id: activeId, page: historyPage + 1 })}>Next</button></nav>}
           </div>
         </SettingsCard>
       )}

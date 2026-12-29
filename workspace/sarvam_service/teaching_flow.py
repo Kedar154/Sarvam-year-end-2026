@@ -352,6 +352,21 @@ class TeachingFlowStore:
             ).fetchall()
         return {str(r["concept_id"]): dict(r) for r in rows}
 
+    def concept_history(self, user_id: str, concept_id: str, limit: int = 8, offset: int = 0) -> dict:
+        nodes = {node["id"]: node for node in self.knowledge_graph(user_id)["nodes"]}
+        if concept_id not in nodes:
+            return {"entries": [], "total": 0}
+        ids = set()
+        pending = [concept_id]
+        while pending:
+            current = pending.pop()
+            if current in ids:
+                continue
+            ids.add(current)
+            pending.extend(nodes[current]["children"])
+        logs = [entry for cid, entries in self.get_concept_logs(user_id).items() if cid in ids for entry in entries]
+        logs.sort(key=lambda entry: (str(entry.get("created_at") or ""), int(entry.get("id") or 0)), reverse=True)
+        return {"entries": logs[offset:offset + limit], "total": len(logs)}
     def knowledge_graph(self, user_id: str) -> dict:
         return build_knowledge_graph_payload(
             self.get_concept_logs(user_id),

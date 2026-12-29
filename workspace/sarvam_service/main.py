@@ -1435,6 +1435,13 @@ def create_app(
         user_id = owner.json()["id"]
         return JSONResponse(content={"skills": flows.skill_summary(user_id), "contributions": flows.contributions(user_id, max(1, min(limit, 100)), max(0, offset))})
 
+    @app.get("/api/sarvam/learning/graph/history")
+    async def lead_graph_history(request: Request, concept_id: str, limit: int = 8, offset: int = 0) -> Response:
+        owner = await _task_request(request, "GET", "/api/world/me")
+        if not owner.is_success:
+            return Response(content=owner.content, status_code=owner.status_code, media_type="application/json")
+        return JSONResponse(content=flows.concept_history(owner.json()["id"], concept_id, max(1, min(limit, 100)), max(0, offset)))
+
     @app.get("/api/sarvam/learning/graph")
     async def lead_knowledge_graph(request: Request) -> Response:
         owner = await _task_request(request, "GET", "/api/world/me")

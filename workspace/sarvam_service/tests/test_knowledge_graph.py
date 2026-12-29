@@ -467,3 +467,18 @@ def test_sarvam_service_attribution_matrix():
         "reinforcement_learning",
         "grpo",
     ]
+def test_parent_history_includes_older_descendant_tasks_and_keeps_owners_separate(tmp_path):
+    from teaching_flow import TeachingFlowStore
+    store = TeachingFlowStore(tmp_path / "history.sqlite")
+    with store.connect() as db:
+        for index in range(25):
+            db.execute("INSERT INTO concept_logs (user_id, concept_id, task_id, attribution, created_at) VALUES (?, ?, ?, ?, ?)", ("owner", "grpo", f"task-{index}", "solo", f"2026-12-{index + 1:02d}T10:00:00Z"))
+        db.execute("INSERT INTO concept_logs (user_id, concept_id, task_id, attribution, created_at) VALUES (?, ?, ?, ?, ?)", ("other", "grpo", "private-task", "solo", "2026-12-31T10:00:00Z"))
+    for concept in ("grpo", "reinforcement_learning", "machine_learning"):
+        first = store.concept_history("owner", concept, 8, 0)
+        last = store.concept_history("owner", concept, 8, 24)
+        assert first["total"] == 25
+        assert len(first["entries"]) == 8
+        assert first["entries"][0]["task_id"] == "task-24"
+        assert [entry["task_id"] for entry in last["entries"]] == ["task-0"]
+    assert store.concept_history("owner", "missing") == {"entries": [], "total": 0}

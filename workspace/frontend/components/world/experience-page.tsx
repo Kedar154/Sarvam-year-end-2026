@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { lokaApi, useWorldEvent } from "./loka-client";
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { SettingsCard, SettingsGroup } from "./settings-shell";
 import { ErrorState } from "./error-ui";
 import { Shimmer } from "./shimmer";
@@ -51,6 +51,7 @@ function dateLabel(value: string) {
 }
 
 export function ExperiencePage({ userId }: { userId: string }) {
+  const [taskPage, setTaskPage] = useState(0);
   const learning = useQuery({
     queryKey: ["world", "experience", userId, "learning"],
     queryFn: async () => {
@@ -61,8 +62,8 @@ export function ExperiencePage({ userId }: { userId: string }) {
     },
   });
   const skills = useQuery({ queryKey: ["world", "experience", userId, "skills"], queryFn: ({ signal }) => skillsFor(userId, signal) });
-  const taskLearning = useQuery({ queryKey: ["world", "experience", userId, "task-learning"], queryFn: async ({ signal }): Promise<TaskLearning> => {
-    const response = await fetch("/api/sarvam/learning/history", { cache: "no-store", signal });
+  const taskLearning = useQuery({ queryKey: ["world", "experience", userId, "task-learning", taskPage], queryFn: async ({ signal }): Promise<TaskLearning> => {
+    const response = await fetch(`/api/sarvam/learning/history?limit=20&offset=${taskPage * 20}`, { cache: "no-store", signal });
     if (!response.ok) throw new Error("Could not load task learning history");
     return response.json();
   } });
@@ -96,15 +97,16 @@ export function ExperiencePage({ userId }: { userId: string }) {
           </div>
         )}
       </SettingsGroup>
-      <SettingsGroup title="Skill Knowledge Graph" description="3-level concept graph (Domain -> Subtopic -> Concept). Node size reflects Elo and node opacity reflects confidence across distinct tasks.">
+      <SettingsGroup title="Your skill map" description="Explore a domain, topic, or concept to see related tasks and practice. Larger circles reflect skill ratings; stronger colours mean more evidence.">
         {knowledgeGraph.isPending && <Shimmer>Loading skill knowledge graph</Shimmer>}
         {knowledgeGraph.isError && <ErrorState title="Skill knowledge graph is unavailable" onRetry={() => knowledgeGraph.refetch()} />}
-        {knowledgeGraph.data && <SkillKnowledgeGraph graph={knowledgeGraph.data} />}
+        {knowledgeGraph.data && <SkillKnowledgeGraph graph={knowledgeGraph.data} userId={userId} />}
       </SettingsGroup>
       <SettingsGroup title="Learning through tasks" description="Concepts you discussed in Classroom, recorded once per task and skill. Assisted practice and independent verification are kept separate.">
         {taskLearning.isPending && <Shimmer>Loading task learning</Shimmer>}
         {taskLearning.isError && <ErrorState title="Task learning history is unavailable" onRetry={() => taskLearning.refetch()} />}
-        {taskLearning.data && <div className="space-y-3">{Object.entries(taskLearning.data.skills).map(([skillId, summary]) => <SettingsCard key={skillId}><h4 className="font-semibold capitalize text-w-strong">{skillId.replaceAll("_", " ")}</h4><p className="mt-2 text-w-sm text-w-muted">{summary.tasks_practiced} tasks practiced · {summary.independent_successes} independent verifications · {summary.assisted_successes} assisted outcomes · {summary.learning_exposures ?? 0} learning exposures · {summary.needs_practice} need more practice</p></SettingsCard>)}{taskLearning.data.contributions.map((entry) => <SettingsCard key={`${entry.lesson_id}:${entry.skill_id}`}><h4 className="font-semibold text-w-strong">{entry.task_title}</h4><p className="mt-1 text-w-xs text-w-muted">{entry.skill_name} · {entry.mode === "lead" ? "Lead" : "Partial Assist"} · {dateLabel(entry.updated_at)}</p><p className="mt-2 text-w-sm text-w-text">{entry.summary}</p><p className="mt-2 text-w-xs text-w-muted">{entry.outcome.replaceAll("_", " ")} · {entry.support.replaceAll("_", " ")}</p></SettingsCard>)}{!taskLearning.data.contributions.length && <SettingsCard><p className="text-w-sm text-w-muted">No Classroom task contributions yet.</p></SettingsCard>}</div>}
+        {taskLearning.data && <div className="space-y-3">{Object.entries(taskLearning.data.skills).map(([skillId, summary]) => <SettingsCard key={skillId}><h4 className="font-semibold capitalize text-w-strong">{skillId.replaceAll("_", " ")}</h4><p className="mt-2 text-w-sm text-w-muted">{summary.tasks_practiced} tasks practiced · {summary.independent_successes} independent verifications · {summary.assisted_successes} assisted outcomes · {summary.learning_exposures ?? 0} learning exposures · {summary.needs_practice} need more practice</p></SettingsCard>)}{taskLearning.data.contributions.map((entry) => <SettingsCard key={`${entry.lesson_id}:${entry.skill_id}`}><h4 className="font-semibold text-w-strong">{entry.task_title}</h4><p className="mt-1 text-w-xs text-w-muted">{entry.skill_name} · {entry.mode === "lead" ? "Lead" : "Partial Assist"} · {dateLabel(entry.updated_at)}</p><p className="mt-2 text-w-sm text-w-text">{entry.summary}</p><p className="mt-2 text-w-xs text-w-muted">{entry.outcome.replaceAll("_", " ")} · {entry.support.replaceAll("_", " ")}</p></SettingsCard>)}{!taskLearning.data.contributions.length && <SettingsCard><p className="text-w-sm text-w-muted">No Classroom task contributions on this page.</p></SettingsCard>}</div>}
+        {taskLearning.data && <nav aria-label="Task learning history pages" className="flex items-center gap-3"><button type="button" className={BTN_SECONDARY_SM} disabled={taskPage === 0 || taskLearning.isFetching} onClick={() => setTaskPage(taskPage - 1)}>Previous</button><span className="text-w-xs text-w-muted">Page {taskPage + 1}</span><button type="button" className={BTN_SECONDARY_SM} disabled={taskLearning.isFetching || taskLearning.data.contributions.length < 20} onClick={() => setTaskPage(taskPage + 1)}>Next</button></nav>}
       </SettingsGroup>
       <SettingsGroup title="Skills" description="Practice XP and assessed skill are shown separately. Confidence describes how certain the assessment is.">
         {skills.isPending && <Shimmer>Loading skill assessments</Shimmer>}

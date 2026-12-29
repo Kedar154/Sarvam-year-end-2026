@@ -6,6 +6,11 @@ export type ChangelogEntry = {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-29",
+    title: "Explore your practice history",
+    items: ["Skill map topics and domains show related Classroom task history, with pages for older practice records.", "Smaller UI fixes and polish."],
+  },
+  {
     date: "2026-12-28",
     title: "Readable task implementation briefs",
     items: ["Voice-assisted Classroom lessons: hear questions and feedback, record and review spoken answers, and replay or stop audio.", "Tasks show the agreed implementation decisions and constraints instead of raw Classroom JSON, including tasks created earlier."],
