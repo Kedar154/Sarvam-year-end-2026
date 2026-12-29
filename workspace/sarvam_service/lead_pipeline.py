@@ -417,6 +417,11 @@ def public_lead(lead: dict) -> dict:
 def lead_prompt(flow: dict, user_text: str | None = None) -> str:
     lead = flow["lead"]
     visible = public_lead(lead)
+    question = visible.get("question")
+    if question and (question["explanation"] or question["example"]):
+        # Support stays attached to the decision, not the rotating question UUID.
+        lead.setdefault("assisted", {})[question["decision_id"]] = True
+        lead.setdefault("ai_explained", {})[question["decision_id"]] = True
     if flow["stage"] == "released":
         instruction = (
             "Give the supplied feedback first, then implement the final plan, preserving every original constraint. "
@@ -428,6 +433,8 @@ def lead_prompt(flow: dict, user_text: str | None = None) -> str:
         instruction = (
             "Conduct this teaching turn in your own reply. Present the supplied feedback, concept explanation/example "
             "and the EXACT current question with choices A-D and E: Write my own answer. Do not reveal a correct choice. "
+            "When explanation and example are empty, this is independent verification: present only the supplied "
+            "context, question and choices, without adding hints, explanations, examples or answer guidance. "
             "If an error is present, explain it and offer Retry teaching or End learning instead of inventing a question. "
             "Do not substitute a generic question or decide progression yourself. End with reply.needs_input=true and input_label='Design decision'. "
             "Do not create/start tasks, delegate, write files or implement. Wait for a later user answer."
