@@ -297,10 +297,19 @@ mod tests {
 
         let wrapped = run_with(&job, Some(&workspaces), &granted).await;
         assert_ne!(wrapped.exit_code, 0, "{wrapped:?}");
-        assert!(
-            !wrapped.output.trim().is_empty(),
-            "wrapped script must never drop stdout/stderr diagnostics: {wrapped:?}"
-        );
+        if crate::sandbox_wrap::is_available() {
+            assert!(
+                !wrapped.output.trim().is_empty(),
+                "wrapped script must never drop stdout/stderr diagnostics: {wrapped:?}"
+            );
+        } else {
+            assert_eq!(wrapped.exit_code, -1, "{wrapped:?}");
+            assert!(wrapped.terminal, "{wrapped:?}");
+            assert!(
+                wrapped.error.as_deref().unwrap_or("").contains("sandbox unavailable"),
+                "missing sandbox must fail closed with clear diagnostic: {wrapped:?}"
+            );
+        }
 
         let escape = ScriptJob {
             schedule_id: uuid::Uuid::new_v4(),

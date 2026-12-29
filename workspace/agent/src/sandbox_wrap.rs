@@ -271,14 +271,12 @@ fn seatbelt_profile_with_home(paths: &Paths, home: Option<&Path>) -> String {
             }
         }
     }
-    if cfg!(target_os = "macos") {
-        for root in home.map(|home| crate::cli::both_spellings(&home.join(".config"))).unwrap_or_default() {
-            rules.push(format!(
-                "(deny file-read-data file-write* file-link (regex #\"^{}/[^/]+/{}$\"))",
-                regex_escape_case_insensitive(&root.display().to_string()),
-                regex_escape_case_insensitive("application_default_credentials.json")
-            ));
-        }
+    for root in home.map(|home| crate::cli::both_spellings(&home.join(".config"))).unwrap_or_default() {
+        rules.push(format!(
+            "(deny file-read-data file-write* file-link (regex #\"^{}/[^/]+/{}$\"))",
+            regex_escape_case_insensitive(&root.display().to_string()),
+            regex_escape_case_insensitive("application_default_credentials.json")
+        ));
     }
     for path in &paths.readonly_dirs {
         rules.push(format!("(allow file-read* {})", subpaths(path)));

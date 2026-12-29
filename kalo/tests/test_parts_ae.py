@@ -379,7 +379,17 @@ console.log(JSON.stringify({{
   none: runCase(""),
 }}));
 """
-    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
+    import shutil
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        candidates = [
+            Path.home() / ".local" / "bin" / "node",
+            *sorted((Path.home() / ".nvm" / "versions" / "node").glob("*/bin/node"), reverse=True),
+        ]
+        found = next((p for p in candidates if p.is_file()), None)
+        node_bin = str(found) if found else "node"
+    proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, encoding="utf-8", check=True)
     res = json.loads(proc.stdout)
 
     assert res["hindi"]["consumed"] is True

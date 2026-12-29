@@ -1579,6 +1579,8 @@ mod tests {
 
     fn lazy_server(configure: impl FnOnce(Server) -> Server) -> Server {
         let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://loka@127.0.0.1:1/none")
             .expect("lazy pool");
         let store = WorldStore::new(pool.clone());
@@ -1761,6 +1763,8 @@ mod tests {
         assert!(anonymous_aside.require_local_transcript_access(owner).await.is_err());
 
         let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://loka@127.0.0.1:1/none")
             .expect("lazy pool");
         let store = WorldStore::new(pool);

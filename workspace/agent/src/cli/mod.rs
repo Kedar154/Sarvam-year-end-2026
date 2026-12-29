@@ -4109,6 +4109,9 @@ mod sandbox_github_gate_matrix_tests {
     }
 
     fn synthetic_pair(path: &Path) -> (PathBuf, PathBuf) {
+        if !cfg!(target_os = "macos") {
+            return (path.to_path_buf(), path.to_path_buf());
+        }
         let raw = path.display().to_string();
         if let Some(rest) = raw.strip_prefix("/private/var/") {
             (PathBuf::from(format!("/var/{rest}")), path.to_path_buf())

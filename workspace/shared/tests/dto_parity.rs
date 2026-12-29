@@ -35,12 +35,14 @@ fn assert_fresh(path: &Path, expected: &str, label: &str) {
         std::fs::write(path, expected).unwrap();
         return;
     }
-    let committed = std::fs::read_to_string(path).unwrap_or_else(|err| {
-        panic!(
-            "missing generated {label} at {}: {err}. Regenerate with `./scripts/gen-contracts.sh`.",
-            path.display()
-        )
-    });
+    let committed = std::fs::read_to_string(path)
+        .unwrap_or_else(|err| {
+            panic!(
+                "missing generated {label} at {}: {err}. Regenerate with `./scripts/gen-contracts.sh`.",
+                path.display()
+            )
+        })
+        .replace("\r\n", "\n");
     assert_eq!(
         committed,
         expected,

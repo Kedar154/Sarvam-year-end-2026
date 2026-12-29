@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import * as nodeModule from "node:module";
 import { test } from "node:test";
 
 function moduleUrl(source) {
@@ -200,18 +200,41 @@ const mockedModules = new Map([
 mocks.Terminal = MockTerminal;
 mocks.FitAddon = MockFitAddon;
 
-const hooks = registerHooks({
-  resolve(specifier, context, nextResolve) {
-    const mocked = mockedModules.get(specifier);
-    if (mocked) return { url: mocked, shortCircuit: true };
-    if (specifier === "@/lib/terminal-close") return { url: new URL("./terminal-close.ts", import.meta.url).href, shortCircuit: true };
-    if (specifier === "@/lib/terminal-lifecycle") return { url: new URL("./terminal-lifecycle.ts", import.meta.url).href, shortCircuit: true };
-    return nextResolve(specifier, context);
-  },
-});
+const terminalCloseUrl = new URL("./terminal-close.ts", import.meta.url).href;
+const terminalLifecycleUrl = new URL("./terminal-lifecycle.ts", import.meta.url).href;
+
+let hooks = null;
+if (typeof nodeModule.registerHooks === "function") {
+  hooks = nodeModule.registerHooks({
+    resolve(specifier, context, nextResolve) {
+      const mocked = mockedModules.get(specifier);
+      if (mocked) return { url: mocked, shortCircuit: true };
+      if (specifier === "@/lib/terminal-close") return { url: terminalCloseUrl, shortCircuit: true };
+      if (specifier === "@/lib/terminal-lifecycle") return { url: terminalLifecycleUrl, shortCircuit: true };
+      return nextResolve(specifier, context);
+    },
+  });
+} else {
+  const entries = JSON.stringify([
+    ...mockedModules.entries(),
+    ["@/lib/terminal-close", terminalCloseUrl],
+    ["@/lib/terminal-lifecycle", terminalLifecycleUrl],
+  ]);
+  nodeModule.register(
+    moduleUrl(`
+      const map = new Map(${entries});
+      export async function resolve(specifier, context, nextResolve) {
+        const mapped = map.get(specifier);
+        if (mapped) return { url: mapped, shortCircuit: true };
+        return nextResolve(specifier, context);
+      }
+    `),
+    import.meta.url,
+  );
+}
 
 const { Shell } = await import("../components/world/terminal-shell.ts");
-hooks.deregister();
+hooks?.deregister();
 
 function shell(id, onSelection = () => {}) {
   const native = [];

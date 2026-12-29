@@ -1666,18 +1666,24 @@ class FlowService:
                 known_skill_ids=known_skill_ids,
                 generate_json=self._teaching_generate_json,
             )
-            prompt = (
-                {
+            dec = teaching_engine.current_decision(lesson)
+            if dec is not None:
+                prompt = {
                     "kind": mode,
-                    "question": (
-                        (teaching_engine.current_decision(lesson).question)
-                        if teaching_engine.current_decision(lesson) is not None
-                        else "Preparing your learning plan."
-                    ),
+                    "question": dec.question,
+                    "options": [o.text for o in dec.options] if mode == "assist" else [],
+                    "expected_key_point": "; ".join(dec.rubric) if dec.rubric else dec.objective,
+                    "missing_items": list(DESIGN_KEYS) if mode == "lead" else [],
+                    "checklist": None,
+                    "can_fill_gaps": False,
+                    "can_skip": mode == "assist",
                     "lesson_title": (lesson.get("plan") or {}).get("title") if isinstance(lesson.get("plan"), dict) else None,
                     "mock": self.settings.kalo_mock,
                 }
-            )
+            elif mode == "assist":
+                prompt = await self._assist_prompt(sid, row["text"])
+            else:
+                prompt = self._lead_prompt()
             updated = self.store.update_task(
                 user_id,
                 task_id,
@@ -2228,6 +2234,16 @@ class FlowService:
         next_prompt = {
             "kind": row.get("mode") or "lead",
             "question": next_dec.question if next_dec is not None else "Lesson complete.",
+            "options": [o.text for o in next_dec.options] if (row.get("mode") == "assist" and next_dec is not None) else [],
+            "expected_key_point": (
+                "; ".join(next_dec.rubric)
+                if next_dec is not None and next_dec.rubric
+                else (next_dec.objective if next_dec is not None else "")
+            ),
+            "missing_items": [],
+            "checklist": None,
+            "can_fill_gaps": False,
+            "can_skip": row.get("mode") == "assist",
             "lesson_title": (
                 (updated_lesson.get("plan") or {}).get("title")
                 if isinstance(updated_lesson.get("plan"), dict)
@@ -2295,7 +2311,15 @@ class FlowService:
         clean_text = (text or "").strip()
 
         # Structured QnA teaching lesson active in collecting state (never touches awaiting_approval/explain).
-        if state == "collecting" and isinstance(row.get("lesson"), dict):
+        clean_opt_upper = (option_id or "").strip().upper()
+        is_structured_lesson_turn = bool(
+            action is not None
+            or question_id is not None
+            or revision is not None
+            or event_id is not None
+            or clean_opt_upper in {"A", "B", "C", "D"}
+        )
+        if state == "collecting" and isinstance(row.get("lesson"), dict) and is_structured_lesson_turn:
             return await self._submit_lesson_answer(
                 user_id,
                 row,

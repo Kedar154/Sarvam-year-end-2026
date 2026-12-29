@@ -37,7 +37,7 @@ import {
   sameDay,
 } from "./date-format.ts";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const read = (path) => readFileSync(join(root, path), "utf8");
+const read = (path) => readFileSync(join(root, path), "utf8").replace(/\r\n/g, "\n");
 
 function rustConst(file, name) {
   const found = read(file).match(new RegExp(`pub const ${name}: &str = "([^"]+)";`));

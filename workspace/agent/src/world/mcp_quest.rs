@@ -841,7 +841,11 @@ mod tests {
     const TASK_TEMPLATE: &str = include_str!("../../templates/world_task.txt");
 
     fn is_tool(name: &str) -> bool {
-        TOOL_SOURCES.iter().any(|source| source.contains(&format!("tool(\"{name}\"")) || source.contains(&format!("\"{name}\",\n")))
+        TOOL_SOURCES.iter().any(|source| {
+            source.contains(&format!("tool(\"{name}\""))
+                || source.contains(&format!("\"{name}\",\n"))
+                || source.contains(&format!("\"{name}\",\r\n"))
+        })
     }
 
     fn json_keys(text: &str) -> impl Iterator<Item = &str> {

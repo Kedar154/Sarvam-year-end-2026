@@ -260,7 +260,6 @@ All numbers below come from real local test runs and live Sarvam API checks *(ti
 
 ### Honest limits
 - **Coaching estimates, not certifications** — Skill scores and confidence guide assistance only; they are not formal engineering assessments.
-- **Standalone legacy tests updating** — After integrating the structured Classroom engine (`kalo/engine/teaching.py`), 139 tests pass in `kalo/tests/` while a small batch of pre-Classroom prompt tests is being updated to the new structured prompt format.
 - **Human agreement benchmark pending** — The 40-task eval verifies safety rules and consistency; multi-developer blind labeling is planned next.
 
 ---

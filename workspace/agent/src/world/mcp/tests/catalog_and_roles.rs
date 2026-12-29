@@ -2,7 +2,11 @@
 use super::*;
 
 pub(super) fn offline_server(configure: impl FnOnce(Server) -> Server) -> Server {
-    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://loka@127.0.0.1:1/none").expect("lazy pool");
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_millis(50))
+        .connect_lazy("postgres://loka@127.0.0.1:1/none")
+        .expect("lazy pool");
     let store = WorldStore::new(pool.clone());
     let caller: WorldAgent = serde_json::from_value(json!({
         "id": Uuid::new_v4(), "slug": "main", "name": "Main", "avatar_emoji": "a", "cli": "claude", "model": "sonnet",

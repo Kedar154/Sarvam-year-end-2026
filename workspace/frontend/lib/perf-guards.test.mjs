@@ -17,7 +17,7 @@ import { pollWhileVisible } from "./visible-poll.ts";
 import { rng } from "../components/world/pixels.ts";
 import { previewSound } from "../components/world/sounds.ts";
 function readSource(relativePath) {
-  return readFileSync(new URL(relativePath, import.meta.url), "utf8");
+  return readFileSync(new URL(relativePath, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 }
 
 function makeLiveEvent(runId, agentId, seq, overrides = {}) {

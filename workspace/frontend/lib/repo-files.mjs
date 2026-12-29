@@ -84,7 +84,7 @@ export function repoFiles(roots, extensions) {
 export function readRepoText(path) {
   let text = textCache.get(path);
   if (text === undefined) {
-    text = readFileSync(path, "utf8");
+    text = readFileSync(path, "utf8").replace(/\r\n/g, "\n");
     textCache.set(path, text);
   }
   return text;
