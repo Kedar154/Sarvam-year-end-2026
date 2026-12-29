@@ -87,6 +87,7 @@ class Settings:
     speech_concurrency_limit: int = 4
     speech_user_rate_limit_per_minute: int = 60
     speech_transcript_ttl_seconds: int = 900
+    github_token: str = ""
 
     @property
     def has_api_key(self) -> bool:
@@ -137,4 +138,5 @@ def get_settings() -> Settings:
         speech_concurrency_limit=max(1, int(os.getenv("SPEECH_CONCURRENCY_LIMIT", "4"))),
         speech_user_rate_limit_per_minute=max(1, int(os.getenv("SPEECH_USER_RATE_LIMIT_PER_MINUTE", "60"))),
         speech_transcript_ttl_seconds=max(60, int(os.getenv("SPEECH_TRANSCRIPT_TTL_SECONDS", "900"))),
+        github_token=os.getenv("GITHUB_TOKEN", "").strip(),
     )

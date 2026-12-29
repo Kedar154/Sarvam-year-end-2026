@@ -67,6 +67,12 @@ class TeachingFlowStore:
             summary_cols = {row[1] for row in db.execute("PRAGMA table_info(concept_summaries)").fetchall()}
             if "validator_version" not in summary_cols:
                 db.execute("ALTER TABLE concept_summaries ADD COLUMN validator_version TEXT NOT NULL DEFAULT 'v1'")
+            db.execute("CREATE TABLE IF NOT EXISTS github_scans (user_id TEXT PRIMARY KEY, scan_id TEXT NOT NULL, data TEXT NOT NULL)")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS provisional_evidence ("
+                "user_id TEXT NOT NULL, concept_id TEXT NOT NULL, login TEXT NOT NULL, evidence TEXT NOT NULL, "
+                "accepted_at TEXT NOT NULL, PRIMARY KEY(user_id, concept_id))"
+            )
             db.execute("CREATE INDEX IF NOT EXISTS idx_ws_concept_logs ON concept_logs (user_id, concept_id, created_at)")
         path.chmod(0o600)
 
@@ -367,12 +373,61 @@ class TeachingFlowStore:
         logs = [entry for cid, entries in self.get_concept_logs(user_id).items() if cid in ids for entry in entries]
         logs.sort(key=lambda entry: (str(entry.get("created_at") or ""), int(entry.get("id") or 0)), reverse=True)
         return {"entries": logs[offset:offset + limit], "total": len(logs)}
+
+    def save_github_scan(self, user_id: str, scan_id: str, scan: dict) -> None:
+        with self.connect() as db:
+            db.execute(
+                "INSERT INTO github_scans VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET scan_id=excluded.scan_id, data=excluded.data",
+                (user_id, scan_id, json.dumps(scan)),
+            )
+
+    def accept_github_skills(self, user_id: str, scan_id: str, concept_ids: list[str]) -> list[str]:
+        """Store chosen proposals from the person's latest scan. Never writes concept_logs, so mastery and Elo cannot move."""
+        with self.connect() as db:
+            row = db.execute("SELECT data FROM github_scans WHERE user_id=? AND scan_id=?", (user_id, scan_id)).fetchone()
+            if not row:
+                raise LookupError("That scan has expired. Scan your profile again.")
+            scan = json.loads(row[0])
+            proposed = {skill["concept_id"]: skill for skill in scan["skills"]}
+            chosen = list(dict.fromkeys(concept_ids))
+            if any(concept_id not in proposed for concept_id in chosen):
+                raise ValueError("Choose only skills proposed by your latest scan.")
+            now = datetime.now(timezone.utc).isoformat()
+            for concept_id in chosen:
+                db.execute(
+                    "INSERT INTO provisional_evidence VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, concept_id) DO UPDATE SET "
+                    "login=excluded.login, evidence=excluded.evidence, accepted_at=excluded.accepted_at",
+                    (user_id, concept_id, scan["login"], json.dumps(proposed[concept_id]["evidence"]), now),
+                )
+        return chosen
+
+    def remove_provisional_evidence(self, user_id: str, concept_id: str) -> bool:
+        with self.connect() as db:
+            return db.execute("DELETE FROM provisional_evidence WHERE user_id=? AND concept_id=?", (user_id, concept_id)).rowcount > 0
+
+    def provisional_evidence(self, user_id: str) -> dict[str, dict]:
+        with self.connect() as db:
+            rows = db.execute("SELECT concept_id, login, evidence, accepted_at FROM provisional_evidence WHERE user_id=?", (user_id,)).fetchall()
+        return {row[0]: {"source": "github", "login": row[1], "links": json.loads(row[2]), "accepted_at": row[3]} for row in rows}
+
     def knowledge_graph(self, user_id: str) -> dict:
-        return build_knowledge_graph_payload(
+        graph = build_knowledge_graph_payload(
             self.get_concept_logs(user_id),
             self.get_custom_concepts(user_id),
             self.get_concept_summaries(user_id),
         )
+        provisional = self.provisional_evidence(user_id)
+        nodes = {node["id"]: node for node in graph["nodes"]}
+        for node in graph["nodes"]:
+            node["provisional_count"] = 0
+            node["provisional_evidence"] = provisional.get(node["id"])
+        for concept_id in provisional:
+            node = nodes.get(concept_id)
+            while node:
+                node["provisional_count"] += 1
+                node = nodes.get(node["parent_id"])
+        graph["summary"]["provisional_concepts"] = len(provisional)
+        return graph
 
     def concept_detail(self, user_id: str, concept_id: str) -> dict | None:
         resolved_id = resolve_concept_id(concept_id)

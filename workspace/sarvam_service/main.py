@@ -44,6 +44,7 @@ from lead_pipeline import (
     respond as respond_to_lead,
     synthesize_concept_assessment,
 )
+from github_onboarding import GitHubScanError, scan_profile
 from knowledge_graph import SYNTHESIS_VALIDATOR_VERSION
 from task_brief import implementation_brief
 from voice_pipeline import (
@@ -66,6 +67,15 @@ class SpeechSynthesisRequest(BaseModel):
     readout_mode: ReadoutMode = "concise"
     segment_index: int = Field(default=0, ge=0, le=50)
     content_version: str | None = Field(default=None, max_length=64)
+
+
+class GitHubScanRequest(BaseModel):
+    profile: str = Field(min_length=1, max_length=200)
+
+
+class GitHubAcceptRequest(BaseModel):
+    scan_id: str = Field(min_length=1, max_length=64)
+    concept_ids: list[str] = Field(min_length=1, max_length=100)
 
 
 class _UserRateLimiter:
@@ -287,6 +297,7 @@ def create_app(
     sarvam_client: SarvamClient | None = None,
     skill_store: SkillStore | None = None,
     rust_transport: httpx.AsyncBaseTransport | None = None,
+    github_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
     sarvam = sarvam_client or SarvamClient(cfg)
@@ -296,6 +307,7 @@ def create_app(
     flows = TeachingFlowStore(cfg.skill_store_path.with_name("teaching_flows.sqlite3"))
     flow_locks: dict[str, asyncio.Lock] = {}
     speech_semaphore = asyncio.Semaphore(cfg.speech_concurrency_limit)
+    github_limiter = _UserRateLimiter(5)
     speech_limiter = _UserRateLimiter(cfg.speech_user_rate_limit_per_minute)
 
     app = FastAPI(
@@ -1449,6 +1461,57 @@ def create_app(
             return Response(content=owner.content, status_code=owner.status_code, media_type="application/json")
         user_id = owner.json()["id"]
         return JSONResponse(content=flows.knowledge_graph(user_id))
+
+    async def _signed_in(request: Request) -> tuple[str, Response | None]:
+        owner = await _task_request(request, "GET", "/api/world/me")
+        if not owner.is_success:
+            return "", Response(content=owner.content, status_code=owner.status_code, media_type="application/json")
+        user_id = owner.json().get("id")
+        if not isinstance(user_id, str) or not user_id:
+            return "", JSONResponse(status_code=401, content={"error": "Authentication required."})
+        return user_id, None
+
+    @app.post("/api/sarvam/onboarding/github/scan")
+    async def github_scan(body: GitHubScanRequest, request: Request) -> Response:
+        user_id, denied = await _signed_in(request)
+        if denied is not None:
+            return denied
+        if not github_limiter.allow(user_id):
+            return JSONResponse(status_code=429, content={"error": "Too many scans. Wait a minute and try again.", "code": "rate_limited"})
+        try:
+            scan = await scan_profile(body.profile, token=cfg.github_token, transport=github_transport)
+        except GitHubScanError as exc:
+            return JSONResponse(status_code=exc.status_code, content={"error": str(exc), "code": exc.code})
+        scan_id = str(uuid4())
+        flows.save_github_scan(user_id, scan_id, scan)
+        accepted = flows.provisional_evidence(user_id)
+        return JSONResponse(content={
+            **scan,
+            "scan_id": scan_id,
+            "skills": [{**skill, "accepted": skill["concept_id"] in accepted} for skill in scan["skills"]],
+        })
+
+    @app.post("/api/sarvam/onboarding/github/accept")
+    async def github_accept(body: GitHubAcceptRequest, request: Request) -> Response:
+        user_id, denied = await _signed_in(request)
+        if denied is not None:
+            return denied
+        try:
+            accepted = flows.accept_github_skills(user_id, body.scan_id, body.concept_ids)
+        except LookupError as exc:
+            return JSONResponse(status_code=409, content={"error": str(exc.args[0]), "code": "stale_scan"})
+        except ValueError as exc:
+            return JSONResponse(status_code=422, content={"error": str(exc), "code": "not_proposed"})
+        return JSONResponse(content={"accepted": accepted})
+
+    @app.delete("/api/sarvam/onboarding/github/skills/{concept_id}")
+    async def github_remove(concept_id: str, request: Request) -> Response:
+        user_id, denied = await _signed_in(request)
+        if denied is not None:
+            return denied
+        if not flows.remove_provisional_evidence(user_id, concept_id):
+            return JSONResponse(status_code=404, content={"error": "That skill was not added from GitHub."})
+        return Response(status_code=204)
 
     async def _release_intake_task(request: Request, flow: dict, scope: str) -> None:
         task_text = flow["task"]

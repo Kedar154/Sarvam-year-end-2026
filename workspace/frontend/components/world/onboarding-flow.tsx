@@ -16,6 +16,7 @@ import {
 import { desktopApi, isDesktopApp, type DesktopStatus } from "@/lib/desktop";
 import { qk } from "@/lib/query-keys";
 import { IntegrationMark } from "../brand-marks";
+import { GithubSkills } from "./github-skills";
 import { refreshReadiness, useReadiness } from "./setup-hint";
 import { lookFor } from "@/lib/looks";
 import { cn } from "@/lib/utils";
@@ -1560,6 +1561,7 @@ function ConnectPane({
     { label: "Code", rows: [{ id: "github", name: "GitHub", line: CONNECT_LINES.github, state: githubState }] },
     { label: "Where you talk and plan", rows: [{ id: "slack", name: "Slack", line: CONNECT_LINES.slack, state: slackState }, ...connectRows] },
   ];
+  const [skillsAdded, setSkillsAdded] = useState(false);
   const linked = groups.flatMap((g) => g.rows).filter((r) => r.state.kind === "ready" || r.state.kind === "added").length;
 
   return (
@@ -1575,6 +1577,10 @@ function ConnectPane({
             </ul>
           </section>
         ))}
+        <section aria-label="Your skills" className="grid gap-[0.35em]">
+          <p className="px-[0.15em] text-[0.74em] font-semibold text-w-muted">Your skills</p>
+          <GithubSkills onAccepted={() => setSkillsAdded(true)} className="rounded-[0.8em] border-[1.5px] border-w-line bg-w-paper p-[0.75em]" />
+        </section>
       </div>
 
       <p role="alert" aria-live="polite" className="mt-[0.45em] min-h-[1.2em] text-[0.78em] text-w-danger">
@@ -1594,7 +1600,7 @@ function ConnectPane({
           <button type="button" disabled={Boolean(busy)} onClick={onLater} className={cn(BTN_SECONDARY, "h-[2.75em] px-[0.95em] text-[0.92em] max-sm:order-3 max-sm:h-[2.85em] max-sm:w-full", !canBack && "max-sm:col-span-2")}>
             {busy === "connect-later" ? <Shimmer>One moment</Shimmer> : "Skip for now"}
           </button>
-          <button type="button" disabled={Boolean(busy) || linked === 0} onClick={onContinue} className={cn(BTN_PRIMARY, "h-[2.75em] px-[1.15em] text-[0.95em] max-sm:order-1 max-sm:col-span-2 max-sm:h-[3em] max-sm:w-full")}>
+          <button type="button" disabled={Boolean(busy) || (linked === 0 && !skillsAdded)} onClick={onContinue} className={cn(BTN_PRIMARY, "h-[2.75em] px-[1.15em] text-[0.95em] max-sm:order-1 max-sm:col-span-2 max-sm:h-[3em] max-sm:w-full")}>
             {busy === "connect" ? (
               <Shimmer>Continuing</Shimmer>
             ) : (

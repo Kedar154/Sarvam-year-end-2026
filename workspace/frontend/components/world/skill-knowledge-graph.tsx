@@ -2,6 +2,8 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState, type ReactElement } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { SkillLinks, type SkillLink } from "./github-skills";
 import { SettingsCard } from "./settings-shell";
 import { BTN_SECONDARY_SM, FOCUS, PILL_DANGER, PILL_INFO, PILL_NEUTRAL, PILL_OK, PILL_WARN } from "./styles";
 
@@ -52,6 +54,8 @@ export type GraphNode = {
   dominant_attribution: string;
   last_practiced_at: string | null;
   recent_logs: GraphLogEntry[];
+  provisional_count?: number;
+  provisional_evidence?: { source: string; login: string; links: SkillLink[]; accepted_at: string } | null;
 };
 
 export type KnowledgeGraphPayload = {
@@ -63,6 +67,7 @@ export type KnowledgeGraphPayload = {
     total_nodes: number;
     domain_count: number;
     active_concepts: number;
+    provisional_concepts?: number;
     distinct_tasks?: number;
     solo_count: number;
     assisted_count: number;
@@ -124,6 +129,22 @@ function truncateText(text: string, maxLen: number) {
 }
 
 export function SkillKnowledgeGraph({ graph, userId }: { graph: KnowledgeGraphPayload; userId: string }) {
+  const queryClient = useQueryClient();
+  const [removing, setRemoving] = useState(false);
+  const [removeFailed, setRemoveFailed] = useState(false);
+  const removeProvisional = async (conceptId: string) => {
+    setRemoving(true);
+    setRemoveFailed(false);
+    try {
+      const response = await fetch(`/api/sarvam/onboarding/github/skills/${encodeURIComponent(conceptId)}`, { method: "DELETE" });
+      if (!response.ok && response.status !== 404) throw new Error();
+      await queryClient.invalidateQueries({ queryKey: ["world", "experience"] });
+    } catch {
+      setRemoveFailed(true);
+    } finally {
+      setRemoving(false);
+    }
+  };
   const [domainFilter, setDomainFilter] = useState<string>("all");
   const nodeById = useMemo(() => {
     const map: Record<string, GraphNode> = {};
@@ -188,7 +209,7 @@ export function SkillKnowledgeGraph({ graph, userId }: { graph: KnowledgeGraphPa
               <text x={labelX} y={y - (lines.length > 1 ? 11 : 5)} fontSize={12} fontWeight={600} fill="rgb(var(--w-strong))">
                 {lines.map((line, index) => <tspan key={index} x={labelX} dy={index === 0 ? 0 : 15}>{line}</tspan>)}
               </text>
-              <text x={labelX} y={y + 21} fontSize={10} fill="rgb(var(--w-muted))">{node.total_interactions > 0 ? `Rating ${node.elo} · ${Math.round(node.confidence * 100)}% confidence` : `${node.children.length} subtopics · Not assessed yet`}</text>
+              <text x={labelX} y={y + 21} fontSize={10} fill="rgb(var(--w-muted))">{node.total_interactions > 0 ? `Rating ${node.elo} · ${Math.round(node.confidence * 100)}% confidence` : `${node.children.length} subtopics · ${node.provisional_count ? `${node.provisional_count} from GitHub` : "Not assessed yet"}`}</text>
               <title>{node.name}. Select to explore subtopics and concepts.</title>
             </g>
           );
@@ -250,7 +271,7 @@ export function SkillKnowledgeGraph({ graph, userId }: { graph: KnowledgeGraphPa
             {truncateText(node.name, node.level === 2 ? 28 : 22)}
           </text>
           <text x={x + lDx} y={y + lDy + 12} textAnchor={anchor} fontSize={9.5} fontWeight={600} fill="rgb(var(--w-muted))">
-            {node.total_interactions > 0 ? `Rating ${node.elo} · ${Math.round(node.confidence * 100)}%` : "Untested"}
+            {node.total_interactions > 0 ? `Rating ${node.elo} · ${Math.round(node.confidence * 100)}%` : node.provisional_count ? "From GitHub · Untested" : "Untested"}
           </text>
         </g>
       );
@@ -326,6 +347,7 @@ export function SkillKnowledgeGraph({ graph, userId }: { graph: KnowledgeGraphPa
         <span className={PILL_WARN}>Assisted: {summary.assisted_count}</span>
         <span className={PILL_INFO}>Introduced: {summary.exposure_count ?? 0}</span>
         <span className={PILL_DANGER}>Needs practice: {summary.ai_count}</span>
+        {Boolean(summary.provisional_concepts) && <span className={PILL_NEUTRAL}>Provisional from GitHub: {summary.provisional_concepts}</span>}
       </div>
 
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter knowledge graph by domain">
@@ -414,6 +436,18 @@ export function SkillKnowledgeGraph({ graph, userId }: { graph: KnowledgeGraphPa
               <span className={PILL_WARN}>Fresh unaided question needed for mastery</span>
             )}
           </div>
+
+          {selectedNode.provisional_evidence && (
+            <div className="mt-4 rounded-lg border border-dashed border-w-line2 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-w-xs font-semibold text-w-strong">Provisional, from GitHub</p>
+                <button type="button" disabled={removing} className={BTN_SECONDARY_SM} onClick={() => void removeProvisional(selectedNode.id)}>Remove</button>
+              </div>
+              <p className="mt-1 text-w-xs text-w-muted">You have worked with this in a repository. It does not count toward your skill rating.</p>
+              <SkillLinks links={selectedNode.provisional_evidence.links} />
+              {removeFailed && <p role="alert" className="mt-1 text-w-xs text-w-danger">Could not remove it. Try again.</p>}
+            </div>
+          )}
 
           <div className="mt-4 grid gap-3 @xl:grid-cols-2">
             <div className="rounded-lg border border-w-line bg-w-field p-3">

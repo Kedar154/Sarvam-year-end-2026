@@ -7,6 +7,7 @@ import { SettingsCard, SettingsGroup } from "./settings-shell";
 import { ErrorState } from "./error-ui";
 import { Shimmer } from "./shimmer";
 import { BTN_SECONDARY_SM } from "./styles";
+import { GithubSkills } from "./github-skills";
 import { SkillKnowledgeGraph, type KnowledgeGraphPayload } from "./skill-knowledge-graph";
 
 type Assessment = {
@@ -101,6 +102,9 @@ export function ExperiencePage({ userId }: { userId: string }) {
         {knowledgeGraph.isPending && <Shimmer>Loading skill knowledge graph</Shimmer>}
         {knowledgeGraph.isError && <ErrorState title="Skill knowledge graph is unavailable" onRetry={() => knowledgeGraph.refetch()} />}
         {knowledgeGraph.data && <SkillKnowledgeGraph graph={knowledgeGraph.data} userId={userId} />}
+      </SettingsGroup>
+      <SettingsGroup title="Skills from GitHub" description="Suggest skills from your public repositories. They stay provisional until you practice them in Classroom.">
+        <SettingsCard><GithubSkills /></SettingsCard>
       </SettingsGroup>
       <SettingsGroup title="Learning through tasks" description="Concepts you discussed in Classroom, recorded once per task and skill. Assisted practice and independent verification are kept separate.">
         {taskLearning.isPending && <Shimmer>Loading task learning</Shimmer>}

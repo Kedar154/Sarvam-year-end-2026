@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowRight, ArrowSquareOut, ArrowUp, Check, CalendarCheck, CaretDown, CaretRight, ChatCircleDots, CheckCircle, Clock, Compass, Plugs, ClockCounterClockwise, Eye, FileText, ListChecks, MapTrifold, Question, Scroll, TerminalWindow, UsersThree, Wrench, X, type Icon } from "@phosphor-icons/react";
+import { ArrowRight, ArrowSquareOut, ArrowUp, Check, CalendarCheck, CaretDown, CaretRight, ChatCircleDots, CheckCircle, Clock, Compass, Plugs, ClockCounterClockwise, Eye, FileText, GithubLogo, ListChecks, MapTrifold, Question, Scroll, TerminalWindow, UsersThree, Wrench, X, type Icon } from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { worldApi, type ChatInputAnchor, type Notifications, type WorldAgent, type WorldEvent } from "@/lib/world";
 import { INPUTS_CLEARED_EVENT, INPUT_TAG_TONE_STYLES, cleanAnchorLabel, resolveInputTag, type InputsClearedDetail } from "@/lib/chat-input-anchors";
@@ -25,7 +25,7 @@ import { TEACH_ME_FLOWS, type TeachMeKey } from "@/lib/teach-me";
 import { isWelcomePage, openWelcome, welcomeRead, WELCOME_READ_EVENT } from "@/lib/welcome";
 import { requestView } from "@/lib/view-tabs";
 import { qk } from "@/lib/query-keys";
-import { requestSetup, useReadiness } from "./setup-hint";
+import { SETUP_EVENT, requestSetup, useReadiness } from "./setup-hint";
 import { useTabTitle } from "./tab-title";
 import { AgentFace } from "./channel-ui";
 import { KaloMark } from "./kalo-mark";
@@ -438,6 +438,17 @@ export function HomeView({
     return () => window.removeEventListener(WELCOME_READ_EVENT, onRead);
   }, []);
   const welcomePage = useMemo(() => (lists?.pages ?? []).find(isWelcomePage) ?? null, [lists]);
+  const skillMap = useQuery({
+    queryKey: ["world", "experience", "github-skills"],
+    queryFn: async ({ signal }): Promise<{ summary: { provisional_concepts?: number } }> => {
+      const response = await fetch("/api/sarvam/learning/graph", { cache: "no-store", signal });
+      if (!response.ok) throw new Error("Could not load your skill map");
+      return response.json();
+    },
+    enabled: guideWanted && active,
+    staleTime: 60_000,
+  });
+  const githubSkillsAdded = Boolean(skillMap.data?.summary.provisional_concepts);
   const toolsLinked =
     Boolean(readiness?.features.some((f) => (f.key === "github_feed" || f.key === "slack") && f.state === "ready")) ||
     Boolean(connectionsQuery.data?.connections.some((c) => c.state === "connected" || c.state === "pending"));
@@ -447,6 +458,7 @@ export function HomeView({
       { key: "setup", title: "Set up Kalo", line: "Your agent and your look are ready.", icon: Check, done: true, cta: "", run: () => {} },
       { key: "welcome", title: "Read the welcome guide", line: "A two-minute tour of how Kalo works.", icon: Compass, done: readWelcome, cta: "Open", run: () => void openWelcome(welcomePage) },
       { key: "connect", title: "Connect your tools", line: "GitHub, Slack, Linear, Notion and more.", icon: Plugs, done: toolsLinked, cta: "Connect", run: () => requestSetup("connections") },
+      { key: "github-skills", title: "Add your GitHub skills", line: "Start your skill map from your repositories.", icon: GithubLogo, done: githubSkillsAdded, cta: "Add", run: () => window.dispatchEvent(new CustomEvent(SETUP_EVENT, { detail: "page:experience" })) },
       { key: "team", title: "Build your team", line: "Add coders and a reviewer in one click.", icon: UsersThree, done: agents.length > 1, cta: "Open", run: () => requestView("agents") },
       ...TEACH_ME_FLOWS.filter((flow) => flow.key !== "tools").map((flow) => ({
         key: flow.key,
@@ -458,7 +470,7 @@ export function HomeView({
         run: () => void startTeachMeRef.current(flow.key, flow.prompt),
       })),
     ];
-  }, [progress, readWelcome, toolsLinked, welcomePage, agents.length]);
+  }, [progress, readWelcome, toolsLinked, githubSkillsAdded, welcomePage, agents.length]);
   const guideRelevant = (progress?.untried ?? []).some((key) => key !== "tools") || (welcomePage !== null && !readWelcome);
   const showGuide = guideWanted && guideRelevant && guideSteps.some((step) => !step.done);
   const startTeachMe = async (key: string, prompt: string) => {

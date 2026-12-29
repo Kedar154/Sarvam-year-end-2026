@@ -89,6 +89,7 @@ def make_test_client(
     real_sarvam: bool = False,
     structured_lead: bool = False,
     teaching_provider=None,
+    github_transport=None,
 ) -> TestClient:
     captured = rust_captured if rust_captured is not None else []
 
@@ -120,6 +121,7 @@ def make_test_client(
         sarvam_client=teaching_provider or (SarvamClient(settings) if real_sarvam else FakeSarvamClient(settings, fail_prism=fail_prism)),
         skill_store=SkillStore(settings.skill_store_path),
         rust_transport=httpx.MockTransport(rust_handler or fake_rust_handler),
+        github_transport=github_transport,
     )
     return TestClient(app)
 
