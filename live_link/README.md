@@ -42,6 +42,7 @@ The included `vercel.json` specifies static serving with no build. This deploys 
 - `demo.html`, `workspace.css`, `workspace.js`: app-style Home, agents, chat, task board/rooms, Classroom, Experience, pages, town and guide.
 - `product-ui.css`: product-matched colors, compact shell, six-status task board, task intake, chat and Classroom layouts, and Experience styling, based on the actual workspace components.
 - `portraits.js`, `assets/riso/`: the repository's portrait compositor and artwork for sample agent portraits. Sample identities differ from the user's local agent IDs.
+- `town.js`, `town.css`, `assets/town/`: playable Town built from the repository's canvas engine, world/district generators, pathfinding, and sprite artwork. Supports WASD/arrow movement, Shift to run, click/tap to walk, roaming agents, minimap, pause, day/night lighting, and workspace interactions. Library and campus shortcuts travel to their districts; agent visits open scripted demo chat.
 - `demo-data.js`: icons, curated scenarios, and the product's full 14-domain / 52-subtopic / 156-concept taxonomy.
 - `assets/`: product screenshots, agent artwork, favicon and local fonts.
 - `serve.mjs`: optional local server, bound to loopback only.
