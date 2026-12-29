@@ -8,7 +8,7 @@ import pytest
 from test_service import make_test_client
 from test_teaching_flow import Backend, send
 from test_teaching_flow import PATH
-from task_intake import parse_deadline_hours, parse_impact, parse_short_deadline_hours
+from task_intake import is_task_request, parse_deadline_hours, parse_impact, parse_short_deadline_hours
 from teaching_flow import TeachingFlowStore
 
 
@@ -443,3 +443,81 @@ def test_retry_repairs_preexisting_released_intake_without_task(tmp_path):
         assert send(client, "1 hour, low impact").json() == receipt
         assert len(backend.tasks) == len(backend.assignments) == 1
         assert backend.posts == []
+
+
+@pytest.mark.parametrize("description, expected", [
+    ("I have five days for this college assignment.", 120.0),
+    ("Due in two days, please help me design it.", 48.0),
+    ("Build a cache due next week.", 168.0),
+    ("Finish within a week.", 168.0),
+    ("My deadline is 5 days after.", 120.0),
+    ("See, my dealdine for this task is 5 days later, so you decide on that basis.", 120.0),
+    ("My deadline for this task is 5 days later.", 120.0),
+    ("We have 2-3 days to ship this.", 48.0),
+    ("Deadline is half an hour.", 0.5),
+    ("Initially due in 5 days, actually make it 1 hour.", 1.0),
+    ("Fix a crash due to a 5 minute timeout.", None),
+    ("Poll the API every 10 minutes and retry with 30 second backoff.", None),
+    ("Build a rate limiter with a 1 minute window and 5 minute cooldown.", None),
+    ("Cache entries expire 5 minutes later.", None),
+])
+def test_hardened_deadline_parsing_natural_language_and_corrections(description, expected):
+    assert parse_deadline_hours(description) == expected
+
+
+def test_conversational_followups_do_not_hijack_into_new_task_intake():
+    assert is_task_request("I have chanhed the settings , now I want you to try") is False
+    assert is_task_request("I changed the Colab sharing to all, can you check again?") is False
+    assert is_task_request("I want you to retry that cell") is False
+    assert is_task_request("I need a reproducible regression baseline.") is True
+    assert is_task_request("I want to build a Python TTL cache") is True
+
+
+def test_weekday_and_weekend_deadline_parsing():
+    monday = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+    assert parse_deadline_hours("Submit by Friday.", now=monday) == 96.0
+    assert parse_deadline_hours("Need this done by this weekend.", now=monday) == 120.0
+    assert parse_deadline_hours("Finish by next Monday.", now=monday) == 168.0
+
+
+@pytest.mark.parametrize("description, expected", [
+    ("This is a college assignment.", (0.35, "personal")),
+    ("Just a weekend side project for self-study.", (0.35, "personal")),
+    ("Hackathon demo, zero impact if it breaks.", (0.35, "personal")),
+    ("Fix checkout flow for live users.", (0.9, "production")),
+    ("Database migration on our auth service.", (0.9, "production")),
+    ("Deploying to prod tonight.", (0.9, "production")),
+    ("Internal team tool on pre-prod.", (0.65, "staging")),
+    ("Thought it was personal, actually it's for production.", (0.9, "production")),
+    ("Thought it was production, actually it's a low impact side project.", (0.35, "personal")),
+    ("Non-production prototype, not customer-facing.", (0.35, "personal")),
+])
+def test_hardened_impact_parsing_and_inline_corrections(description, expected):
+    assert parse_impact(description) == expected
+
+
+def test_mode_reason_transparency_across_all_three_modes(tmp_path):
+    backend = TaskBackend()
+    with make_test_client(tmp_path, rust_handler=backend) as client:
+        direct_panel = client.post("/api/tasks", json=task_payload(hours=1)).json()
+        assert direct_panel["intake"]["mode"] == "direct_helping"
+        assert "1h" in direct_panel["intake"]["mode_reason"]
+
+        direct_chat = send(client, "Fix checkout bug. Deadline: 1 hour. Production.")
+        assert direct_chat.status_code == 201
+        assert direct_chat.headers["x-sarvam-teaching-mode"] == "direct_helping"
+        assert direct_chat.headers["x-sarvam-mode-reason"]
+        assert "[LOKA MODE REASON:" in direct_chat.json()["body"]
+
+        assist_panel = client.post("/api/tasks", json=task_payload(hours=16)).json()
+        assert assist_panel["intake"]["mode"] == "partial_assist"
+        assert assist_panel["intake"]["mode_reason"]
+
+        # Fresh agent chat -> You Lead with mode reason header
+        lead_chat = client.post(
+            "/api/world/agents/other-agent/messages",
+            json={"body": "Build a Python TTL cache. Due next week. College assignment."},
+        )
+        assert lead_chat.status_code == 201
+        assert lead_chat.headers["x-sarvam-teaching-mode"] == "teaching_mode"
+        assert lead_chat.headers["x-sarvam-mode-reason"]

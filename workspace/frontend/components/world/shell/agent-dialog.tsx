@@ -6,7 +6,7 @@ import { ArrowDown, ArrowLeft, CaretDown, ChatCircleDots, ClockCounterClockwise,
 import { AnimatePresence, motion } from "motion/react";
 import { createAgentMessageCache, latestMessageCreatedAt, mergeMessageDelta, type AgentProgressStore } from "@/lib/agent-chat";
 import { partitionClassroom, type LeadSubmission } from "@/lib/classroom";
-import { BlackboardCard, Classroom } from "../classroom";
+import { BlackboardCard, Classroom, DirectModeNotice } from "../classroom";
 import { sameDay } from "@/lib/date-format";
 import { conversationIsForeground, conversationIsForegroundNow, type ConversationForeground, type ConversationSurface, type NavigationRequest } from "@/lib/exact-world-navigation";
 import { settleCompletedRunsByIds, stableMessageKey, useLiveChatDraftRunId, wasRunStreamed } from "@/lib/live-stream";
@@ -2024,6 +2024,9 @@ export const AgentDialog = memo(function AgentDialog({
                           {!isEditing && <MessageToolbar actions={actionsFor(m, mine)} className="right-2" />}
                         </div>
                         {tab === "talk" && classrooms.cards.has(m.id) && <BlackboardCard lesson={classrooms.cards.get(m.id)!} onOpen={() => openClassroom(classrooms.cards.get(m.id)!.id)} />}
+                        {tab === "talk" && !classrooms.cards.has(m.id) && classrooms.modeBadges.has(m.id) && (
+                          <DirectModeNotice badge={classrooms.modeBadges.get(m.id)!} />
+                        )}
                       </Fragment>
                     );
                   }

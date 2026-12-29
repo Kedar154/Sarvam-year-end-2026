@@ -4,10 +4,12 @@ import type { AgentMessage, ChatInputAnchor } from "./generated/world-contracts"
 export interface NeedsYouItem {
   id: string;
   label: string;
+  prompt: string;
   tag: string | null;
   createdAt: string;
   body: string;
   context: string;
+  fullContext: string;
   choices: string[];
   replies: Record<string, string>;
   recommended: string | null;
@@ -64,11 +66,38 @@ export function questionLabel(body: string): string {
 }
 
 export function questionContext(body: string, label: string): string {
-  const bare = label.replace(/\.\.\.$/, "");
+  const bare = label.replace(/(?:\.\.\.|…)$/, "").trim();
   return plainLines(body)
     .filter((line) => !line.startsWith(bare) && line.replace(/:$/, "") !== bare)
     .join(" ")
     .slice(0, 400);
+}
+
+const EXPANDABLE_LABELS = new Set([GENERIC_LABEL, "Design decision", "Design answer", "Task details"]);
+
+export function fullQuestionContent(body: string, label: string): { prompt: string; fullContext: string } {
+  const lines = plainLines(body);
+  if (!lines.length) return { prompt: label, fullContext: "" };
+  const truncated = /(?:\.\.\.|…)$/.test(label);
+  const bare = label.replace(/(?:\.\.\.|…)$/, "").trim();
+  if (bare) {
+    const matchIndex = lines.findIndex((line) => line === bare || line.replace(/:$/, "") === bare || line.startsWith(bare));
+    if (matchIndex >= 0) {
+      const matched = lines[matchIndex];
+      const prompt = truncated || matched.length > bare.length ? matched : label;
+      const remaining = lines.filter((_, i) => i !== matchIndex).join("\n");
+      return { prompt, fullContext: remaining };
+    }
+  }
+  if (truncated || EXPANDABLE_LABELS.has(label)) {
+    const askIndex = lines.findIndex((line) => line.includes("?"));
+    const primaryIndex = askIndex >= 0 ? askIndex : 0;
+    return {
+      prompt: lines[primaryIndex],
+      fullContext: lines.filter((_, i) => i !== primaryIndex).join("\n"),
+    };
+  }
+  return { prompt: label, fullContext: lines.join("\n") };
 }
 
 type UiElement = { type?: unknown; props?: Record<string, unknown>; children?: unknown; on?: Record<string, unknown> };
@@ -152,10 +181,13 @@ function itemFor(id: string, message: AgentMessage | undefined, anchor: ChatInpu
   const title = spec?.elements[spec.root]?.props?.title;
   const cardTitle = card.length && typeof title === "string" && !plainLines(body).some((line) => line.includes("?")) ? title.trim() : "";
   const label = given && given !== GENERIC_LABEL ? given : cardTitle || questionLabel(body) || GENERIC_LABEL;
+  const { prompt, fullContext } = fullQuestionContent(body, label);
   return {
     id,
     label,
+    prompt,
     context: questionContext(body, label),
+    fullContext,
     tag: message?.input_tag ?? anchor?.input_tag ?? null,
     createdAt: message?.created_at ?? anchor?.created_at ?? "",
     body,

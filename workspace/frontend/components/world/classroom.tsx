@@ -13,8 +13,8 @@ import {
   Stop,
   WarningCircle,
 } from "@phosphor-icons/react";
-import type { ClassroomLesson, LeadState, LeadSubmission } from "@/lib/classroom";
-import { classroomQuestionReady } from "@/lib/classroom";
+import type { ClassroomLesson, LeadState, LeadSubmission, ModeBadge } from "@/lib/classroom";
+import { classroomQuestionReady, modeBadgeFromLead } from "@/lib/classroom";
 import { canStartRecordingNow, canSubmitOptionNow, canTypeNow, detectStandaloneOption } from "@/lib/voice-controller";
 import type { WorldAgent } from "@/lib/world";
 import { cn } from "@/lib/utils";
@@ -27,12 +27,45 @@ import { CloseButton } from "./settings-shell";
 import { Shimmer } from "./shimmer";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, PILL_INFO, PILL_NEUTRAL, PILL_WARN } from "./styles";
 
+export function ModePill({ badge, className }: { badge: ModeBadge; className?: string }) {
+  const tone =
+    badge.mode === "assist"
+      ? PILL_WARN
+      : badge.mode === "direct"
+        ? PILL_NEUTRAL
+        : PILL_INFO;
+  return (
+    <span className={cn(tone, "shrink-0", className)} title={badge.reason}>
+      {badge.label}
+    </span>
+  );
+}
+
+export function DirectModeNotice({ badge }: { badge: ModeBadge }) {
+  return (
+    <div
+      data-mode-notice={badge.mode}
+      className="mt-1.5 flex flex-wrap items-center justify-end gap-2 text-w-xs text-w-muted"
+    >
+      <ModePill badge={badge} />
+      <span className="max-w-[min(85%,42rem)] text-right leading-snug">{badge.reason}</span>
+    </div>
+  );
+}
+
 export function BlackboardCard({ lesson, onOpen }: { lesson: ClassroomLesson; onOpen: () => void }) {
+  const badge = modeBadgeFromLead(lesson.lead);
   return (
     <button type="button" onClick={onOpen} aria-label={`Open Classroom: ${lesson.title}`} className={cn("group my-4 flex w-full items-center gap-3 rounded-xl border border-w-line2 bg-w-card px-4 py-3.5 text-left transition-colors hover:border-w-teal/60 hover:bg-w-aqua/25 motion-reduce:transition-none", FOCUS)}>
       <span className="grid size-10 shrink-0 place-items-center rounded-lg border border-w-teal/20 bg-w-aqua/45 text-w-link"><Chalkboard size={22} weight="duotone" /></span>
-      <span className="min-w-0 flex-1"><span className="block text-w-sm font-semibold text-w-strong">used blackboard</span><span className="mt-0.5 block truncate text-w-xs text-w-muted">{lesson.title}</span></span>
-      {lesson.active && <span className={cn(PILL_INFO, "hidden @xl:inline-flex")}>Classroom</span>}
+      <span className="min-w-0 flex-1">
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="text-w-sm font-semibold text-w-strong">Classroom</span>
+          <ModePill badge={badge} />
+        </span>
+        <span className="mt-0.5 block truncate text-w-xs text-w-muted">{lesson.title}</span>
+        {badge.reason && <span className="mt-0.5 block text-w-2xs leading-snug text-w-text2">{badge.reason}</span>}
+      </span>
       <ArrowRight size={18} weight="bold" className="shrink-0 text-w-muted transition-transform group-hover:translate-x-0.5 motion-reduce:transform-none" />
     </button>
   );
@@ -202,6 +235,7 @@ export function Classroom({ lesson, agent, handles, canSend, busy, onSend, onClo
 
   const isCorrectFeedback = lead?.last_outcome === "correct";
   const showContinueGate = awaitingContinuation && Boolean(lead?.question || lead?.feedback);
+  const modeBadge = modeBadgeFromLead(lead);
 
   return (
     <section
@@ -246,11 +280,16 @@ export function Classroom({ lesson, agent, handles, canSend, busy, onSend, onClo
             <span className="hidden @lg:inline">Turn voice off</span>
           </button>
         )}
-        <span className={cn(PILL_NEUTRAL, "hidden @xl:inline-flex")}>
-          {lesson.active ? "Learning together" : "Discussion"}
-        </span>
+        <ModePill badge={modeBadge} />
         <CloseButton label="Close Classroom" onClose={() => { voice.cleanupAll(); onClose(); }} className="h-7 w-7" />
       </header>
+
+      {modeBadge.reason && (
+        <div data-classroom-mode={modeBadge.mode} className="flex shrink-0 flex-wrap items-center gap-2 border-b border-w-line/70 bg-w-card/45 px-4 py-1.5 text-w-xs text-w-text2">
+          <span className="font-medium text-w-strong">Mode: {modeBadge.label}</span>
+          <span>{modeBadge.reason}</span>
+        </div>
+      )}
 
       {lead && (voice.state.voiceEnabled || showQuestionAudio || showFeedbackAudio || statusText) && (
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-w-line/70 bg-w-card/50 px-4 py-2 text-w-xs">

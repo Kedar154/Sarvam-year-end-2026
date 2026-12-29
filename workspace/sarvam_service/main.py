@@ -34,7 +34,7 @@ from schemas import (
 )
 from task_intake import extract_chat_intake, intake_request, is_task_request, missing_intake_fields
 from skill_store import SkillStore
-from teaching_engine import TeachingEngine, heuristic_skill_score_from_text
+from teaching_engine import TeachingEngine, heuristic_skill_score_from_text, summarize_mode_reason
 from teaching_flow import TeachingFlowStore, classroom_discussion, classroom_task, intake_details_turn, needs_scaffolding, scaffold_turn, teaching_turn
 from lead_pipeline import (
     Submission,
@@ -747,12 +747,14 @@ def create_app(
                 "task_type": task_type or active_ctx.task_type,
             })
             decision = await engine.decide(teach_req)
+            mode_reason = summarize_mode_reason(decision)
             if decision.mode != "direct_helping":
                 new_flow = {
                     "stage": "design_question",
                     "task": flow["task"],
                     "topic": teach_req.topic,
                     "mode": decision.mode,
+                    "mode_reason": mode_reason,
                     "answers": [],
                     "test_run": flow.get("test_run", False),
                 }
@@ -764,6 +766,7 @@ def create_app(
                     override_body=json.dumps(payload).encode(),
                     extra_response_headers={
                         "X-Sarvam-Teaching-Mode": decision.mode,
+                        "X-Sarvam-Mode-Reason": mode_reason,
                         "X-Sarvam-Teaching-Stage": "design_question",
                         "X-Sarvam-Skill-Score": str(decision.skill_score),
                         "X-Sarvam-Confidence-Score": str(decision.confidence_score),
@@ -777,7 +780,8 @@ def create_app(
                 return response
 
             payload["body"] = (
-                f"[LOKA INTAKE DETAILS]\n{decision.wrapped_prompt}\n\n"
+                f"[LOKA INTAKE DETAILS]\n{decision.wrapped_prompt}\n"
+                f"[LOKA MODE REASON: {mode_reason}]\n\n"
                 f"Original Task:\n{flow['task']}\n\n"
                 f"User Message:\n{text}"
             )
@@ -786,6 +790,7 @@ def create_app(
                 request, upstream_path, scope, flow, user_id, text, payload,
                 {
                     "X-Sarvam-Teaching-Mode": decision.mode,
+                    "X-Sarvam-Mode-Reason": mode_reason,
                     "X-Sarvam-Teaching-Stage": "released",
                     "X-Sarvam-Skill-Score": str(decision.skill_score),
                     "X-Sarvam-Confidence-Score": str(decision.confidence_score),
@@ -889,19 +894,21 @@ def create_app(
                 return response
         topic = teach_req.topic
         decision = await engine.decide(teach_req)
-        payload["body"] = decision.wrapped_prompt
+        mode_reason = summarize_mode_reason(decision)
+        payload["body"] = f"{decision.agent_directive}\n[LOKA MODE REASON: {mode_reason}]\n\nUser Task:\n{text}"
         new_flow = None
         if is_agent_chat and decision.mode != "direct_helping":
-            new_flow = {"stage": "design_question", "task": text, "topic": topic, "mode": decision.mode, "answers": [], "test_run": request.headers.get("x-loka-test-run") == "true"}
+            new_flow = {"stage": "design_question", "task": text, "topic": topic, "mode": decision.mode, "mode_reason": mode_reason, "answers": [], "test_run": request.headers.get("x-loka-test-run") == "true"}
             await _prepare_lead(new_flow, user_id)
             payload["body"] = lead_prompt(new_flow) if new_flow.get("lead") else teaching_turn(new_flow)
 
         if is_agent_chat and decision.mode == "direct_helping":
             return await _start_direct_task(
                 request, upstream_path, scope,
-                {"task": text, "answers": [], "mode": decision.mode}, user_id, text, payload,
+                {"task": text, "answers": [], "mode": decision.mode, "mode_reason": mode_reason}, user_id, text, payload,
                 {
                     "X-Sarvam-Teaching-Mode": decision.mode,
+                    "X-Sarvam-Mode-Reason": mode_reason,
                     "X-Sarvam-Teaching-Stage": "released",
                     "X-Sarvam-Skill-Score": str(decision.skill_score),
                     "X-Sarvam-Confidence-Score": str(decision.confidence_score),
@@ -916,6 +923,7 @@ def create_app(
             override_body=enriched_bytes,
             extra_response_headers={
                 "X-Sarvam-Teaching-Mode": decision.mode,
+                "X-Sarvam-Mode-Reason": mode_reason,
                 "X-Sarvam-Skill-Score": str(decision.skill_score),
                 "X-Sarvam-Confidence-Score": str(decision.confidence_score),
                 "X-Sarvam-Assessment-Source": decision.assessment_source,
@@ -1524,6 +1532,7 @@ def create_app(
             if agent_id and current and (current["stage"] != "released" or (current.get("task_id") and not current.get("assignment_done"))):
                 return JSONResponse(status_code=409, content={"error": "Finish the active Classroom discussion or end learning before assigning another task to this agent."})
             decision = await engine.decide(teach_req)
+            mode_reason = summarize_mode_reason(decision)
             teaching = bool(agent_id and decision.mode != "direct_helping")
             if teaching and payload.get("team_id"):
                 return JSONResponse(status_code=422, content={"error": "Choose a single agent for a task that needs Classroom discussion."})
@@ -1538,11 +1547,11 @@ def create_app(
             if not created.is_success:
                 return Response(content=created.content, status_code=created.status_code, media_type="application/json")
             task = created.json()
-            intake = {"mode": decision.mode, "skill_score": decision.skill_score, "topic": teach_req.topic, "agent_id": agent_id, "classroom_id": None}
+            intake = {"mode": decision.mode, "mode_reason": mode_reason, "skill_score": decision.skill_score, "topic": teach_req.topic, "agent_id": agent_id, "classroom_id": None}
             record = {"scope": scope, "user_id": user_id, "held": teaching, "request": teach_req.model_dump(mode="json"), "decision": decision.model_dump(mode="json")}
             flows.save(f"task:{task['id']}", record)
             if teaching:
-                flow = {"stage": "design_question", "task": text, "topic": teach_req.topic, "mode": decision.mode, "answers": [], "task_id": task["id"], "target_agent_id": agent_id, "user_id": user_id, "test_run": request.headers.get("x-loka-test-run") == "true"}
+                flow = {"stage": "design_question", "task": text, "topic": teach_req.topic, "mode": decision.mode, "mode_reason": mode_reason, "answers": [], "task_id": task["id"], "target_agent_id": agent_id, "user_id": user_id, "test_run": request.headers.get("x-loka-test-run") == "true"}
                 await _prepare_lead(flow, user_id)
                 message = await _task_request(request, "POST", path, {"body": lead_prompt(flow) if flow.get("lead") else teaching_turn(flow)})
                 if not message.is_success:

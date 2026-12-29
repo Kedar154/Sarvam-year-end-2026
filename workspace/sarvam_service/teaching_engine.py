@@ -20,6 +20,44 @@ MODE_LABELS: dict[TeachingMode, str] = {
 }
 
 
+def _format_deadline_short(hours: float) -> str:
+    if hours < 1.0:
+        mins = max(1, round(hours * 60))
+        return f"{mins}m"
+    if hours < 48.0:
+        return f"{int(hours) if hours.is_integer() else round(hours, 1)}h"
+    days = hours / 24.0
+    return f"{int(days) if days.is_integer() else round(days, 1)}d"
+
+
+def summarize_mode_reason(decision: TeachDecideResponse) -> str:
+    factors = decision.factors_used or {}
+    deadline_hours = float(factors.get("deadline_hours", 24.0))
+    risk_score = float(factors.get("risk_score", 0.35))
+    task_type = str(factors.get("task_type", "personal"))
+    skill_level = float(factors.get("skill_level", decision.skill_score))
+    reasons = set(decision.reason_codes or [])
+    dl = _format_deadline_short(deadline_hours)
+
+    if decision.mode == "direct_helping":
+        if "urgent_deadline_under_2h" in reasons or "close_deadline" in reasons or deadline_hours <= 4.0:
+            return f"Tight deadline ({dl}) - executing directly to ship fast"
+        if "production_tight_deadline" in reasons:
+            return f"Production task with tight deadline ({dl}) - executing directly"
+        if "critical_risk_score" in reasons or "high_risk_task" in reasons or risk_score >= 0.75:
+            return f"High-risk {task_type} task - executing directly"
+        if "verified_high_skill" in reasons or "high_skill_level" in reasons or skill_level >= 70.0:
+            return f"Strong skill ({round(skill_level)}/100) - skipping lesson"
+        return "Executing directly so you can ship without interruption"
+
+    if decision.mode == "partial_assist":
+        if "post_guardrail_downgraded_teaching_mode" in reasons:
+            return f"Moderate deadline ({dl}) - reviewing key design gaps first"
+        return f"Partial familiarity or {dl} deadline - reviewing key design gaps together"
+
+    return f"Low risk, {dl} deadline, and room to learn - designing together first"
+
+
 def build_agent_directive(mode: TeachingMode, topic: str) -> tuple[str, str]:
     """Return (agent_directive_for_claude_or_codex, user_guidance_for_ui)."""
     if mode == "direct_helping":

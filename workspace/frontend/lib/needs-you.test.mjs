@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { choiceAnswers, needsYouItems, questionContext, questionLabel, uiReplyChoices, withoutReplyButtons } from "./needs-you.ts";
+import { choiceAnswers, fullQuestionContent, needsYouItems, questionContext, questionLabel, uiReplyChoices, withoutReplyButtons } from "./needs-you.ts";
 
 const anchor = (id, extra = {}) => ({
   id,
@@ -128,4 +128,34 @@ test("card reply buttons become dock choices and leave the card", () => {
   const answered = choiceAnswers([...messages, message("m2", { author_kind: "user", body: "Keep both, but only for bodies", meta: { answers: "m1" } })]);
   assert.equal(answered.byAsk.get("m1"), "Bodies only");
   assert.ok(answered.folded.has("m2"));
+});
+
+test("needsYouItems expands truncated decision labels to the entire question without dropping context", () => {
+  const fullBody =
+    "For the later pretrained LoRA and QLoRA experiments, what training hardware can you use? I can currently access only wsl-dev, where the earlier check found no GPU.";
+  const anchors = [
+    anchor("m1", {
+      input_label: "For the later pretrained LoRA and QLoRA experiments,...",
+      input_tag: "decision",
+    }),
+  ];
+  const messages = [
+    message("m1", {
+      body: fullBody,
+      input_label: "For the later pretrained LoRA and QLoRA experiments,...",
+      input_tag: "decision",
+      meta: { kind: "ask", choices: ["An NVIDIA GPU on my computer", "CPU only"] },
+    }),
+  ];
+  const [item] = needsYouItems(anchors, messages, new Set());
+  assert.equal(item.prompt, fullBody);
+  assert.equal(item.fullContext, "");
+
+  const multiParaBody = "We need to pick a deployment target before building.\n\nShould we deploy to a dedicated GPU instance or keep this CPU-only for local testing?\n\nCPU-only takes ~15 minutes per epoch.";
+  const expanded = fullQuestionContent(multiParaBody, "Should we deploy to a dedicated GPU instance...");
+  assert.equal(expanded.prompt, "Should we deploy to a dedicated GPU instance or keep this CPU-only for local testing?");
+  assert.equal(expanded.fullContext, "We need to pick a deployment target before building.\nCPU-only takes ~15 minutes per epoch.");
+
+  const genericExpanded = fullQuestionContent(fullBody, "Design decision");
+  assert.equal(genericExpanded.prompt, fullBody);
 });

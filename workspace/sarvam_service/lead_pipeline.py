@@ -401,6 +401,7 @@ def public_lead(lead: dict) -> dict:
         "version": 1, "lesson_id": lead["lesson_id"], "revision": lead["revision"],
         "question_id": lead["question_id"],
         "mode": lead.get("mode", "lead"),
+        "mode_reason": lead.get("mode_reason", ""),
         "status": lead["status"], "title": plan["title"] if plan else "Preparing your learning plan",
         "total": len(plan["decisions"]) if plan else 0, "completed": len(lead["resolved"]),
         "decisions": [{"id": item["id"], "component": item["component"], "skill_name": item["skill_name"],
@@ -452,6 +453,7 @@ async def initialize_lead(flow: dict, provider, profile: dict, catalogue: list) 
         "known_skills": {}, "feedback": "", "error": None,
         "last_outcome": None, "last_feedback_id": None,
         "mode": "partial_assist" if flow["mode"] == "partial_assist" else "lead",
+        "mode_reason": str(flow.get("mode_reason") or ""),
     }
     flow["lead"] = lead
     try:

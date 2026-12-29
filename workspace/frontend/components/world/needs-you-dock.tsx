@@ -334,7 +334,7 @@ export function NeedsYouDock({
                 onClick={() => onOpenChange(true)}
                 className={cn("ml-1 min-w-0 flex-1 truncate rounded-md px-1 py-0.5 text-left text-w-xs font-medium text-w-strong hover:bg-w-sand/60", FOCUS)}
               >
-                {active.label}
+                {active.prompt}
               </button>
             )}
             {many && open && (
@@ -416,7 +416,7 @@ export function NeedsYouDock({
                         >
                           <span className="w-4 shrink-0 text-right font-mono text-w-2xs text-w-faint tabular-nums">{i + 1}</span>
                           {itemTag && itemTone && <span className={cn("shrink-0 text-w-2xs font-semibold", itemTone.text)}>{itemTag.label}</span>}
-                          <span className="min-w-0 flex-1 truncate text-w-xs font-medium text-w-strong">{item.label}</span>
+                          <span className="min-w-0 flex-1 truncate text-w-xs font-medium text-w-strong">{item.prompt}</span>
                           {staged[item.id] && (
                             <span className="inline-flex min-w-0 max-w-[40%] shrink items-center gap-1 text-w-2xs font-semibold text-w-teal">
                               <Check size={10} weight="bold" className="shrink-0" />
@@ -434,20 +434,20 @@ export function NeedsYouDock({
               ) : (
                 <div className="max-h-[min(28rem,calc(var(--chat-h,100vh)*0.42))] overflow-y-auto overscroll-contain px-3 pb-2 @lg/needs:px-4 @lg/needs:pb-3">
                   <div className="flex min-w-0 items-baseline gap-2">
-                    <h3 className="min-w-0 flex-1 text-w-xs font-semibold leading-snug text-w-strong wrap-break-word @sm/needs:text-w-sm">
+                    <h3 className="min-w-0 flex-1 text-w-xs font-semibold leading-snug text-w-strong whitespace-pre-wrap wrap-break-word @sm/needs:text-w-sm">
                       <button
                         type="button"
                         onClick={() => onJump(active)}
                         title="Show in chat"
-                        className={cn("rounded-sm text-left decoration-w-line2 underline-offset-[0.2em] hover:underline", FOCUS)}
+                        className={cn("rounded-sm text-left whitespace-pre-wrap decoration-w-line2 underline-offset-[0.2em] hover:underline", FOCUS)}
                       >
-                        {active.label}
+                        {active.prompt}
                       </button>
                     </h3>
                     <span className="shrink-0 text-w-2xs text-w-muted">{anchorRelativeTime(active.createdAt)}</span>
                   </div>
-                  {active.context && (
-                    <p className="mt-1 line-clamp-1 text-w-xs @lg/needs:line-clamp-2 leading-relaxed text-w-text2 wrap-break-word in-data-chat-short:hidden">{active.context}</p>
+                  {active.fullContext && (
+                    <p className="mt-1 whitespace-pre-wrap text-w-xs leading-relaxed text-w-text2 wrap-break-word">{active.fullContext}</p>
                   )}
                   {active.choices.length > 0 && (
                     <div role="group" aria-label="Choices" className="-mx-1 mt-1.5 flex flex-col">

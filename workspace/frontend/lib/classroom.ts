@@ -20,6 +20,7 @@ export interface LeadState {
   question_id: string;
   status: string;
   mode?: string;
+  mode_reason?: string;
   proposed_plan?: { component: string; proposal: string }[];
   title: string;
   completed: number;
@@ -53,6 +54,55 @@ export interface ClassroomLesson {
   pendingReply: boolean;
   stage: string;
   lead?: LeadState;
+}
+
+export interface ModeBadge {
+  mode: "direct" | "assist" | "lead";
+  label: "Direct" | "Assist" | "You Lead";
+  reason: string;
+}
+
+export function modeBadgeFromLead(lead?: LeadState): ModeBadge {
+  if (lead?.mode === "partial_assist") {
+    return {
+      mode: "assist",
+      label: "Assist",
+      reason: lead.mode_reason || "Reviewing key design gaps together before implementation",
+    };
+  }
+  return {
+    mode: "lead",
+    label: "You Lead",
+    reason: lead?.mode_reason || "Designing together step by step before implementation",
+  };
+}
+
+function parseDirectModeBadge(body: string): ModeBadge | null {
+  const layer = body.match(/\[LOKA TEACHING LAYER:\s*([A-Z_]+)/);
+  if (!layer) return null;
+  const reason = body.match(/\[LOKA MODE REASON:\s*([^\]]+)\]/)?.[1]?.trim() ?? "";
+  if (layer[1] === "DIRECT_HELPING") {
+    return {
+      mode: "direct",
+      label: "Direct",
+      reason: reason || "Executing directly based on deadline, risk, or skill",
+    };
+  }
+  if (layer[1] === "PARTIAL_ASSIST") {
+    return {
+      mode: "assist",
+      label: "Assist",
+      reason: reason || "Reviewing key design gaps together before implementation",
+    };
+  }
+  if (layer[1] === "TEACHING_MODE") {
+    return {
+      mode: "lead",
+      label: "You Lead",
+      reason: reason || "Designing together step by step before implementation",
+    };
+  }
+  return null;
 }
 
 export function classroomQuestionReady(lead: LeadState | undefined): boolean {
@@ -99,6 +149,7 @@ export function partitionClassroom(messages: readonly AgentMessage[]) {
   const lessons = new Map<string, ClassroomLesson>();
   const main: AgentMessage[] = [];
   const messageLessons = new Map<string, string>();
+  const modeBadges = new Map<string, ModeBadge>();
   let current: ClassroomLesson | null = null;
   let replyFor: ClassroomLesson | null = null;
   for (const message of messages) {
@@ -141,12 +192,33 @@ export function partitionClassroom(messages: readonly AgentMessage[]) {
     }
     if (message.author_kind === "user") replyFor = null;
     if (message.author_kind === "user" && message.body.startsWith("[LOKA TEACHING LAYER:") && message.body.includes("\n\nUser Task:\n")) {
-      main.push({ ...message, body: message.body.split("\n\nUser Task:\n").slice(1).join("\n\nUser Task:\n") });
+      const badge = parseDirectModeBadge(message.body);
+      if (badge) modeBadges.set(message.id, badge);
+      main.push({
+        ...message,
+        body: message.body.split("\n\nUser Task:\n").slice(1).join("\n\nUser Task:\n").split("\n\n[LOKA TASK HANDOFF]")[0],
+      });
     } else if (message.author_kind === "user" && message.body.startsWith("[LOKA INTAKE DETAILS]") && message.body.includes("\n\nUser Message:\n")) {
-      main.push({ ...message, body: message.body.split("\n\nUser Message:\n").slice(1).join("\n\nUser Message:\n").split("\n\n[LOKA TEACHING TURN:")[0] });
+      const badge = parseDirectModeBadge(message.body);
+      if (badge) modeBadges.set(message.id, badge);
+      main.push({
+        ...message,
+        body: message.body
+          .split("\n\nUser Message:\n")
+          .slice(1)
+          .join("\n\nUser Message:\n")
+          .split("\n\n[LOKA TEACHING TURN:")[0]
+          .split("\n\n[LOKA TASK HANDOFF]")[0],
+      });
     } else {
       main.push(message);
     }
   }
-  return { main, lessons: [...lessons.values()], messageLessons, cards: new Map([...lessons.values()].map((lesson) => [lesson.anchorMessageId, lesson])) };
+  return {
+    main,
+    lessons: [...lessons.values()],
+    messageLessons,
+    modeBadges,
+    cards: new Map([...lessons.values()].map((lesson) => [lesson.anchorMessageId, lesson])),
+  };
 }
