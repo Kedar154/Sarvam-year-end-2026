@@ -181,7 +181,7 @@ Each CLI's fork, resume, rewind, steering, warm process and MCP setup are compar
 
 ## Running and testing
 
-Development setup is in [CONTRIBUTING.md](CONTRIBUTING.md). Before a PR:
+Development setup is in the [repository README](../README.md#run-kalo-locally). Before a PR:
 
 ```bash
 cargo clippy --workspace --all-targets
