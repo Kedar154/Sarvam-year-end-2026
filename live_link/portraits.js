@@ -1,13 +1,13 @@
-                                          
-                   
-                     
-                                            
- 
 
-                    
-           
-                
- 
+
+
+
+
+
+
+
+
+
 
 class ByteBudgetLru    {
                    maxBytes        ;
@@ -90,7 +90,7 @@ function canvasRgbaBytes(width        , height        )         {
 function dataUrlBytes(url                           )         {
   return url ? url.length * 2 : 0;
 }
-                                                       
+
 
 const RISOGRAPH_VERSION = "4.1";
 const RISO_ROOT = "assets/riso";
@@ -119,23 +119,23 @@ const BACKDROPS = [
   ["#385247", "#80A090"],
 ]         ;
 
-                       
-                     
-                    
-                 
-                       
-                      
-                  
-                        
-                       
- 
 
-                        
-                          
-                            
-                      
-                      
- 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 const RISO_CANONICAL              = { eyeCenterY: 451, eyeSpanPx: 158, crownY: 217, crownWidthPx: 317, headWidthPx: 384, collarY: 736 };
 const AGENT_ANCHORS                              = {
