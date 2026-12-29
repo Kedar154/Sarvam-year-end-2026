@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { FeedbackOutcome, LeadState } from "@/lib/classroom";
+import { isSilent, speechInputFor } from "@/lib/speech-input";
 import { encodeWav } from "@/lib/wav";
 import {
   NEXT_QUESTION_PAUSE_MS,
@@ -92,6 +93,7 @@ interface RetainedRecording {
 }
 
 const RETAIN_RETRY_MS = 120_000;
+const DEFAULT_MAX_RECORDING_SECONDS = 30;
 const SILENT_WAV_DATA_URL =
   "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
@@ -125,6 +127,8 @@ export function useClassroomVoice(params: {
   );
   const [capabilities, setCapabilities] = useState<SpeechCapabilities | null>(null);
   const [language, setLanguage] = useState<string>("en-IN");
+  const [pickedSpeechInput, setSpeechInput] = useState<string | null>(null);
+  const speechInput = pickedSpeechInput ?? language;
   const [timings, setTimings] = useState<VoiceTimings>({
     timeToFirstAudioMs: null,
     lastSegmentGapMs: null,
@@ -147,8 +151,11 @@ export function useClassroomVoice(params: {
   onDraftRef.current = onDraftFromTranscript;
   const languageRef = useRef(language);
   languageRef.current = language;
+  const speechInputRef = useRef(speechInput);
+  speechInputRef.current = speechInput;
   const capabilitiesRef = useRef<SpeechCapabilities | null>(null);
   capabilitiesRef.current = capabilities;
+  const maxRecordingSeconds = capabilities?.max_duration_seconds ?? DEFAULT_MAX_RECORDING_SECONDS;
 
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
@@ -610,8 +617,9 @@ export function useClassroomVoice(params: {
       form.append("question_id", meta.questionId);
       form.append("revision", String(meta.revision));
       form.append("capture_id", meta.captureId);
-      form.append("mode", "transcribe");
-      if (languageRef.current) form.append("language_code", languageRef.current);
+      const spoken = speechInputFor(speechInputRef.current);
+      form.append("mode", spoken.mode);
+      form.append("language_code", spoken.languageCode);
 
       try {
         const response = await fetch(`/api/sarvam/classrooms/${encodeURIComponent(classroomId)}/transcripts`, {
@@ -762,7 +770,7 @@ export function useClassroomVoice(params: {
       });
       return;
     }
-    const maxSec = capabilitiesRef.current?.max_duration_seconds ?? 30;
+    const maxSec = capabilitiesRef.current?.max_duration_seconds ?? DEFAULT_MAX_RECORDING_SECONDS;
     const joined = joinFrames(frames);
     if (joined.length < rate * 0.25) {
       sendEvent({
@@ -772,21 +780,27 @@ export function useClassroomVoice(params: {
       });
       return;
     }
-    if (joined.length / rate > maxSec) {
+    if (isSilent(joined, rate)) {
       sendEvent({
-        type: "TRANSCRIPT_FAILED",
+        type: "TRANSCRIPT_EMPTY",
         captureId: activeCap.captureId,
-        error: `Recording exceeded the ${Math.round(maxSec)}-second limit. Please record a shorter answer.`,
+        message: "No speech was detected. Check your microphone and record again.",
       });
       return;
     }
-    const pcm16k = await resample(joined, rate);
+    const pcm16k = await resample(joined.subarray(0, Math.floor(rate * maxSec)), rate);
     const wavBytes = encodeWav(pcm16k, 16000);
     const copy = new Uint8Array(wavBytes.byteLength);
     copy.set(wavBytes);
     const wavBlob = new Blob([copy.buffer], { type: "audio/wav" });
     await uploadRecording(wavBlob, activeCap);
   }, [sendEvent, uploadRecording]);
+
+  useEffect(() => {
+    if (state.speechState !== "RECORDING") return;
+    const timer = window.setTimeout(() => void stopRecording(), maxRecordingSeconds * 1000);
+    return () => window.clearTimeout(timer);
+  }, [maxRecordingSeconds, state.speechState, stopRecording]);
 
   const cancelRecording = useCallback(() => {
     stopMicTracks();
@@ -910,6 +924,9 @@ export function useClassroomVoice(params: {
     capabilities,
     language,
     setLanguage,
+    speechInput,
+    setSpeechInput,
+    maxRecordingSeconds,
     timings,
     hasRetryAudio,
     enableVoice,

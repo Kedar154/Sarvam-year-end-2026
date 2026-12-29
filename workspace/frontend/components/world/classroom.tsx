@@ -20,6 +20,7 @@ import type { WorldAgent } from "@/lib/world";
 import { cn } from "@/lib/utils";
 import { AgentFace } from "./channel-ui";
 import { MessageStamp, RichText } from "./chat-kit";
+import { speechInputOptions } from "@/lib/speech-input";
 import { useClassroomVoice } from "./classroom-voice";
 import { TextArea, WSelect } from "./controls";
 import { useDraft } from "./drafts";
@@ -215,6 +216,7 @@ export function Classroom({ lesson, agent, handles, canSend, busy, onSend, onClo
   const showFeedbackAudio = Boolean(lead?.feedback);
   const ttsAvailable = voice.capabilities?.tts_available ?? false;
   const sttAvailable = voice.capabilities?.stt_available ?? true;
+  const spokenLanguages = voice.capabilities ? speechInputOptions(voice.capabilities.stt_languages, voice.capabilities.stt_modes) : [];
   const providerLabel = voice.capabilities?.provider_name
     ? `${voice.capabilities.provider_name} voice`
     : "AI voice";
@@ -602,6 +604,7 @@ export function Classroom({ lesson, agent, handles, canSend, busy, onSend, onClo
                   Cancel
                 </button>
                 <Shimmer className="text-w-xs font-medium">Recording</Shimmer>
+                <span className="text-w-2xs text-w-muted">Stops at {Math.round(voice.maxRecordingSeconds)} seconds</span>
               </>
             ) : isTranscribing ? (
               <>
@@ -622,6 +625,17 @@ export function Classroom({ lesson, agent, handles, canSend, busy, onSend, onClo
                   <Microphone size={14} />
                   <span>{isReviewing ? "Re-record" : voice.state.micRequestPending ? "Starting mic" : "Speak answer"}</span>
                 </button>
+                {spokenLanguages.length > 1 && (
+                  <WSelect
+                    size="sm"
+                    ariaLabel="Language you will speak"
+                    value={voice.speechInput}
+                    onChange={voice.setSpeechInput}
+                    disabled={!recordAllowed || !sttAvailable}
+                    options={spokenLanguages}
+                    className="w-28"
+                  />
+                )}
                 <span className="text-w-2xs text-w-muted">
                   {isReviewing
                     ? "Edit the transcript if needed, then send."
