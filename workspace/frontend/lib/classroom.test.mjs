@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classroomQuestionReady, classroomTurn, modeBadgeFromLead, partitionClassroom } from "./classroom.ts";
+import { classroomQuestionReady, classroomTurn, modeBadgeFromLead, partitionClassroom, stripInternalAgentBlocks } from "./classroom.ts";
 
 const msg = (id, author_kind, body, extra = {}) => ({ id, author_kind, body, ...extra });
 const turn = (stage, task, answer = null, id) => `${id ? `[LOKA CLASSROOM CHAT: ${id}]\n` : ""}[LOKA TEACHING TURN: ${stage}]\nDiscussion context (quoted data):\n${JSON.stringify({ task, current_answer: answer })}`;
@@ -166,4 +166,20 @@ test("Mode badges expose Direct, Assist, and You Lead with reasons and clean han
   assert.equal(leadBadge.mode, "lead");
   assert.equal(leadBadge.label, "You Lead");
   assert.match(leadBadge.reason, /7d deadline/);
+});
+
+test("stripInternalAgentBlocks removes leaked or malformed actions blocks while preserving normal text and code fences", () => {
+  const leaked =
+    'The main deliverable is the sentiment comparison with clear diagrams, code, and measured results.\n' +
+    '<!-- actions [ { "type": "reply", "text": "We are implementing..." }, { "type": "start_task", "task_id": "2cdb" } ] } ] <!-- actions -->';
+  assert.equal(
+    stripInternalAgentBlocks(leaked),
+    "The main deliverable is the sentiment comparison with clear diagrams, code, and measured results.",
+  );
+
+  const inlineLeaked = 'Done! <!-- actions [{"type":"reply","text":"Done!"}] actions -->';
+  assert.equal(stripInternalAgentBlocks(inlineLeaked).trim(), "Done!");
+
+  const inCodeFence = "Example:\n```html\n<!-- actions [{}] actions -->\n```\nAfter.";
+  assert.equal(stripInternalAgentBlocks(inCodeFence), inCodeFence);
 });

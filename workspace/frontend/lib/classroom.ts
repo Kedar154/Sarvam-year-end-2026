@@ -105,6 +105,19 @@ function parseDirectModeBadge(body: string): ModeBadge | null {
   return null;
 }
 
+const INTERNAL_BLOCK_RE =
+  /(?:^|\n)[ \t]*<!--\s*(?:actions|plan|clarify|verdict)\b[\s\S]*?(?:(?:<!--\s*)?(?:actions|plan|clarify|verdict)\s*-->|-->|$)|<!--\s*(?:actions|plan|clarify|verdict)\s*(?:```(?:json)?\s*)?[\[{][\s\S]*?(?:(?:<!--\s*)?(?:actions|plan|clarify|verdict)\s*-->|-->|$)/gi;
+
+export function stripInternalAgentBlocks(text: string): string {
+  if (!text || !text.includes("<!--")) return text;
+  const parts = text.split(/(```[\s\S]*?```)/g);
+  for (let i = 0; i < parts.length; i += 2) {
+    if (!parts[i].includes("<!--")) continue;
+    parts[i] = parts[i].replace(INTERNAL_BLOCK_RE, "");
+  }
+  return parts.join("").replace(/\n{3,}/g, "\n\n").trimEnd();
+}
+
 export function classroomQuestionReady(lead: LeadState | undefined): boolean {
   return Boolean(
     lead?.question &&

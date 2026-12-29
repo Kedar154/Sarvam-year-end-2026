@@ -2787,9 +2787,21 @@ pub fn block_body<'a>(output: &'a str, name: &str) -> Option<(usize, Cow<'a, str
     if found.is_some() {
         return found;
     }
-    let start = *starts.last()?;
-    let rest = &output[start + open.len()..];
-    rest.find(&close).map(|end| (start, Cow::Borrowed(rest[..end].trim())))
+    for &start in starts.iter().rev() {
+        let rest = &output[start + open.len()..];
+        if rest.trim_start().starts_with("-->") {
+            continue;
+        }
+        if let Some(end) = rest.find(&close) {
+            let raw = rest[..end].trim_end();
+            let raw = raw.strip_suffix("<!--").unwrap_or(raw).trim();
+            return Some((start, Cow::Borrowed(raw)));
+        }
+        if let Some(end) = rest.find("-->") {
+            return Some((start, Cow::Borrowed(rest[..end].trim())));
+        }
+    }
+    None
 }
 
 fn json_block<'a>(rest: &'a str, close: &str) -> Option<(Cow<'a, str>, usize)> {
@@ -2830,7 +2842,8 @@ fn json_end(body: &str) -> Option<usize> {
 fn block_closes(after: &str, close: &str) -> bool {
     let after = after.trim_start();
     let after = after.strip_prefix("```").map_or(after, str::trim_start);
-    after.is_empty() || after.starts_with(close) || after.starts_with("-->")
+    let after_comment = after.strip_prefix("<!--").map_or(after, str::trim_start);
+    after.is_empty() || after.starts_with(close) || after_comment.starts_with(close) || after.starts_with("-->")
 }
 
 fn escape_raw_controls(body: &str) -> Option<String> {
@@ -4274,6 +4287,14 @@ report -->"#;
         let problems = action_problems(broken);
         assert_eq!(problems.len(), 1);
         assert!(problems[0].contains("not a valid JSON list") && problems[0].contains("none of its actions ran"));
+
+        let bad_close = "Visible reply.\n<!-- actions [ { \"type\": \"reply\", \"text\": \"Visible\" } ] } ] <!-- actions -->";
+        let (clean, _) = split_actions(bad_close);
+        assert_eq!(clean, "Visible reply.");
+        let valid_bad_close = "Visible reply.\n<!-- actions [{\"type\":\"reply\",\"text\":\"Hi\"}] <!-- actions -->";
+        let (clean_valid, parsed_valid) = split_actions(valid_bad_close);
+        assert_eq!(clean_valid, "Visible reply.");
+        assert_eq!(parsed_valid.len(), 1);
     }
 
     #[test]

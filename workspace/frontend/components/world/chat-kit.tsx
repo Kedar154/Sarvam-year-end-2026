@@ -18,6 +18,7 @@ import { SCROLL_JUMP, glideScroll, isGliding } from "@/lib/scroll";
 import { useNow } from "@/lib/clock";
 import { formatElapsedCompact } from "@/lib/thought-steps";
 import { codeLocalPaths, LocalPathContext, parseLocalPath, PathLink } from "./local-path";
+import { stripInternalAgentBlocks } from "@/lib/classroom";
 import { causeLabel, dayLabel, draftDecision, formatDateTime, messageStamp, sameDay, worldApi, WorldApiError, type Attachment, type Draft, type MessageMeta, type PersistentSummary, type Person, type TurnOptions, type WorldAgent } from "@/lib/world";
 import { ChoiceList, ChoiceRow } from "./choice-row";
 import { BTN_PRIMARY, BTN_PRIMARY_SM, BTN_SECONDARY_SM, CHUNKY, FIELD, FIELD_FOCUS_WITHIN, FOCUS, MODAL, SCRIM, INPUT } from "./styles";
@@ -455,7 +456,10 @@ function RichTextInner({
   const suppressKey = suppressQuestIds?.join(",") ?? "";
   const suppressRef = useRef(suppressQuestIds);
   suppressRef.current = suppressQuestIds;
-  const cleaned = useMemo(() => stripSuppressedQuestLines(text, suppressRef.current), [text, suppressKey]);
+  const cleaned = useMemo(
+    () => stripSuppressedQuestLines(stripInternalAgentBlocks(text), suppressRef.current),
+    [text, suppressKey],
+  );
   const markdown = useMemo(() => linkMentions(cleaned, handles, channels, people, prose, hasPaths), [cleaned, handles, channels, people, prose, hasPaths]);
   const markdownRef = useRef(markdown);
   markdownRef.current = markdown;
