@@ -518,25 +518,29 @@ export const AgentDialog = memo(function AgentDialog({
   const classrooms = useMemo(() => partitionClassroom(messages), [messages]);
   const [classroomId, setClassroomId] = useState<string | null>(null);
   const autoOpenedClassrooms = useRef(new Set<string>());
+  const handledFocusTarget = useRef<string | null>(null);
   const classroom = classrooms.lessons.find((lesson) => lesson.id === classroomId) ?? null;
   const classroomShown = tab === "talk" && classroom !== null;
   const classroomReplyPending = tab === "talk" && classrooms.lessons.some((lesson) => lesson.pendingReply);
   useEffect(() => {
     setClassroomId(null);
     autoOpenedClassrooms.current.clear();
+    handledFocusTarget.current = null;
   }, [agent.id]);
   useEffect(() => {
     const latest = classrooms.lessons[classrooms.lessons.length - 1];
     if (!active || tab !== "talk" || !latest?.active || autoOpenedClassrooms.current.has(latest.id)) return;
     autoOpenedClassrooms.current.add(latest.id);
+    onClearMessageFocus?.();
     setClassroomId(latest.id);
-  }, [active, tab, classrooms.lessons]);
+  }, [active, tab, classrooms.lessons, onClearMessageFocus]);
   const openClassroom = useCallback((id: string) => {
     setTab("talk");
     setThread(null);
     autoOpenedClassrooms.current.add(id);
+    onClearMessageFocus?.();
     setClassroomId(id);
-  }, []);
+  }, [onClearMessageFocus]);
   const [historyFor, setHistoryFor] = useState<string | null>(() => (loadedMessages.length ? agent.id : null));
   const liveTasks = useLiveQuests(access.read);
   const tasks = useMemo(() => (liveTasks ?? []).filter((task) => task.assigned_agent_id === agent.id).slice(0, 12), [liveTasks, agent.id]);
@@ -949,8 +953,15 @@ export const AgentDialog = memo(function AgentDialog({
   }, [follow, onClearMessageFocus, refreshMessages]);
   useEffect(() => {
     const target = messageFocus?.message?.id ?? highlighted;
-    const lessonId = target ? classrooms.messageLessons.get(target) : undefined;
-    if (lessonId) openClassroom(lessonId);
+    if (!target) {
+      handledFocusTarget.current = null;
+      return;
+    }
+    if (handledFocusTarget.current === target) return;
+    const lessonId = classrooms.messageLessons.get(target);
+    if (!lessonId) return;
+    handledFocusTarget.current = target;
+    openClassroom(lessonId);
   }, [messageFocus?.message?.id, highlighted, classrooms.messageLessons, openClassroom]);
   const saveEdit = async (message: AgentMessage, text: string) => {
     const attachments = (message.meta?.attachments ?? []).map((a) => a.id);
