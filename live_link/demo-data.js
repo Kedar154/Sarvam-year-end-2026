@@ -1,6 +1,17 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const paths = {
+  bolt:'<path d="m14 2-9 12h6l-1 8 9-12h-6z"/>',
+  list:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
+  grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  folder:'<path d="M3 6h7l2 2h9l-2 12H3z"/><path d="M3 8V4h7l2 2h8v2"/>',
+  terminal:'<rect x="3" y="4" width="18" height="16" rx="1"/><path d="m7 9 3 3-3 3m6 0h4"/>',
+  monitor:'<rect x="3" y="4" width="18" height="13" rx="1"/><path d="M8 21h8m-4-4v4"/>',
+  inbox:'<path d="M4 4h16v16H4zM4 13h4l2 3h4l2-3h4"/>',
+  send:'<path d="m3 3 19 9-19 9 4-9zm4 9h15"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  split:'<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M12 4v16"/>',
+  more:'<circle cx="4" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="20" cy="12" r="1"/>',
   'arrow-right': '<path d="M4 12h16m-6-6 6 6-6 6"/>',
   github: '<path d="M9 19c-5 1-5-2-7-2m14 5v-4c0-1-.3-1.7-.8-2.2 3-.3 6-1.5 6-6.5a5 5 0 0 0-1.4-3.5A5 5 0 0 0 19.7 2S18.6 1.7 16 3.4a13 13 0 0 0-7 0C6.4 1.7 5.3 2 5.3 2a5 5 0 0 0-.1 3.8 5 5 0 0 0-1.4 3.5c0 5 3 6.2 6 6.5C9.3 16.3 9 17 9 18v4"/>',
   moon: '<path d="M20.5 13A8.5 8.5 0 0 1 11 3.5 8.5 8.5 0 1 0 20.5 13Z"/>',
