@@ -2936,22 +2936,22 @@ export function QuestRoom({
               <>
                 <div className="shrink-0 stacked:mt-2 stacked:mb-0 px-4 pt-3 empty:hidden @lg/room:px-5">
               {task && (
-                <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-w-xs text-w-text2 empty:hidden">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-w-xs text-w-text2 empty:hidden">
                   {clarification || sessions.some((s) => s.plan_state === "clarifying") ? (
-                    <span>
-                      Waiting for your answers
+                    <div className="inline-flex flex-wrap items-center gap-1">
+                      <span>Waiting for your answers</span>
                       {!clarification && openClarification && byId.get(openClarification.agent_id)?.owner_user_id === meId ? (
-                        <> · <RichText text={`[Answer the questions](msg:${openClarification.id})`} handles={handles} onOpenAgent={onOpenAgent} /></>
+                        <><span>·</span><RichText text={`[Answer the questions](msg:${openClarification.id})`} handles={handles} onOpenAgent={onOpenAgent} /></>
                       ) : !clarification && task.assigned_agent_id && byId.get(task.assigned_agent_id)?.owner_user_id === meId ? (
                         <button type="button" className="ml-1.5 text-w-link underline underline-offset-4 decoration-w-link/30 hover:decoration-w-link" onClick={() => onOpenAgent(task.assigned_agent_id!)}>Answer in chat</button>
                       ) : null}
-                    </span>
+                    </div>
                   ) : questAwaitsPlan(task) ? (
                     <span className="font-semibold text-w-alert">Needs you: the plan is waiting for your approval</span>
                   ) : needsYou ? (
                     <span className="font-semibold text-w-alert">Needs you: a question is waiting for your answer</span>
                   ) : null}
-                </p>
+                </div>
               )}
               {activeWait && (
                 <div className="mt-2 rounded-lg border border-w-line bg-w-card/45 px-3.5 py-2.5" role="status" aria-live="polite">
