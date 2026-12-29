@@ -14,7 +14,7 @@ import { Minimap } from "../minimap";
 import { AppTabBar, useMediaQuery } from "../mobile-shell";
 import { BOTTOM_TOAST_MOTION, EASE_SMOOTH } from "../motion";
 import { MusicDock } from "../music-ui";
-import { LokaMark } from "../loka-mark";
+import { KaloMark } from "../kalo-mark";
 import { BAR_CHIP, BAR_ICON, BTN_SECONDARY, HUD_GROUP, PIXEL } from "../styles";
 import { TOAST_CARD, TOAST_INNER, TOAST_TILE } from "../toast-kit";
 import { TopSearch } from "../top-search";
@@ -42,7 +42,7 @@ export const ShellChrome = memo(function ShellChrome() {
   const compact = canRead && !wide;
   const orgPill = (where: "header" | "rail" | "sheet") => (
     <span className="flex h-9 items-center gap-2 px-1 text-w-strong">
-      <LokaMark className="h-6 w-6 shrink-0" />
+      <KaloMark className="h-6 w-6 shrink-0" />
       {where !== "rail" && <span className={cn(PIXEL, "text-w-lg leading-none")}>Kalo</span>}
     </span>
   );

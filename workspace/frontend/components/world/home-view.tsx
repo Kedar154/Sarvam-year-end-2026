@@ -28,7 +28,7 @@ import { qk } from "@/lib/query-keys";
 import { requestSetup, useReadiness } from "./setup-hint";
 import { useTabTitle } from "./tab-title";
 import { AgentFace } from "./channel-ui";
-import { LokaMark } from "./loka-mark";
+import { KaloMark } from "./kalo-mark";
 import { ProgressBar, WSelect } from "./controls";
 import Glide from "./glide";
 import { Shimmer } from "./shimmer";
@@ -886,7 +886,7 @@ function GettingStarted({ agentName, steps, starting, locked, grow, onDismiss }:
           className={cn("group/welcome mt-3 flex w-full items-center gap-3.5 rounded-lg border-2 border-w-ink bg-w-paper px-3.5 py-3 text-left shadow-[0_2px_0_rgb(var(--w-ink))] transition-colors duration-150 hover:bg-w-card", FOCUS, "focus-visible:ring-offset-0")}
         >
           <span aria-hidden className="grid size-11 shrink-0 place-items-center rounded-xl border-2 border-w-ink bg-w-card shadow-[0_2px_0_rgb(var(--w-ink))]">
-            <LokaMark className="size-7" />
+            <KaloMark className="size-7" />
           </span>
           <span className="min-w-0 flex-1">
             <span className={cn(PIXEL, "block truncate text-w-base leading-tight text-w-strong")}>Welcome to Kalo</span>

@@ -27,7 +27,7 @@ import { requestView, type ViewTab } from "@/lib/view-tabs";
 import type { WorldAgent } from "@/lib/world";
 import { requestSetup } from "./setup-hint";
 import { AgentFace } from "./channel-ui";
-import { LokaMark } from "./loka-mark";
+import { KaloMark } from "./kalo-mark";
 import { Keycap } from "./keycap";
 import { CollapsibleContent } from "./controls";
 import { BTN_PRIMARY_SM, BTN_SECONDARY_SM, FOCUS, PIXEL } from "./styles";
@@ -147,7 +147,7 @@ export function WelcomeGuide({ agent, children }: { agent: WorldAgent | null; ch
     <div className="pb-6">
       <header className="relative overflow-hidden rounded-2xl border-2 border-w-ink bg-w-card px-5 pb-7 pt-6 shadow-[0_3px_0_rgb(var(--w-ink))] @xl/reader:px-8 @xl/reader:pb-9 @xl/reader:pt-8">
         <span aria-hidden className="grid size-14 place-items-center rounded-2xl border-2 border-w-ink bg-w-paper shadow-[0_2px_0_rgb(var(--w-ink))]">
-          <LokaMark className="size-9" />
+          <KaloMark className="size-9" />
         </span>
         <h1 className={cn(PIXEL, "mt-5 text-balance text-w-2xl leading-tight text-w-strong @xl/reader:text-w-3xl")}>Welcome to Kalo</h1>
         <p className="mt-3 max-w-[60ch] text-pretty text-w-base leading-relaxed text-w-text2">

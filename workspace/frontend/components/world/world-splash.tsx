@@ -5,7 +5,7 @@ import { motion } from "motion/react";
 import { cn } from "@/lib/utils";
 import { PixelCloud } from "@/components/landing/clouds";
 import { Shimmer } from "./shimmer";
-import { LokaMark } from "./loka-mark";
+import { KaloMark } from "./kalo-mark";
 import { PIXEL } from "./styles";
 
 const SHIMMER_MS = 2400;
@@ -158,7 +158,7 @@ export function WorldSplash({ exit = false }: { exit?: boolean }) {
           className="flex flex-col items-center"
         >
           <div className="flex items-center gap-3.5">
-            <LokaMark style={rise(0, "motion-safe:animate-w-sunrise").style} className={cn("h-14 w-14", rise(0, "motion-safe:animate-w-sunrise").className)} />
+            <KaloMark style={rise(0, "motion-safe:animate-w-sunrise").style} className={cn("h-14 w-14", rise(0, "motion-safe:animate-w-sunrise").className)} />
             <span style={rise(1).style} className={cn(PIXEL, "text-5xl font-semibold leading-none tracking-[0.02em]", rise(1).className)}>
               Kalo
             </span>
