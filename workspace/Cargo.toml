@@ -3,7 +3,6 @@ resolver = "2"
 members = ["agent", "api", "shared"]
 
 [workspace.package]
-license = "AGPL-3.0-only"
 
 [profile.dev]
 debug = "line-tables-only"
