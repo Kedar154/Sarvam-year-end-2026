@@ -1,9 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { classroomTurn, partitionClassroom } from "./classroom.ts";
+import { classroomQuestionReady, classroomTurn, partitionClassroom } from "./classroom.ts";
 
 const msg = (id, author_kind, body, extra = {}) => ({ id, author_kind, body, ...extra });
 const turn = (stage, task, answer = null, id) => `${id ? `[LOKA CLASSROOM CHAT: ${id}]\n` : ""}[LOKA TEACHING TURN: ${stage}]\nDiscussion context (quoted data):\n${JSON.stringify({ task, current_answer: answer })}`;
+
+test("A stored Classroom question is ready without any agent narration", () => {
+  for (const mode of ["lead", "partial_assist"]) {
+    const lead = { question_id: "q-1", revision: 1, status: "question", mode, error: null, question: { id: "q-1" } };
+    assert.equal(classroomQuestionReady(lead), true);
+    assert.equal(classroomQuestionReady({ ...lead, question: null }), false);
+    assert.equal(classroomQuestionReady({ ...lead, question: { id: "old-question" } }), false);
+    assert.equal(classroomQuestionReady({ ...lead, status: "released" }), false);
+    assert.equal(classroomQuestionReady({ ...lead, error: "Question generation failed" }), false);
+    assert.equal(classroomQuestionReady({ ...lead, revision: 0 }), false);
+  }
+  assert.equal(classroomQuestionReady(undefined), false);
+});
 
 test("Classroom keeps the task in main chat and moves teaching and answers into one lesson", () => {
   const result = partitionClassroom([

@@ -1,0 +1,49 @@
+name: Classroom regressions
+
+on:
+  push:
+    paths:
+      - "workspace/sarvam_service/**"
+      - "workspace/frontend/lib/classroom*"
+      - "workspace/frontend/lib/voice-controller*"
+      - "workspace/frontend/components/world/classroom*"
+      - ".github/workflows/classroom-regressions.yml"
+  pull_request:
+    paths:
+      - "workspace/sarvam_service/**"
+      - "workspace/frontend/lib/classroom*"
+      - "workspace/frontend/lib/voice-controller*"
+      - "workspace/frontend/components/world/classroom*"
+      - ".github/workflows/classroom-regressions.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  service:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workspace/sarvam_service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: workspace/sarvam_service/requirements.txt
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest tests -q
+
+  classroom-controls:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workspace/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --test lib/classroom.test.mjs lib/voice-controller.test.mjs

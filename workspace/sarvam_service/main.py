@@ -679,7 +679,7 @@ def create_app(
             if not task or "[LOKA TEACHING TURN: design_question]" not in root["body"]:
                 return JSONResponse(status_code=404, content={"error": "That Classroom could not be found."})
             matches_flow = bool(flow and (flow.get("root_message_id") == classroom_id or (not flow.get("root_message_id") and flow["task"] == task)))
-            if payload.get("teaching") and (not matches_flow or not flow.get("lead")):
+            if payload.get("teaching") and (not matches_flow or not flow.get("lead") or flow["stage"] == "released"):
                 return JSONResponse(status_code=409, content={"error": "This Classroom has changed. Reopen its current question."})
             if not active_ctx.enabled or not matches_flow or flow["stage"] == "released":
                 if matches_flow and flow.get("lead") and flow["stage"] == "released" and not flow.get("cancelled") and re.search(r"\b(start|implement|continue|build|done|proceed)\b", text, re.I):
@@ -689,6 +689,8 @@ def create_app(
                     return await _forward_to_rust(request, upstream_path, override_body=json.dumps(payload).encode())
                 payload["body"] = classroom_discussion(classroom_id, task, text)
                 return await _forward_to_rust(request, upstream_path, override_body=json.dumps(payload).encode(), extra_response_headers={"X-Sarvam-Classroom": classroom_id})
+        if payload.get("teaching") and (not is_agent_chat or not flow or not flow.get("lead") or flow["stage"] == "released"):
+            return JSONResponse(status_code=409, content={"error": "There is no active Classroom question in this chat. Reopen the current Classroom."})
         if is_agent_chat and flow and flow.get("lead") and flow["stage"] != "released" and text:
             return await _handle_lead(request, upstream_path, user_id, scope, flow, payload, raw)
         if payload.get("answers") is None and flow and flow.get("last_answer") == text and flow.get("receipt"):
@@ -1056,18 +1058,28 @@ def create_app(
             action = "cancel"
         elif text.casefold() == "retry teaching":
             action = "retry"
-        messages = await _task_request(request, "GET", path)
-        if not messages.is_success:
-            return JSONResponse(status_code=502, content={"error": "Could not check the current teaching question. Please retry."})
-        rows = messages.json()
-        expected_question = (public_lead(lead).get("question") or {}).get("question")
-        question = next((m for m in reversed(rows) if m.get("author_kind") == "agent" and m.get("created_at", "") > original.get("sent_at", "") and expected_question and (expected_question in m.get("body", "") or m.get("input_label") == "Design decision")), None) if isinstance(rows, list) else None
-        if payload.get("answers") is not None:
-            if question is None or str(payload["answers"]) != str(question.get("id")):
-                return await _forward_to_rust(request, path, override_body=raw)
-            payload.pop("answers")
-        if action not in ("skip", "cancel", "retry") and (question is None or "?" not in question.get("body", "")):
-            return JSONResponse(status_code=409, content={"error": "Please wait for the agent to present the current question."})
+        structured = isinstance(payload.get("teaching"), dict)
+        current_question = public_lead(lead).get("question")
+        question = None
+        # Plain chat and replies to operational cards still need their chat
+        # context. Classroom submissions identify the displayed question by ID
+        # and revision, validated above, so an agent's wording is irrelevant.
+        if not structured or payload.get("answers") is not None:
+            messages = await _task_request(request, "GET", path)
+            if not messages.is_success:
+                return JSONResponse(status_code=502, content={"error": "Could not check the current teaching question. Please retry."})
+            rows = messages.json()
+            expected_question = (current_question or {}).get("question")
+            question = next((m for m in reversed(rows) if m.get("author_kind") == "agent" and m.get("created_at", "") > original.get("sent_at", "") and expected_question and (expected_question in m.get("body", "") or m.get("input_label") == "Design decision")), None) if isinstance(rows, list) else None
+            if payload.get("answers") is not None:
+                if question is None or str(payload["answers"]) != str(question.get("id")):
+                    return await _forward_to_rust(request, path, override_body=raw)
+                payload.pop("answers")
+        if action not in ("skip", "cancel", "retry"):
+            if structured and (not original.get("root_message_id") or current_question is None):
+                return JSONResponse(status_code=409, content={"error": "This Classroom question is not ready. Refresh Classroom or retry teaching."})
+            if not structured and question is None:
+                return JSONResponse(status_code=409, content={"error": "Please wait for the agent to present the current question."})
         updated = copy.deepcopy(original)
         try:
             if action == "retry" and lead.get("plan") is None:

@@ -14,6 +14,7 @@ import {
   WarningCircle,
 } from "@phosphor-icons/react";
 import type { ClassroomLesson, LeadState, LeadSubmission } from "@/lib/classroom";
+import { classroomQuestionReady } from "@/lib/classroom";
 import { canStartRecordingNow, canSubmitOptionNow, canTypeNow, detectStandaloneOption } from "@/lib/voice-controller";
 import type { WorldAgent } from "@/lib/world";
 import { cn } from "@/lib/utils";
@@ -107,7 +108,7 @@ export function Classroom({ lesson, agent, handles, canSend, busy, onSend, onClo
   const submissionLocked =
     sending ||
     busy ||
-    lesson.pendingReply ||
+    (lesson.pendingReply && !(lesson.active && classroomQuestionReady(lead))) ||
     voice.state.submissionPending ||
     voice.state.assessmentPending;
 

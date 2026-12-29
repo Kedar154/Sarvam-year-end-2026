@@ -55,6 +55,16 @@ export interface ClassroomLesson {
   lead?: LeadState;
 }
 
+export function classroomQuestionReady(lead: LeadState | undefined): boolean {
+  return Boolean(
+    lead?.question &&
+    lead.question.id === lead.question_id &&
+    lead.revision >= 1 &&
+    lead.status !== "released" &&
+    !lead.error,
+  );
+}
+
 export function classroomTurn(body: string): ClassroomTurn | null {
   if (!body.startsWith("[LOKA ")) return null;
   const stage = body.match(/\[LOKA TEACHING TURN: ([a-z_]+)\]/)?.[1];
