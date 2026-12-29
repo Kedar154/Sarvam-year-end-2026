@@ -164,8 +164,4 @@ web app (Next.js)  ──/api──▶  loka-api (Rust, Axum)  ──▶  Postgr
 
 More in [docs/architecture.md](docs/architecture.md); [CLAUDE.md](CLAUDE.md) maps every subsystem and its invariants. Security notes are in [SECURITY.md](SECURITY.md).
 
-## License
 
-Kalo is licensed under the [GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`). You can use, change and run it freely. If you run a modified version as a service other people use over a network, you must offer those users the source of your modified version under the same license.
-
-Contributions are welcome. Contributors will need to agree to a Contributor License Agreement, which will be added to this repository; see [CONTRIBUTING.md](CONTRIBUTING.md).
